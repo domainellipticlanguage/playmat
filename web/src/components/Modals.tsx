@@ -493,12 +493,12 @@ function PlaymatFramer({
 // Creature status + base P/T (animate a land/artifact, un-creature a Glimmer)
 // ---------------------------------------------------------------------------
 
-function CreatureModal({ guid, makeCreature, onClose }: { guid: string; makeCreature?: boolean; onClose: () => void }) {
+function CreatureModal({ guid, onClose }: { guid: string; onClose: () => void }) {
   const pool = useGame((s) => s.pool[guid]);
   const card = useGame.getState().cards[guid];
   const printed = printedPT(pool, card?.rotIndex ?? 0);
   const name = pool?.sf?.name ?? (pool?.custom?.name as string | undefined) ?? 'card';
-  const [creature, setCreature] = useState(() => makeCreature || (card ? isCreatureNow(card, pool, card.rotIndex) : false));
+  const [creature, setCreature] = useState(() => (card ? isCreatureNow(card, pool, card.rotIndex) : false));
   const start = card?.basePT ?? printed;
   const [p, setP] = useState(start?.p ?? '');
   const [t, setT] = useState(start?.t ?? '');
@@ -1492,7 +1492,7 @@ export function ModalHost() {
     case 'card':
       return <CardPeekModal guid={modal.guid} onClose={close} />;
     case 'creature':
-      return <CreatureModal guid={modal.guid} makeCreature={modal.makeCreature} onClose={close} />;
+      return <CreatureModal guid={modal.guid} onClose={close} />;
     case 'counters':
       return <CountersModal guid={modal.guid} guids={modal.guids} onClose={close} />;
     case 'tokens':

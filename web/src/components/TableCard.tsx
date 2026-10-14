@@ -49,14 +49,6 @@ function menuItemsFor(card: CardState, pool: PoolCard | undefined) {
     });
   }
   if (!card.faceDown) {
-    if (isCreatureNow(card, pool, card.rotIndex)) {
-      items.push({ label: 'Not a creature (hide P/T)', action: () => actions.setCreatureStatus(g, false, card.basePT) });
-    } else {
-      items.push({
-        label: 'Make it a creature…',
-        action: () => useUI.getState().openModal({ kind: 'creature', guid: g, makeCreature: true }),
-      });
-    }
     items.push({ label: 'Creature & P/T…', action: () => useUI.getState().openModal({ kind: 'creature', guid: g }) });
   }
   if (pool && hasRotationStates(pool)) {
