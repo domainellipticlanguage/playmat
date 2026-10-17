@@ -1134,8 +1134,11 @@ export const passTurn = undoable('pass turn', (): void => {
   const { s, me, myName } = ctx();
   const seated = [...s.players].sort((a, b) => a.seat - b.seat);
   const i = seated.findIndex((p) => p.playerId === me);
+  // Alone at the table (goldfishing), the turn passes back to me: it still
+  // ends this turn, so the count advances and Take turn untaps/draws.
   const next = seated[(i + 1) % seated.length];
-  if (!next || next.playerId === me) return;
+  if (!next) return;
+  const solo = next.playerId === me;
   sendState([
     roomEvent({
       ...s.room,
@@ -1144,7 +1147,10 @@ export const passTurn = undoable('pass turn', (): void => {
       turn: (s.room?.turn ?? 0) + 1,
       turnStarted: false,
     }),
-    logEvent({ kind: 'turn', text: `${myName} passed the turn to ${next.name}` }),
+    logEvent({
+      kind: 'turn',
+      text: solo ? `${myName} ended turn ${s.room?.turn ?? 0}` : `${myName} passed the turn to ${next.name}`,
+    }),
   ]);
 });
 

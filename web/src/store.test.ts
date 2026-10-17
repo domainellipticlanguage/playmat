@@ -430,6 +430,23 @@ describe('game state', () => {
     expect(s.room?.turn).toBe(3);
   });
 
+  it('solo (goldfishing): passing hands the turn back to me as a new turn', () => {
+    useGame.setState({ players: useGame.getState().players.filter((p) => p.playerId === ME) });
+    actions.takeTurn();
+    expect(useGame.getState().room?.turn).toBe(1);
+    actions.passTurn();
+    let s = useGame.getState();
+    expect(s.room?.turnPlayerId).toBe(ME);
+    expect(s.room?.turn).toBe(2);
+    expect(s.room?.turnStarted).toBe(false); // UI shows the gold Take turn
+    const hand = s.hidden.hand.length;
+    actions.takeTurn();
+    s = useGame.getState();
+    expect(s.room?.turn).toBe(2); // no double count
+    expect(s.room?.turnStarted).toBe(true);
+    expect(s.hidden.hand.length).toBe(hand + 1);
+  });
+
   it('taking and passing the turn keep the room settings (draft matches stay at 20 life)', () => {
     const s = useGame.getState();
     s.applyStateEvent({
