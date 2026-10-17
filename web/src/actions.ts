@@ -75,7 +75,7 @@ function myPlayerState(patch: Partial<PlayerState> = {}): PlayerState {
     playerId: me,
     seat: s.session!.seat ?? 0,
     name: myName,
-    life: s.prefs.defaultLife,
+    life: s.room?.startingLife ?? s.prefs.defaultLife,
     counters: {},
     commanderDamage: {},
     handCount: 0,
@@ -111,7 +111,7 @@ function theirPlayerState(playerId: string, patch: Partial<PlayerState>): Player
     playerId,
     seat: seat?.seat ?? 0,
     name: seat?.name ?? '?',
-    life: s.prefs.defaultLife,
+    life: s.room?.startingLife ?? s.prefs.defaultLife,
     counters: {},
     commanderDamage: {},
     handCount: 0,
@@ -964,7 +964,7 @@ export const dealCommanderDamage = undoable('commander damage', (victimId: strin
   const applied = nextDmg - prevDmg;
   const commanderDamage = { ...(prev?.commanderDamage ?? {}), [commanderGuid]: nextDmg };
   if (nextDmg === 0) delete commanderDamage[commanderGuid];
-  const life = (prev?.life ?? s.prefs.defaultLife) - applied;
+  const life = (prev?.life ?? s.room?.startingLife ?? s.prefs.defaultLife) - applied;
   const ps =
     victimId === me
       ? myPlayerState({ commanderDamage, life })
@@ -1151,7 +1151,7 @@ export function resetGame(): void {
   const { s, myName } = ctx();
   clearUndo();
   sendState([
-    roomEvent({ gameId: newGuid(), turnPlayerId: null, turn: 0 }),
+    roomEvent({ gameId: newGuid(), turnPlayerId: null, turn: 0, startingLife: s.room?.startingLife }),
     logEvent({ kind: 'reset', text: `${myName} started a new game — shuffle up!` }),
   ]);
 }
@@ -1165,7 +1165,7 @@ export function resetGame(): void {
  * life, and the turn carry on. Pool chunks precede the room event so the
  * game-change side effect always sees the NEW deck.
  */
-export function importDeck(cards: PoolCard[]): void {
+export function importDeck(cards: PoolCard[], opts: { startingLife?: number } = {}): void {
   const { s, me, myName } = ctx();
   const alreadyPlaying = Object.values(s.pool).some((p) => p.ownerId === me && !p.isToken);
   const bumpGame = !s.room?.gameId;
@@ -1200,7 +1200,10 @@ export function importDeck(cards: PoolCard[]): void {
     });
   }
   if (bumpGame) {
-    events.push({ t: 'room', g: gameId, by: me, seq: nextSeq('room'), room: { gameId, turnPlayerId: null, turn: 0 } });
+    events.push({
+      t: 'room', g: gameId, by: me, seq: nextSeq('room'),
+      room: { gameId, turnPlayerId: null, turn: 0, startingLife: opts.startingLife },
+    });
   }
   events.push({
     t: 'log', g: gameId, by: me, seq: nextLogSeq(),
@@ -1261,7 +1264,7 @@ function dealMySide(gameId: string, { freshPlayer }: { freshPlayer: boolean }): 
     playerEvent(
       myPlayerState(
         freshPlayer
-          ? { life: s.prefs.defaultLife, counters: {}, commanderDamage: {}, topRevealed: null }
+          ? { life: s.room?.startingLife ?? s.prefs.defaultLife, counters: {}, commanderDamage: {}, topRevealed: null }
           : { topRevealed: null }
       )
     )

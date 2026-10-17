@@ -3,6 +3,11 @@
  * in production and by local-server in dev — identical shapes.
  */
 import type { CardState, PlayerState, PoolCard, RoomState, LogEntry } from './protocol';
+import type { DraftSubject } from './draft';
+import { MAX_DRAFT_SEATS } from './draft';
+
+/** 'table' = a game table (the default); 'draft' = a draft/tournament event. */
+export type RoomKind = 'table' | 'draft';
 
 export interface SeatRecord {
   playerId: string;
@@ -13,6 +18,18 @@ export interface SeatRecord {
 
 export interface CreateRoomRequest {
   name: string;
+  kind?: RoomKind;
+}
+
+/**
+ * POST /rooms/{eventCode}/match-room (event-room token): the table room for
+ * one tournament match. Idempotent per key — both players get the same code.
+ */
+export interface MatchRoomRequest {
+  key: string;
+}
+export interface MatchRoomResponse {
+  roomCode: string;
 }
 export interface JoinRoomRequest {
   name: string;
@@ -39,6 +56,8 @@ export interface JoinRoomResponse {
   /** Secret proving seat ownership on rejoin. Store in localStorage. */
   rejoinKey: string;
   players: SeatRecord[];
+  /** Absent on servers that predate draft events (= 'table'). */
+  kind?: RoomKind;
 }
 
 export interface HiddenState {
@@ -63,6 +82,9 @@ export interface SnapshotResponse {
   poolImports: Record<string, string>;
   /** Requesting player's own hidden zones (never anyone else's). */
   hidden: HiddenState | null;
+  /** Draft-event subjects by key (empty for ordinary tables). */
+  draft: Record<string, DraftSubject>;
+  kind?: RoomKind;
 }
 
 export interface ApiError {
@@ -73,3 +95,7 @@ export interface ApiError {
 export const ROOM_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 export const ROOM_CODE_LENGTH = 5;
 export const MAX_SEATS = 4;
+
+export function maxSeatsFor(kind: RoomKind | undefined): number {
+  return kind === 'draft' ? MAX_DRAFT_SEATS : MAX_SEATS;
+}

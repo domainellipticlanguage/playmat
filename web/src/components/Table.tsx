@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ZoneName } from '@playmat/shared';
+import { newGuid, type ZoneName } from '@playmat/shared';
 import { useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { stopSession } from '../connection';
 import { persisted } from '../session';
+import { backToEvent } from '../draft';
 import { Battlefield } from './Battlefield';
 import { Hand } from './Hand';
 import { PlayerHud } from './PlayerHud';
@@ -144,8 +145,18 @@ export function Table() {
     if (!synced || spectator || iHaveDeck || autoOpenedPicker.current) return;
     if (useUI.getState().modal.kind !== 'none') return;
     autoOpenedPicker.current = true;
+    // A tournament match table: the deck I registered at the draft is the
+    // deck — choose it for me (draft games play at 20 life).
+    const link = session && persisted.matchLink(session.roomCode);
+    if (link?.deck?.length) {
+      const me = session!.playerId;
+      actions.importDeck(link.deck.map((c) => ({ ...c, guid: newGuid(), ownerId: me })), { startingLife: 20 });
+      persisted.setMatchLink(session!.roomCode, { ...link, deck: undefined });
+      return;
+    }
     useUI.getState().openModal({ kind: 'import' });
   }, [synced, spectator, iHaveDeck]);
+  const matchLink = session ? persisted.matchLink(session.roomCode) : undefined;
 
   if (!session) return null;
 
@@ -228,6 +239,15 @@ export function Table() {
           <span className="code" title="Click to copy invite link" onClick={copyInvite}>
             {session.roomCode} {copied && <span style={{ fontSize: 11 }}>copied!</span>}
           </span>
+          {matchLink && (
+            <button
+              className="small"
+              title="Back to the draft event (report your result there)"
+              onClick={() => void backToEvent(matchLink.eventCode)}
+            >
+              ← {matchLink.label}
+            </button>
+          )}
           {(room?.turn ?? 0) > 0 && (
             <span
               className="turn-count"

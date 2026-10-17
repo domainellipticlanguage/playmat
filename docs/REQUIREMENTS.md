@@ -34,7 +34,7 @@ Showcasing [mtg-crucible](https://www.npmjs.com/package/mtg-crucible)'s `MtgCard
 
 - Rules enforcement, the stack, priority, triggered abilities, mana.
 - Deck legality checking (format, singleton, color identity).
-- Matchmaking, ladders, ratings, tournaments.
+- Matchmaking, ladders, ratings. (Tournaments arrived later, scoped to a single draft pod: see §4.8.)
 - Chat, voice, video. Players are assumed to be on Discord or in the same room.
 - A native mobile app. (The browser app itself grew real phone support after v1 — see N-7; desktop remains the primary target.)
 - Persistence of a game across days. A room is a session.
@@ -128,6 +128,19 @@ Private actions are private by construction: nothing about them is published at 
 ### 4.7 Orientation
 
 Published coordinates use one fixed table-space convention. Each client applies its own per-seat view transform as a final display step, so every player sees their own cards nearest themselves. Per-card upright rotation is applied on a wrapper div — never through crucible's own rotation system, which stays reserved for card-intrinsic states (tap, transform, battles). A preference optionally counter-rotates opponents' cards so nobody reads upside down.
+
+### 4.8 Draft events
+
+A **draft event** is its own room kind (`kind: 'draft'`, up to 8 seats; 9th+ joiners spectate). It runs booster draft → deckbuilding → Swiss tournament, then sends each match to an ordinary table.
+
+| ID | Requirement |
+|---|---|
+| DR-1 | Packs come from a real set (Scryfall `is:booster` cards; 1 rare/mythic, 3 uncommons, rest commons) or a pasted cube list. Seats, packs per player, and pack size are configurable; bots fill empty seats. |
+| DR-2 | Everything rides the state channel as `t: 'draft'` subjects (shared/src/draft.ts). A pack never records who holds it: pick *k* is made by seat `start ± k`, so exactly one seat can publish a pack's next state. Bot picks and Swiss pairings are seeded-deterministic, so duplicate publishes from different clients are identical. |
+| DR-3 | Pack contents are public on the wire (honor system, like library order); the UI shows only your own pack and picks. Anyone may make a bot pick for a stalled drafter. |
+| DR-4 | Deckbuilding with free basics; registered decks are also saved to the player's local decks. |
+| DR-5 | Swiss: round 1 pairs across the draft table, later rounds within point groups without rematches; byes are 2–0 wins; tiebreaks OMW%/GW%/OGW% (floored at ⅓). Pods of ≤4 play a full round robin. Either player (or anyone, honor system) reports results. |
+| DR-6 | Each match gets its own table room, handed out idempotently by the event (`POST /rooms/{event}/match-room`). The registered deck is chosen automatically at 20 life (`RoomState.startingLife`), and the table links back to the event. |
 
 ## 5. Architecture
 

@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import {
   type CardState,
+  type DraftSubject,
   type EphemeralEvent,
   type LogEntry,
   type PlayerState,
@@ -97,6 +98,8 @@ interface GameStore {
   setupGameId: string | null;
   /** Latest observed deck-import epoch per owner. */
   poolImports: Record<string, string>;
+  /** Draft-event subjects by key (event rooms only; see shared/draft.ts). */
+  draft: Record<string, DraftSubject>;
 
   setSession(s: StoredSession | null): void;
   setConnStatus(s: TransportStatus): void;
@@ -166,6 +169,7 @@ export const useGame = create<GameStore>((set, get) => ({
   selection: [],
   setupGameId: null,
   poolImports: {},
+  draft: {},
 
   setSession: (session) => set({ session }),
   setConnStatus: (connStatus) => set({ connStatus }),
@@ -332,6 +336,9 @@ export const useGame = create<GameStore>((set, get) => ({
       case 'log':
         patch.log = [...state.log.slice(-499), ev.entry];
         break;
+      case 'draft':
+        patch.draft = { ...state.draft, [ev.key]: ev.data };
+        break;
     }
 
     set(patch);
@@ -434,6 +441,7 @@ export const useGame = create<GameStore>((set, get) => ({
       cards,
       seqs: snap.seqs,
       poolImports: snap.poolImports ?? {},
+      draft: keepIfEqual(state.draft, snap.draft ?? {}),
       log: snap.logs.slice(-500),
       hidden,
       hiddenSeq,

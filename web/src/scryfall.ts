@@ -13,6 +13,9 @@ export interface ScryfallCard {
   name: string;
   layout: string;
   set?: string;
+  rarity?: string;
+  cmc?: number;
+  color_identity?: string[];
   collector_number?: string;
   type_line?: string;
   oracle_text?: string;
@@ -41,7 +44,7 @@ export interface ResolvedDeck {
   notFound: string[];
 }
 
-function facesOf(card: ScryfallCard): PoolFace[] {
+export function facesOf(card: ScryfallCard): PoolFace[] {
   const rootImg = card.image_uris?.normal ?? card.image_uris?.large ?? '';
   if (card.card_faces && card.card_faces.length > 0) {
     const faceImgs = card.card_faces.map((f) => f.image_uris?.normal ?? f.image_uris?.large);
@@ -98,7 +101,7 @@ export function toPoolCard(card: ScryfallCard, ownerId: string, commander = fals
   };
 }
 
-async function fetchCollection(identifiers: Record<string, string>[]): Promise<{ data: ScryfallCard[]; not_found: Record<string, string>[] }> {
+export async function fetchCollection(identifiers: Record<string, string>[]): Promise<{ data: ScryfallCard[]; not_found: Record<string, string>[] }> {
   const res = await fetch(COLLECTION_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -2,7 +2,7 @@
  * localStorage persistence: display name, last deck, rejoin credentials, and
  * the owner's hidden zones (library order + hand) per room.
  */
-import type { HiddenState, PoolCard } from '@playmat/shared';
+import type { HiddenState, PoolCard, RoomKind } from '@playmat/shared';
 
 const KEY = 'playmat';
 
@@ -23,6 +23,18 @@ export interface StoredSession {
   token: string;
   rejoinKey: string;
   name: string;
+  /** Absent = 'table'. */
+  kind?: RoomKind;
+}
+
+/** A tournament match table, remembered so it can lead back to its event. */
+export interface MatchLink {
+  /** The event room's code (its session lives in `sessions`). */
+  eventCode: string;
+  /** "Draft: Duskmourn — round 2" */
+  label: string;
+  /** Drafted deck to choose automatically on arrival (cleared once used). */
+  deck?: Omit<PoolCard, 'guid' | 'ownerId'>[];
 }
 
 interface Persisted {
@@ -30,6 +42,10 @@ interface Persisted {
   decklistText?: string;
   archidektUrl?: string;
   lastSession?: StoredSession;
+  /** Seat credentials per room code, so any room you've sat in can resume. */
+  sessions?: Record<string, StoredSession>;
+  /** Match table code -> its event. */
+  matchLinks?: Record<string, MatchLink>;
   /** roomCode -> own hidden zones (mirror of the server copy). */
   hidden?: Record<string, HiddenState>;
   prefs?: Record<string, unknown>;
@@ -62,6 +78,32 @@ export const persisted = {
     const entries = Object.entries(p.hidden);
     if (entries.length > 8) p.hidden = Object.fromEntries(entries.slice(-8));
     save(p);
+  },
+  saveSession(session: StoredSession): void {
+    const p = load();
+    const sessions = { ...(p.sessions ?? {}) };
+    delete sessions[session.roomCode];
+    sessions[session.roomCode] = session;
+    const entries = Object.entries(sessions);
+    p.sessions = Object.fromEntries(entries.slice(-16));
+    p.lastSession = session;
+    p.name = session.name;
+    save(p);
+  },
+  sessionFor(roomCode: string): StoredSession | undefined {
+    const p = load();
+    return p.sessions?.[roomCode] ?? (p.lastSession?.roomCode === roomCode ? p.lastSession : undefined);
+  },
+  setMatchLink(roomCode: string, link: MatchLink | undefined): void {
+    const p = load();
+    const links = { ...(p.matchLinks ?? {}) };
+    if (link) links[roomCode] = link;
+    else delete links[roomCode];
+    p.matchLinks = Object.fromEntries(Object.entries(links).slice(-16));
+    save(p);
+  },
+  matchLink(roomCode: string): MatchLink | undefined {
+    return load().matchLinks?.[roomCode];
   },
   getHidden(roomCode: string, playerId: string): HiddenState | undefined {
     return load().hidden?.[`${roomCode}:${playerId}`];

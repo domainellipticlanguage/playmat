@@ -10,6 +10,7 @@
  *   /state/{roomCode}      committed actions; persisted to the Board table
  *   /ephemeral/{roomCode}  cursor + in-flight drag + presence; never persisted
  */
+import type { DraftSubject } from './draft';
 
 export type ZoneName =
   | 'library'
@@ -171,6 +172,11 @@ export interface RoomState {
    * started (older snapshots, take-turn itself).
    */
   turnStarted?: boolean;
+  /**
+   * Starting life for this room's games (draft matches play at 20). Unset =
+   * each player's own default-life preference.
+   */
+  startingLife?: number;
 }
 
 /** One face of a resolved card (Scryfall-derived). */
@@ -257,7 +263,9 @@ export type StateEvent =
     }
   | { t: 'room'; g: string; by: string; seq: number; room: RoomState }
   | { t: 'log'; g: string; by: string; seq: number; entry: LogEntry }
-  | { t: 'seats'; g: string; by: string; seq: number; seats: SeatsPayload['seats'] };
+  | { t: 'seats'; g: string; by: string; seq: number; seats: SeatsPayload['seats'] }
+  /** Draft-event subjects (see draft.ts); subject = `draft#${key}`. */
+  | { t: 'draft'; g: string; by: string; seq: number; key: string; data: DraftSubject };
 
 /** Events on /ephemeral/{roomCode}. Best-effort, throttled, never persisted. */
 export type EphemeralEvent =
@@ -297,6 +305,8 @@ export function subjectKey(e: StateEvent): string {
       return 'seats';
     case 'log':
       return `log#${String(e.seq).padStart(9, '0')}#${e.by}`;
+    case 'draft':
+      return `draft#${e.key}`;
   }
 }
 

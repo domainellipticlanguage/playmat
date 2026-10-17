@@ -1,6 +1,6 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import { normalizeRoomCode } from '@playmat/shared';
-import { createRoom, joinRoom, startSession } from '../connection';
+import { createRoom, enterRoom, startSession } from '../connection';
 import { persisted } from '../session';
 
 /** Be lenient: a pasted invite URL (or anything with ?room=) yields its code. */
@@ -84,15 +84,17 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(notice ?? null);
 
-  const go = async (mode: 'create' | 'join') => {
+  const go = async (mode: 'create' | 'draft' | 'join') => {
     setBusy(true);
     setError(null);
     try {
       const displayName = name.trim() || 'Player';
-      const resp =
-        mode === 'create'
-          ? await createRoom(displayName)
-          : await joinRoom(normalizeRoomCode(code), displayName);
+      if (mode === 'join') {
+        // Resumes my old seat when I've been in this room before.
+        await startSession(await enterRoom(normalizeRoomCode(code), displayName));
+        return;
+      }
+      const resp = await createRoom(displayName, mode === 'draft' ? 'draft' : 'table');
       await startSession({
         roomCode: resp.roomCode,
         playerId: resp.playerId,
@@ -100,6 +102,7 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
         token: resp.token,
         rejoinKey: resp.rejoinKey,
         name: displayName,
+        kind: resp.kind,
       });
       // The URL sync lives in App, keyed off the session — one source of truth.
     } catch (err) {
@@ -178,6 +181,14 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
         <div className="subtle">
           No accounts. Rooms hold up to four seats; extra joiners spectate. You'll import a deck once
           you're at the table.
+        </div>
+        <div className="row lobby-draft">
+          <button disabled={busy || !name.trim()} onClick={() => go('draft')}>
+            Host a draft
+          </button>
+          <span className="subtle">
+            Up to 8 drafters (bots fill empty seats), then build decks and play a Swiss tournament.
+          </span>
         </div>
       </div>
       <a className="lobby-link" href="#about">

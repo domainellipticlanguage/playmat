@@ -19,6 +19,7 @@ function subjectKey(ev) {
   if (ev.t === 'pool') return 'pool#' + ev.by + '#' + ev.chunk;
   if (ev.t === 'room') return 'room';
   if (ev.t === 'seats') return 'seats';
+  if (ev.t === 'draft' && ev.key) return 'draft#' + ev.key;
   if (ev.t === 'log') {
     const s = ('000000000' + (ev.seq || 0)).slice(-9);
     return 'log#' + s + '#' + ev.by;

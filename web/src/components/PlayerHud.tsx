@@ -167,7 +167,7 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
     playerId: pid,
     seat: player.seat,
     name: player.name,
-    life: prefs.defaultLife,
+    life: room?.startingLife ?? prefs.defaultLife,
     counters: {},
     commanderDamage: {},
     handCount: 0,

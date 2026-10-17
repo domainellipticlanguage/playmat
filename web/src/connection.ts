@@ -7,6 +7,8 @@ import {
   type HiddenState,
   type JoinRoomRequest,
   type JoinRoomResponse,
+  type MatchRoomResponse,
+  type RoomKind,
   type SnapshotResponse,
   type StateEvent,
   type EphemeralEvent,
@@ -37,8 +39,35 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export async function createRoom(name: string): Promise<JoinRoomResponse> {
-  return api<JoinRoomResponse>('/rooms', { method: 'POST', body: JSON.stringify({ name }) });
+export async function createRoom(name: string, kind: RoomKind = 'table'): Promise<JoinRoomResponse> {
+  return api<JoinRoomResponse>('/rooms', { method: 'POST', body: JSON.stringify({ name, kind }) });
+}
+
+/** The table room for one tournament match of my current event (idempotent). */
+export async function matchRoom(key: string): Promise<string> {
+  const session = useGame.getState().session;
+  if (!session) throw new Error('Not in an event');
+  const resp = await api<MatchRoomResponse>(`/rooms/${session.roomCode}/match-room`, {
+    method: 'POST',
+    body: JSON.stringify({ key }),
+    headers: { Authorization: `Bearer ${session.token}` },
+  });
+  return resp.roomCode;
+}
+
+/** Join a room as myself — resuming my seat there if I've sat in it before. */
+export async function enterRoom(code: string, name: string): Promise<StoredSession> {
+  const known = persisted.sessionFor(code);
+  const resp = await joinRoom(code, name, known ? { playerId: known.playerId, rejoinKey: known.rejoinKey } : undefined);
+  return {
+    roomCode: resp.roomCode,
+    playerId: resp.playerId,
+    seat: resp.seat,
+    token: resp.token,
+    rejoinKey: resp.rejoinKey,
+    name,
+    kind: resp.kind,
+  };
 }
 
 export async function joinRoom(
@@ -91,6 +120,7 @@ export async function takeOverSeat(roomCode: string, targetPlayerId: string): Pr
     token: resp.token,
     rejoinKey: resp.rejoinKey,
     name: seatName,
+    kind: resp.kind,
   });
   // At the table I'm them; my lobby default name stays mine.
   if (savedName) persisted.patch({ name: savedName });
@@ -161,10 +191,11 @@ export async function startSession(session: StoredSession): Promise<void> {
     presence: {},
     selection: [],
     setupGameId: null,
+    draft: {},
   });
   const store = useGame.getState();
   store.setSession(session);
-  persisted.patch({ lastSession: session, name: session.name });
+  persisted.saveSession(session);
 
   // Local copy of hidden zones is available before the network is.
   const localHidden = persisted.getHidden(session.roomCode, session.playerId);
@@ -200,6 +231,12 @@ export async function startSession(session: StoredSession): Promise<void> {
   ]);
 
   const snap = await fetchSnapshot(session);
+  // Sessions saved before room kinds existed learn theirs from the snapshot.
+  if (snap.kind && snap.kind !== (session.kind ?? 'table')) {
+    session = { ...session, kind: snap.kind };
+    useGame.getState().setSession(session);
+    persisted.saveSession(session);
+  }
   useGame.getState().applySnapshot(snap);
   adoptExistingSetup();
 

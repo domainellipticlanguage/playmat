@@ -5,6 +5,7 @@
  *   POST /rooms/{code}/join         join / rejoin / spectate
  *   GET  /rooms/{code}/snapshot     full board snapshot (+ own hidden zones)
  *   PUT  /rooms/{code}/hidden       persist own hidden zones
+ *   POST /rooms/{code}/match-room   event rooms: table room for a match (idempotent)
  *   GET  /archidekt/{deckId}        CORS proxy with courteous User-Agent
  */
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -22,13 +23,14 @@ import type { LambdaFunctionURLEvent, LambdaFunctionURLResult } from 'aws-lambda
 import { signRoomToken, verifyRoomToken, type RoomClaims } from '../../shared/src/jwt';
 import {
   type BoardItem,
+  type RoomKind,
   type SeatRecord,
   type StateEvent,
   assembleSnapshot,
   newGuid,
   newRoomCode,
   normalizeRoomCode,
-  MAX_SEATS,
+  maxSeatsFor,
   archidektDeckApiUrl,
   archidektProxyError,
   type ArchidektProxyFailure,
@@ -60,6 +62,10 @@ interface RoomRecord {
   serverSeq: number;
   version: number;
   expireAt: number;
+  /** Absent on rooms created before draft events (= 'table'). */
+  kind?: RoomKind;
+  /** Event rooms: match key -> table room code. */
+  matchRooms?: Record<string, string>;
 }
 
 const json = (statusCode: number, body: unknown): LambdaFunctionURLResult => ({
@@ -178,33 +184,37 @@ async function announceJoin(room: RoomRecord, text: string): Promise<number> {
 // Handlers
 // ---------------------------------------------------------------------------
 
-async function createRoom(body: any, ip: string): Promise<LambdaFunctionURLResult> {
-  if (!(await rateLimitOk(ip))) return json(429, { error: 'Too many rooms created; try later.' });
-  const name = String(body.name || 'Player').slice(0, 40);
-  let room: RoomRecord | null = null;
-  for (let attempt = 0; attempt < 4 && !room; attempt++) {
+/** Write a fresh room record under an unused code. */
+async function allocateRoom(kind: RoomKind, seats: SeatRecordDb[]): Promise<RoomRecord | null> {
+  for (let attempt = 0; attempt < 4; attempt++) {
     const candidate: RoomRecord = {
       roomCode: newRoomCode(),
       sk: 'room',
       createdAt: Date.now(),
-      seats: [],
-      serverSeq: 0,
+      seats,
+      serverSeq: seats.length ? 2 : 0,
       version: 0,
       expireAt: Math.floor(Date.now() / 1000) + ROOM_TTL_S,
+      kind,
     };
-    const record: SeatRecordDb = {
-      playerId: newGuid(),
-      seat: 0,
-      name,
-      joinedAt: Date.now(),
-      rejoinKey: newGuid(),
-    };
-    candidate.seats.push(record);
-    candidate.serverSeq = 2;
-    if (await saveRoom(candidate, null)) room = candidate;
+    if (await saveRoom(candidate, null)) return { ...candidate, version: 1 };
   }
+  return null;
+}
+
+async function createRoom(body: any, ip: string): Promise<LambdaFunctionURLResult> {
+  if (!(await rateLimitOk(ip))) return json(429, { error: 'Too many rooms created; try later.' });
+  const name = String(body.name || 'Player').slice(0, 40);
+  const kind: RoomKind = body.kind === 'draft' ? 'draft' : 'table';
+  const record: SeatRecordDb = {
+    playerId: newGuid(),
+    seat: 0,
+    name,
+    joinedAt: Date.now(),
+    rejoinKey: newGuid(),
+  };
+  const room = await allocateRoom(kind, [record]);
   if (!room) return json(500, { error: 'Could not allocate a room code' });
-  const record = room.seats[0];
   await announceJoin(room, `${name} created the room`);
   return json(200, {
     roomCode: room.roomCode,
@@ -213,6 +223,7 @@ async function createRoom(body: any, ip: string): Promise<LambdaFunctionURLResul
     token: signRoomToken({ rc: room.roomCode, pid: record.playerId, seat: 0 }, JWT_KEY, ROOM_TTL_S),
     rejoinKey: record.rejoinKey,
     players: publicSeats(room),
+    kind,
   });
 }
 
@@ -248,6 +259,7 @@ async function joinRoom(roomCode: string, body: any): Promise<LambdaFunctionURLR
         token: signRoomToken({ rc: roomCode, pid: target.playerId, seat: target.seat }, JWT_KEY, ROOM_TTL_S),
         rejoinKey: target.rejoinKey,
         players: publicSeats(updated),
+        kind: room.kind ?? 'table',
       });
     }
 
@@ -264,10 +276,11 @@ async function joinRoom(roomCode: string, body: any): Promise<LambdaFunctionURLR
         token: signRoomToken({ rc: roomCode, pid: existing.playerId, seat: existing.seat }, JWT_KEY, ROOM_TTL_S),
         rejoinKey: existing.rejoinKey,
         players: publicSeats(room),
+        kind: room.kind ?? 'table',
       });
     }
 
-    if (room.seats.length >= MAX_SEATS) {
+    if (room.seats.length >= maxSeatsFor(room.kind)) {
       // Full: join as spectator (no seat, read-only on state).
       const playerId = newGuid();
       return json(200, {
@@ -277,6 +290,7 @@ async function joinRoom(roomCode: string, body: any): Promise<LambdaFunctionURLR
         token: signRoomToken({ rc: roomCode, pid: playerId, seat: null, spec: true }, JWT_KEY, ROOM_TTL_S),
         rejoinKey: newGuid(),
         players: publicSeats(room),
+        kind: room.kind ?? 'table',
       });
     }
 
@@ -306,6 +320,7 @@ async function joinRoom(roomCode: string, body: any): Promise<LambdaFunctionURLR
       token: signRoomToken({ rc: roomCode, pid: record.playerId, seat }, JWT_KEY, ROOM_TTL_S),
       rejoinKey: record.rejoinKey,
       players: publicSeats(updated),
+      kind: room.kind ?? 'table',
     });
   }
   return json(409, { error: 'Room is busy; try again' });
@@ -339,7 +354,31 @@ async function getSnapshot(roomCode: string, claims: RoomClaims): Promise<Lambda
   } while (lastKey);
 
   const base = assembleSnapshot(items, publicSeats(room));
-  return json(200, { roomCode, ...base, hidden });
+  return json(200, { roomCode, ...base, hidden, kind: room.kind ?? 'table' });
+}
+
+/** Event room -> the table room for one match; idempotent per key. */
+async function matchRoom(roomCode: string, body: any): Promise<LambdaFunctionURLResult> {
+  const key = String(body.key || '').slice(0, 120);
+  if (!key) return json(400, { error: 'Missing match key' });
+  let created: string | null = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const room = await getRoom(roomCode);
+    if (!room || room.kind !== 'draft') return json(404, { error: `Event ${roomCode} not found` });
+    const existing = room.matchRooms?.[key];
+    if (existing) return json(200, { roomCode: existing });
+    // Allocate once; a lost race below just retries the mapping (the
+    // orphaned table expires on its own TTL).
+    created ??= (await allocateRoom('table', []))?.roomCode ?? null;
+    if (!created) return json(500, { error: 'Could not allocate a room code' });
+    const updated: RoomRecord = {
+      ...room,
+      matchRooms: { ...(room.matchRooms ?? {}), [key]: created },
+      expireAt: Math.floor(Date.now() / 1000) + ROOM_TTL_S,
+    };
+    if (await saveRoom(updated, room.version)) return json(200, { roomCode: created });
+  }
+  return json(409, { error: 'Event is busy; try again' });
 }
 
 async function putHidden(roomCode: string, claims: RoomClaims, body: any): Promise<LambdaFunctionURLResult> {
@@ -428,6 +467,7 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
       if (!claims || claims.rc !== roomCode) return json(401, { error: 'Invalid token' });
       if (method === 'GET' && action === 'snapshot') return await getSnapshot(roomCode, claims);
       if (method === 'PUT' && action === 'hidden') return await putHidden(roomCode, claims, body);
+      if (method === 'POST' && action === 'match-room') return await matchRoom(roomCode, body);
     }
 
     if (method === 'GET' && parts[0] === 'archidekt' && parts[1]) {

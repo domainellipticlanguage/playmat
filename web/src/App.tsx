@@ -3,6 +3,7 @@ import { useGame } from './store';
 import { Lobby } from './components/Lobby';
 import { About } from './components/About';
 import { Table } from './components/Table';
+import { DraftEvent } from './components/Draft';
 import { startSession, stopSession, takeOverSeat } from './connection';
 import { persisted } from './session';
 
@@ -47,8 +48,8 @@ export function App() {
           useGame.getState().setSession(null);
         })
         .finally(() => setRestoring(false));
-    } else if (wantsRoom && last && wantsRoom.toUpperCase() === last.roomCode) {
-      startSession(last)
+    } else if (wantsRoom && persisted.sessionFor(wantsRoom.toUpperCase())) {
+      startSession(persisted.sessionFor(wantsRoom.toUpperCase())!)
         .catch(() => {
           persisted.patch({ lastSession: undefined });
           useGame.getState().setSession(null);
@@ -85,9 +86,9 @@ export function App() {
         stopSession();
         useGame.getState().setSession(null);
       }
-      const last = persisted.get().lastSession;
-      if (wantsRoom && last && wantsRoom === last.roomCode) {
-        void startSession(last).catch(() => {
+      const known = wantsRoom ? persisted.sessionFor(wantsRoom) : undefined;
+      if (known) {
+        void startSession(known).catch(() => {
           persisted.patch({ lastSession: undefined });
           useGame.getState().setSession(null);
         });
@@ -106,5 +107,6 @@ export function App() {
     );
   }
   if (!session && showAbout) return <About />;
-  return session ? <Table /> : <Lobby notice={takeoverError && `Couldn't take over that seat: ${takeoverError}`} />;
+  if (session) return session.kind === 'draft' ? <DraftEvent /> : <Table />;
+  return <Lobby notice={takeoverError && `Couldn't take over that seat: ${takeoverError}`} />;
 }

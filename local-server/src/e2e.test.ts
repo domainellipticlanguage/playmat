@@ -289,4 +289,39 @@ describe('playmat protocol end-to-end', () => {
     });
     expect(r404.status).toBe(404);
   });
+
+  it('draft events: 8 seats, persisted draft subjects, one table per match', async () => {
+    const host = await post<any>('/api/rooms', { name: 'Host', kind: 'draft' });
+    expect(host.kind).toBe('draft');
+    const code = host.roomCode;
+    for (let i = 1; i < 8; i++) {
+      const j = await post<any>(`/api/rooms/${code}/join`, { name: `P${i}` });
+      expect(j.seat).toBe(i);
+    }
+    const ninth = await post<any>(`/api/rooms/${code}/join`, { name: 'Late' });
+    expect(ninth.seat).toBeNull();
+
+    const c = await connect(host.token);
+    await c.subscribe(`/state/${code}`);
+    const ev: StateEvent = {
+      t: 'draft', g: '*', by: host.playerId, seq: 1, key: 'pack#0#0',
+      data: { kind: 'pack', draftId: 'D', round: 0, start: 0, cards: ['a', 'b'], picks: [] },
+    };
+    c.publish(`/state/${code}`, [ev, { ...ev, seq: 2, data: { ...ev.data, picks: [1] } as any }]);
+    await waitFor(() => stateEventsOf(c), (e) => (e.t === 'draft' && e.seq === 2 ? true : undefined));
+    const snap = await getSnapshot(code, host.token);
+    expect(snap.kind).toBe('draft');
+    expect((snap.draft['pack#0#0'] as any).picks).toEqual([1]);
+    c.close();
+
+    const m1 = await post<any>(`/api/rooms/${code}/match-room`, { key: 'D:1:1' }, host.token);
+    const m1again = await post<any>(`/api/rooms/${code}/match-room`, { key: 'D:1:1' }, ninth.token);
+    const m2 = await post<any>(`/api/rooms/${code}/match-room`, { key: 'D:1:2' }, host.token);
+    expect(m1again.roomCode).toBe(m1.roomCode);
+    expect(m2.roomCode).not.toBe(m1.roomCode);
+    // The match table starts empty: the first player to arrive takes seat 0.
+    const sit = await post<any>(`/api/rooms/${m1.roomCode}/join`, { name: 'Host' });
+    expect(sit.seat).toBe(0);
+    expect(sit.kind).toBe('table');
+  });
 });

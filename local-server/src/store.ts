@@ -6,11 +6,12 @@
 import {
   type BoardItem,
   type HiddenState,
+  type RoomKind,
   type SeatRecord,
   type StateEvent,
   boardItemFromEvent,
   supersedes,
-  MAX_SEATS,
+  maxSeatsFor,
   newGuid,
   newRoomCode,
 } from '@playmat/shared';
@@ -21,6 +22,9 @@ export interface SeatRecordInternal extends SeatRecord {
 
 export interface Room {
   code: string;
+  kind: RoomKind;
+  /** Event rooms: match key -> table room code (POST match-room). */
+  matchRooms: Record<string, string>;
   createdAt: number;
   seats: SeatRecordInternal[];
   board: Map<string, BoardItem>;
@@ -31,11 +35,13 @@ export interface Room {
 
 const rooms = new Map<string, Room>();
 
-export function createRoom(): Room {
+export function createRoom(kind: RoomKind = 'table'): Room {
   let code = newRoomCode();
   while (rooms.has(code)) code = newRoomCode();
   const room: Room = {
     code,
+    kind,
+    matchRooms: {},
     createdAt: Date.now(),
     seats: [],
     board: new Map(),
@@ -66,7 +72,7 @@ export function joinRoom(room: Room, name: string, playerId?: string, rejoinKey?
       return { ok: true, record: existing, rejoined: true, spectator: false };
     }
   }
-  if (room.seats.length < MAX_SEATS) {
+  if (room.seats.length < maxSeatsFor(room.kind)) {
     const taken = new Set(room.seats.map((s) => s.seat));
     let seat = 0;
     while (taken.has(seat)) seat++;

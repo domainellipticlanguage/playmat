@@ -16,6 +16,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   type HiddenState,
   type JoinRoomResponse,
+  type MatchRoomResponse,
   type SnapshotResponse,
   type StateEvent,
   assembleSnapshot,
@@ -146,7 +147,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
   if (req.method === 'POST' && parts.length === 2 && parts[1] === 'rooms') {
     const body = await readBody(req);
     const name = String(body.name || 'Player').slice(0, 40);
-    const room = createRoom();
+    const room = createRoom(body.kind === 'draft' ? 'draft' : 'table');
     const join = joinRoom(room, name);
     if (join.spectator) throw new Error('unreachable'); // fresh room always has seats
     const record = join.record;
@@ -165,6 +166,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       token,
       rejoinKey: record.rejoinKey,
       players: publicSeats(room),
+      kind: room.kind,
     };
     send(res, 200, resp);
     return;
@@ -207,6 +209,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
           token: signRoomToken({ rc: room.code, pid: target.playerId, seat: target.seat }, JWT_KEY),
           rejoinKey: target.rejoinKey,
           players: publicSeats(room),
+          kind: room.kind,
         };
         send(res, 200, resp);
         return;
@@ -233,6 +236,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         token,
         rejoinKey: join.record.rejoinKey,
         players: publicSeats(room),
+        kind: room.kind,
       };
       send(res, 200, resp);
       return;
@@ -246,7 +250,24 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       }
       const base = assembleSnapshot([...room.board.values()], publicSeats(room));
       const hidden = claims.spec ? null : room.hidden.get(claims.pid) ?? null;
-      const resp: SnapshotResponse = { roomCode: room.code, ...base, hidden };
+      const resp: SnapshotResponse = { roomCode: room.code, ...base, hidden, kind: room.kind };
+      send(res, 200, resp);
+      return;
+    }
+
+    if (req.method === 'POST' && action === 'match-room') {
+      const claims = bearerClaims(req);
+      if (!claims || claims.rc !== room.code || room.kind !== 'draft') {
+        send(res, 401, { error: 'Invalid token' });
+        return;
+      }
+      const key = String((await readBody(req)).key || '').slice(0, 120);
+      if (!key) {
+        send(res, 400, { error: 'Missing match key' });
+        return;
+      }
+      room.matchRooms[key] ??= createRoom('table').code;
+      const resp: MatchRoomResponse = { roomCode: room.matchRooms[key] };
       send(res, 200, resp);
       return;
     }

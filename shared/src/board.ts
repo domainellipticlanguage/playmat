@@ -7,6 +7,7 @@
 import type { CardState, PlayerState, PoolCard, RoomState, LogEntry, StateEvent } from './protocol';
 import { subjectKey, supersedes } from './protocol';
 import type { SeatRecord, SnapshotResponse } from './roomApi';
+import type { DraftSubject } from './draft';
 
 export interface BoardItem {
   sk: string;
@@ -27,7 +28,7 @@ const GAME_SCOPED: StateEvent['t'][] = ['card', 'player', 'log'];
 export function assembleSnapshot(
   items: BoardItem[],
   seats: SeatRecord[]
-): Omit<SnapshotResponse, 'roomCode' | 'hidden'> {
+): Omit<SnapshotResponse, 'roomCode' | 'hidden' | 'kind'> {
   // Defensive dedupe (DDB holds one item per sk already, but be safe).
   const bySk = new Map<string, BoardItem>();
   for (const item of items) {
@@ -43,6 +44,7 @@ export function assembleSnapshot(
   const playerStates: PlayerState[] = [];
   const pools: PoolCard[] = [];
   const logs: LogEntry[] = [];
+  const draft: Record<string, DraftSubject> = {};
   const seqs: Record<string, { seq: number; by: string }> = {};
 
   // Only the LATEST import epoch per owner counts; stale chunks from an
@@ -74,6 +76,9 @@ export function assembleSnapshot(
       case 'log':
         logs.push(ev.entry);
         break;
+      case 'draft':
+        draft[ev.key] = ev.data;
+        break;
     }
   }
 
@@ -88,5 +93,6 @@ export function assembleSnapshot(
     logs,
     seqs,
     poolImports: Object.fromEntries(latestImport),
+    draft,
   };
 }
