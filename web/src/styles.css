@@ -1174,3 +1174,11 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
   .stack-card + .stack-card { margin-top: -108px; }
   .builder-bar { top: -10px; }
 }
+
+/* Deckbuilder drag (Draft.tsx useBuilderDrag): pan-y keeps vertical swipes
+   scrolling on touch while a sideways start picks the card up. */
+.stack-card { touch-action: pan-y; user-select: none; }
+.stack-card.lifted { opacity: 0.3; }
+.builder-zone { border: 1px dashed transparent; border-radius: var(--radius); padding: 0 6px 6px; min-height: 90px; transition: border-color 120ms, background 120ms; }
+.builder-zone.droppable { border-color: var(--panel-border); }
+.builder-zone.over { border-color: var(--accent); background: rgba(212, 168, 67, 0.06); }

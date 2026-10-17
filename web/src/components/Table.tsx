@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { newGuid, type ZoneName } from '@playmat/shared';
 import { useGame } from '../store';
-import { useUI } from '../uiStore';
+import { useUI, type CtxMenuItem } from '../uiStore';
 import * as actions from '../actions';
 import { stopSession } from '../connection';
 import { persisted } from '../session';
-import { backToEvent } from '../draft';
+import { backToEvent, reportFromTable } from '../draft';
 import { Battlefield } from './Battlefield';
 import { Hand } from './Hand';
 import { PlayerHud } from './PlayerHud';
@@ -208,7 +208,7 @@ export function Table() {
     },
     { label: 'Flip a coin', action: () => actions.flipCoin() },
   ];
-  const gameItems = [
+  const gameItems: CtxMenuItem[] = [
     { label: 'Mulligan — hand back, draw 7', action: () => actions.mulligan() },
     sep,
     { label: iHaveDeck ? 'Change deck…' : 'Choose deck…', action: () => ui.openModal({ kind: 'import' }) },
@@ -224,6 +224,25 @@ export function Table() {
         }),
     },
   ];
+  // Tournament table: the match ends here, and the result goes back to the
+  // event (the session switches over and reports it).
+  const match = matchLink?.match;
+  if (matchLink && match?.b) {
+    const report = (mine: number, theirs: number, draws = 0) => () =>
+      void reportFromTable(matchLink.eventCode, match, mine, theirs, draws);
+    gameItems.push(sep, {
+      label: 'Match over — report result',
+      children: [
+        { label: 'I won 2–0', action: report(2, 0) },
+        { label: 'I won 2–1', action: report(2, 1) },
+        { label: 'I lost 1–2', action: report(1, 2) },
+        { label: 'I lost 0–2', action: report(0, 2) },
+        { label: 'Draw 1–1', action: report(1, 1) },
+        { label: 'I won 1–0 (out of time)', action: report(1, 0) },
+        { label: 'I lost 0–1 (out of time)', action: report(0, 1) },
+      ],
+    });
+  }
 
   return (
     <div className="table-root">

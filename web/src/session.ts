@@ -35,6 +35,8 @@ export interface MatchLink {
   label: string;
   /** Drafted deck to choose automatically on arrival (cleared once used). */
   deck?: Omit<PoolCard, 'guid' | 'ownerId'>[];
+  /** The tournament match this table is for (absent for a playtest table). */
+  match?: { round: number; table: number; a: string; b: string | null };
 }
 
 interface Persisted {

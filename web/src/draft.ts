@@ -234,9 +234,23 @@ function logEvent(text: string): StateEvent {
   return { t: 'log', g: '', by: ctx().me, seq: nextLogSeq(), entry: { kind: 'note', text, ts: Date.now() } };
 }
 
+/**
+ * Set drafts name one set per pack round — everyone opens the same set at the
+ * same time, but rounds may differ (a "mixed" draft, e.g. two of the new set
+ * and one of an older one).
+ */
 export type DraftSource =
-  | { kind: 'set'; code: string; name: string }
+  | { kind: 'set'; sets: { code: string; name: string }[] }
   | { kind: 'cube'; name: string; cards: DraftCard[] };
+
+/** Cards per set booster: a Play Booster's 14 (its token/ad slot isn't a card). */
+export const SET_PACK_SIZE = 14;
+
+/** "Duskmourn", or "Duskmourn / Bloomburrow" for a mixed draft. */
+export function sourceTitle(source: DraftSource): string {
+  if (source.kind === 'cube') return source.name;
+  return [...new Set(source.sets.map((s) => s.name))].join(' / ');
+}
 
 /**
  * Open every pack up front and publish the lot: card catalog, packs, and the
@@ -260,11 +274,22 @@ export async function startDraft(opts: {
 
   let packs: string[][];
   const catalog = new Map<string, DraftCard>();
+  const title = sourceTitle(opts.source);
   if (opts.source.kind === 'set') {
-    status(`Fetching ${opts.source.name} from Scryfall…`);
-    const cards = await fetchSetCards(opts.source.code);
-    for (const c of cards) catalog.set(c.k, c);
-    packs = Array.from({ length: nPacks }, () => setBooster(cards, opts.packSize));
+    const bySet = new Map<string, DraftCard[]>();
+    for (const set of opts.source.sets) {
+      if (bySet.has(set.code)) continue;
+      if (bySet.size) await sleep(110);
+      status(`Fetching ${set.name} from Scryfall…`);
+      const cards = await fetchSetCards(set.code);
+      bySet.set(set.code, cards);
+      for (const c of cards) catalog.set(c.k, c);
+    }
+    // Pack r of every seat comes from round r's set.
+    const sets = opts.source.sets;
+    packs = Array.from({ length: nPacks }, (_, i) =>
+      setBooster(bySet.get(sets[Math.floor(i / seats.length)].code)!, opts.packSize)
+    );
   } else {
     const need = nPacks * opts.packSize;
     if (opts.source.cards.length < need) {
@@ -275,7 +300,7 @@ export async function startDraft(opts: {
     packs = Array.from({ length: nPacks }, (_, i) => deck.slice(i * opts.packSize, (i + 1) * opts.packSize));
   }
   status('Fetching basic lands…');
-  const basics = await fetchBasics(opts.source.kind === 'set' ? opts.source.code : undefined);
+  const basics = await fetchBasics(opts.source.kind === 'set' ? opts.source.sets[0].code : undefined);
   const basicKeys: Partial<Record<Color, string>> = {};
   for (const b of basics) {
     catalog.set(b.k, b);
@@ -292,7 +317,7 @@ export async function startDraft(opts: {
   const config: DraftConfig = {
     kind: 'config',
     draftId,
-    title: opts.source.name,
+    title,
     phase: 'drafting',
     seats,
     rounds: opts.rounds,
@@ -315,7 +340,7 @@ export async function startDraft(opts: {
     });
   }
   events.push(draftEvent(draftKey.config, config));
-  events.push(logEvent(`${myName} started a ${opts.source.name} draft (${seats.length} seats)`));
+  events.push(logEvent(`${myName} started a ${title} draft (${seats.length} seats)`));
   sendState(events);
 }
 
@@ -476,22 +501,44 @@ export function reportResult(round: number, match: Match, a: number, b: number, 
 }
 
 /**
- * Sit down at my match: the event hands out one table room per match (both
- * players get the same code), my registered deck is chosen automatically on
+ * Sit down at a table the event hands out (one room per key — both players of
+ * a match get the same code). My registered deck is chosen automatically on
  * arrival, and the table offers a way back here.
  */
-export async function goToMatch(round: number, match: Match): Promise<void> {
+async function goToTable(key: string, label: string, match?: { round: number } & Match): Promise<void> {
   const view = draftView();
   const { s, me, myName } = ctx();
   if (!view) return;
-  const code = await matchRoom(`${view.config.draftId}:${round}:${match.table}`);
+  const code = await matchRoom(`${view.config.draftId}:${key}`);
   const deck = view.decks[me];
   persisted.setMatchLink(code, {
     eventCode: s.session!.roomCode,
-    label: `${view.config.title} · round ${round}`,
+    label,
     deck: deck ? deckCards(view, deck) : undefined,
+    match,
   });
   await startSession(await enterRoom(code, myName));
+}
+
+export function goToMatch(round: number, match: Match): Promise<void> {
+  const view = draftView();
+  return goToTable(`${round}:${match.table}`, `${view?.config.title} · round ${round}`, { round, ...match });
+}
+
+/** A private table to goldfish my registered deck (e.g. a solo draft). */
+export function playtestDeck(): Promise<void> {
+  return goToTable(`playtest:${ctx().me}`, 'Back to the draft');
+}
+
+/**
+ * "Match over" from the table's Game menu: back to the event and report the
+ * result there. `mine`/`theirs` are games won from my side.
+ */
+export async function reportFromTable(eventCode: string, match: { round: number } & Match, mine: number, theirs: number, draws = 0): Promise<void> {
+  await backToEvent(eventCode);
+  const me = useGame.getState().session?.playerId;
+  if (match.a === me) reportResult(match.round, match, mine, theirs, draws);
+  else reportResult(match.round, match, theirs, mine, draws);
 }
 
 /** From a match table back to its event. */

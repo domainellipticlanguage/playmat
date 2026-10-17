@@ -183,12 +183,13 @@ function DraftSetup() {
   const [sets, setSets] = useState<draft.DraftSet[] | null>(null);
   const [setsError, setSetsError] = useState<string | null>(null);
   const [source, setSource] = useState<'set' | 'cube'>('set');
-  const [setCode, setSetCode] = useState('');
+  /** Set code per pack round (index = pack number − 1). */
+  const [packSets, setPackSets] = useState<string[]>([]);
   const [cubeName, setCubeName] = useState('Cube');
   const [cubeText, setCubeText] = useState(() => localStorage.getItem('playmat-cube') ?? '');
   const [seatsWanted, setSeatsWanted] = useState(8);
   const [rounds, setRounds] = useState(3);
-  const [packSize, setPackSize] = useState(14);
+  const [cubePackSize, setCubePackSize] = useState(15);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -198,7 +199,7 @@ function DraftSetup() {
       .fetchDraftSets()
       .then((list) => {
         setSets(list);
-        setSetCode((c) => c || list[0]?.code || '');
+        setPackSets((cur) => (cur.length ? cur : Array(4).fill(list[0]?.code ?? '')));
       })
       .catch((err) => setSetsError(String(err.message ?? err)));
   }, []);
@@ -207,6 +208,10 @@ function DraftSetup() {
   const totalSeats = Math.max(humans, Math.min(MAX_DRAFT_SEATS, seatsWanted));
   const bots = totalSeats - humans;
   const spectator = session?.seat === null;
+  const packSize = source === 'set' ? draft.SET_PACK_SIZE : cubePackSize;
+  /** Changing pack 1 carries along every later pack that matched it. */
+  const choosePackSet = (round: number, code: string) =>
+    setPackSets((cur) => cur.map((c, i) => (i === round || (round === 0 && c === cur[0]) ? code : c)));
 
   const start = async () => {
     setBusy(true);
@@ -214,9 +219,9 @@ function DraftSetup() {
     try {
       let src: draft.DraftSource;
       if (source === 'set') {
-        const set = sets?.find((s) => s.code === setCode);
-        if (!set) throw new Error('Pick a set.');
-        src = { kind: 'set', code: set.code, name: set.name };
+        const chosen = packSets.slice(0, rounds).map((code) => sets?.find((s) => s.code === code));
+        if (chosen.some((x) => !x)) throw new Error('Pick a set for every pack.');
+        src = { kind: 'set', sets: chosen.map((x) => ({ code: x!.code, name: x!.name })) };
       } else {
         setStatus('Resolving the cube list via Scryfall…');
         localStorage.setItem('playmat-cube', cubeText);
@@ -257,25 +262,31 @@ function DraftSetup() {
         <h3>Draft</h3>
         <div className="seg">
           <button className={source === 'set' ? 'primary' : ''} onClick={() => setSource('set')}>Set boosters</button>
-          <button className={source === 'cube' ? 'primary' : ''} onClick={() => setSource('cube')}>Cube</button>
+          <button className={source === 'cube' ? 'primary' : ''} onClick={() => setSource('cube')}>Cube (your own card list)</button>
         </div>
         {source === 'set' ? (
-          <label className="field">
-            <span>Set</span>
-            {sets ? (
-              <select value={setCode} onChange={(e) => setSetCode(e.target.value)}>
-                {sets.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.name} ({s.code.toUpperCase()}, {s.released.slice(0, 4)})
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="subtle">{setsError ?? 'Loading sets from Scryfall…'}</span>
-            )}
-          </label>
+          sets ? (
+            Array.from({ length: rounds }, (_, r) => (
+              <label key={r} className="field">
+                <span>{rounds === 1 ? 'Set' : `Pack ${r + 1}`}</span>
+                <select value={packSets[r] ?? ''} onChange={(e) => choosePackSet(r, e.target.value)}>
+                  {sets.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.name} ({s.code.toUpperCase()}, {s.released.slice(0, 4)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))
+          ) : (
+            <span className="subtle">{setsError ?? 'Loading sets from Scryfall…'}</span>
+          )
         ) : (
           <>
+            <span className="subtle">
+              A cube is a card pool you curate — often one copy each of favorites or powerful cards.
+              Paste the list; packs are dealt from it at random.
+            </span>
             <label className="field">
               <span>Name</span>
               <input value={cubeName} maxLength={40} onChange={(e) => setCubeName(e.target.value)} />
@@ -307,16 +318,24 @@ function DraftSetup() {
               {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </label>
-          <label className="field">
-            <span>Cards per pack</span>
-            <select value={packSize} onChange={(e) => setPackSize(Number(e.target.value))}>
-              {[8, 9, 10, 11, 12, 13, 14, 15].map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
-          </label>
+          {source === 'cube' && (
+            <label className="field">
+              <span>Cards per pack</span>
+              <select value={cubePackSize} onChange={(e) => setCubePackSize(Number(e.target.value))}>
+                {[8, 9, 10, 11, 12, 13, 14, 15].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+          )}
         </div>
+        {source === 'set' && (
+          <span className="subtle">
+            14-card packs like a Play Booster: 1 rare (mythic 1 in 8), 3 uncommons, 10 commons.
+            Everyone opens the same pack at the same time.
+          </span>
+        )}
         <button
           className="primary"
-          disabled={busy || spectator || (source === 'set' ? !setCode : !cubeText.trim())}
+          disabled={busy || spectator || (source === 'set' ? !packSets[0] : !cubeText.trim())}
           onClick={() => void start()}
         >
           {busy ? 'Opening packs…' : 'Start the draft'}
@@ -531,16 +550,60 @@ function matchesFilter(card: DraftCard, filter: Set<string>): boolean {
   return card.ci.some((c) => filter.has(c));
 }
 
+type Zone = 'main' | 'side';
+
+/**
+ * Click OR drag a card between deck and sideboard — one Pointer-Events path
+ * for mouse and touch. A press that doesn't travel is a click (move it to
+ * the other zone); one that does is a drag, dropped on whichever zone is
+ * under the pointer. Touch uses pan-y on the cards, so a vertical swipe
+ * still scrolls the page while a sideways start picks the card up.
+ */
+function useBuilderDrag(toggle: (id: string) => void, setHover: SetHover) {
+  const [drag, setDrag] = useState<{ id: string; from: Zone; x: number; y: number; over: Zone | null } | null>(null);
+  const start = (id: string, from: Zone) => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let moved = false;
+    const zoneAt = (x: number, y: number) =>
+      ((document.elementFromPoint(x, y)?.closest('[data-builder-zone]') as HTMLElement | null)?.dataset.builderZone ?? null) as Zone | null;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+      if (!moved) setHover(null);
+      moved = true;
+      setDrag({ id, from, x: ev.clientX, y: ev.clientY, over: zoneAt(ev.clientX, ev.clientY) });
+    };
+    const finish = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      setDrag(null);
+      if (ev.type === 'pointercancel') return;
+      if (!moved) toggle(id);
+      else if (zoneAt(ev.clientX, ev.clientY) === (from === 'main' ? 'side' : 'main')) toggle(id);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+  return { drag, start };
+}
+
 function CardColumns({
   cards,
   view,
-  onClick,
+  zone,
+  onPress,
+  dragging,
   setHover,
   empty,
 }: {
   cards: PickedCard[];
   view: DraftView;
-  onClick: (id: string) => void;
+  zone: Zone;
+  onPress: (id: string, from: Zone) => (e: React.PointerEvent) => void;
+  dragging: string | null;
   setHover: SetHover;
   empty: string;
 }) {
@@ -562,7 +625,12 @@ function CardColumns({
             {col.map((p) => {
               const card = view.catalog.get(p.k)!;
               return (
-                <div key={p.id} className="stack-card" onClick={() => onClick(p.id)} {...hoverProps(card, setHover)}>
+                <div
+                  key={p.id}
+                  className={`stack-card${dragging === p.id ? ' lifted' : ''}`}
+                  onPointerDown={onPress(p.id, zone)}
+                  {...hoverProps(card, setHover)}
+                >
                   <CardView pool={asPool(card)} />
                 </div>
               );
@@ -588,6 +656,10 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
     }
   }, [build]);
 
+  const toggle = (id: string) =>
+    setBuild((b) => ({ ...b, main: b.main.includes(id) ? b.main.filter((x) => x !== id) : [...b.main, id] }));
+  const { drag, start: startDrag } = useBuilderDrag(toggle, setHover);
+
   if (seat < 0) return <SubmissionStatus view={view} />;
 
   const mainSet = new Set(build.main);
@@ -598,8 +670,6 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
   const mainCards = main.map((p) => view.catalog.get(p.k)!);
   const lands = mainCards.filter(isLand).length + nBasics;
   const submitted = view.decks[me];
-  const toggle = (id: string) =>
-    setBuild((b) => ({ ...b, main: b.main.includes(id) ? b.main.filter((x) => x !== id) : [...b.main, id] }));
   const setBasic = (c: Color, n: number) => setBuild((b) => ({ ...b, basics: { ...b.basics, [c]: Math.max(0, n) } }));
   const submit = () => {
     draft.submitDeck(main.map((p) => p.k), build.basics);
@@ -643,8 +713,11 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
         </button>
       </div>
       <SubmissionStatus view={view} />
-      <h4 className="builder-h">Deck <span className="subtle">— click a card to move it to the sideboard</span></h4>
-      <CardColumns cards={main} view={view} onClick={toggle} setHover={setHover} empty="Click cards below to add them, or try “Suggest a deck”." />
+      <div data-builder-zone="main" className={`builder-zone${drag?.from === 'side' ? ' droppable' : ''}${drag?.from === 'side' && drag.over === 'main' ? ' over' : ''}`}>
+      <h4 className="builder-h">Deck <span className="subtle">— click or drag a card to move it to the sideboard</span></h4>
+      <CardColumns cards={main} view={view} zone="main" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty="Click or drag cards from below, or try “Suggest a deck”." />
+      </div>
+      <div data-builder-zone="side" className={`builder-zone${drag?.from === 'main' ? ' droppable' : ''}${drag?.from === 'main' && drag.over === 'side' ? ' over' : ''}`}>
       <h4 className="builder-h">
         Sideboard
         <span className="filters">
@@ -666,7 +739,18 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
           ))}
         </span>
       </h4>
-      <CardColumns cards={side} view={view} onClick={toggle} setHover={setHover} empty={filter.size ? 'Nothing in those colors.' : 'Every card is in your deck.'} />
+      <CardColumns cards={side} view={view} zone="side" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty={filter.size ? 'Nothing in those colors.' : 'Every card is in your deck.'} />
+      </div>
+      {drag && (() => {
+        const card = view.catalog.get(pool.find((p) => p.id === drag.id)?.k ?? '');
+        return card ? (
+          <CardView
+            className="card-ghost"
+            pool={asPool(card)}
+            style={{ position: 'fixed', width: 128, left: drag.x - 64, top: drag.y - 90 }}
+          />
+        ) : null;
+      })()}
     </div>
   );
 }
@@ -675,8 +759,19 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
 function SubmissionStatus({ view }: { view: DraftView }) {
   const humans = view.config.seats.filter((s) => !s.bot);
   const ready = humans.filter((s) => view.decks[s.id]);
+  const me = useGame((s) => s.session?.playerId);
   const spectator = useGame((s) => s.session?.seat === null);
+  const [busy, setBusy] = useState(false);
   if (view.config.phase === 'tournament') return null;
+  const mine = !!(me && view.decks[me]);
+  const playtest = async () => {
+    setBusy(true);
+    try {
+      await draft.playtestDeck();
+    } catch {
+      setBusy(false);
+    }
+  };
   return (
     <div className="submissions">
       {humans.map((s) => (
@@ -685,7 +780,15 @@ function SubmissionStatus({ view }: { view: DraftView }) {
         </span>
       ))}
       <span className="spacer" />
-      {ready.length >= 2 ? (
+      {mine && (
+        <button disabled={busy} onClick={() => void playtest()} title="A private table to goldfish your registered deck">
+          {busy ? 'Opening a table…' : 'Playtest my deck'}
+        </button>
+      )}
+      {humans.length < 2 ? (
+        // Solo draft: bots only draft — there's nobody to play a tournament against.
+        <span className="subtle">Bots only draft, so a tournament needs a second player. Register your deck to playtest it.</span>
+      ) : ready.length >= 2 ? (
         <button
           className={ready.length === humans.length ? 'primary' : ''}
           disabled={spectator}
@@ -695,7 +798,7 @@ function SubmissionStatus({ view }: { view: DraftView }) {
           Start tournament ({ready.length} players)
         </button>
       ) : (
-        <span className="subtle">The tournament can start once two players register decks.</span>
+        <span className="subtle">Waiting for players to register decks ({ready.length} of {humans.length}).</span>
       )}
     </div>
   );
