@@ -1119,7 +1119,8 @@ export const takeTurn = undoable('take turn', (): void => {
   const alreadyMine = s.room?.turnPlayerId === me;
   const turn = (s.room?.turn ?? 0) + (alreadyMine ? 0 : 1);
   sendState([
-    roomEvent({ gameId: s.room?.gameId ?? '', turnPlayerId: me, turn, turnStarted: true }),
+    // Spread the room: fields like startingLife must survive a turn change.
+    roomEvent({ ...s.room, gameId: s.room?.gameId ?? '', turnPlayerId: me, turn, turnStarted: true }),
     logEvent({ kind: 'turn', text: `${myName} took turn ${turn} (untap, upkeep, draw)` }),
   ]);
 });
@@ -1137,6 +1138,7 @@ export const passTurn = undoable('pass turn', (): void => {
   if (!next || next.playerId === me) return;
   sendState([
     roomEvent({
+      ...s.room,
       gameId: s.room?.gameId ?? '',
       turnPlayerId: next.playerId,
       turn: (s.room?.turn ?? 0) + 1,

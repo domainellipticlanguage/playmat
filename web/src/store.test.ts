@@ -430,6 +430,18 @@ describe('game state', () => {
     expect(s.room?.turn).toBe(3);
   });
 
+  it('taking and passing the turn keep the room settings (draft matches stay at 20 life)', () => {
+    const s = useGame.getState();
+    s.applyStateEvent({
+      t: 'room', g: s.room!.gameId, by: FOE, seq: s.seqs['room'].seq + 1,
+      room: { ...s.room!, startingLife: 20 },
+    });
+    actions.takeTurn();
+    expect(useGame.getState().room?.startingLife).toBe(20);
+    actions.passTurn();
+    expect(useGame.getState().room?.startingLife).toBe(20);
+  });
+
   it('a passed turn arrives unstarted; taking it starts it without a recount', () => {
     actions.takeTurn();
     // Foe passes the marker to me (as their client would publish it).
