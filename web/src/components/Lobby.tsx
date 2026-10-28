@@ -2,6 +2,7 @@ import { useMemo, useState, type CSSProperties } from 'react';
 import { normalizeRoomCode } from '@playmat/shared';
 import { createRoom, enterRoom, startSession } from '../connection';
 import { persisted } from '../session';
+import { randomName } from '../names';
 
 /** Be lenient: a pasted invite URL (or anything with ?room=) yields its code. */
 function extractRoomCode(text: string): string {
@@ -77,7 +78,7 @@ function Motes({ count = 56 }: { count?: number }) {
 
 export function Lobby({ notice }: { notice?: string | null } = {}) {
   const stored = persisted.get();
-  const [name, setName] = useState(stored.name ?? '');
+  const [name, setName] = useState(() => stored.name || randomName());
   const [code, setCode] = useState(new URLSearchParams(location.search).get('room') ?? '');
   /** Arrived via invite link — joining is the point, so Join leads. */
   const [invited] = useState(() => !!new URLSearchParams(location.search).get('room'));
