@@ -134,6 +134,7 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); }
 }
 .lobby .row { display: flex; gap: 10px; align-items: center; }
 .lobby .row input { flex: 1; }
+.lobby .field-label { color: var(--ink-dim); font-size: 14px; }
 .lobby .subtle { color: var(--ink-dim); font-size: 13px; }
 .lobby .error { color: #e08578; font-size: 14px; }
 .lobby-link { color: var(--ink-dim); font-size: 13px; text-decoration: none; }

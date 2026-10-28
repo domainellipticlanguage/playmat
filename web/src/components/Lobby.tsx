@@ -121,14 +121,15 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
       </h1>
       <div className="tagline">a shared kitchen table for paper-style Magic</div>
       <div className="card">
-        <div className="row">
+        <label className="row">
+          <span className="field-label">Name</span>
           <input
             placeholder="Your display name"
             value={name}
             maxLength={40}
             onChange={(e) => setName(e.target.value)}
           />
-        </div>
+        </label>
         {/* Join is the primary action whenever there's a code to join (typed
             or from an invite link); Create leads only on a bare visit. The
             row order is fixed at mount so nothing jumps around mid-typing. */}
