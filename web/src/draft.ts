@@ -69,13 +69,16 @@ export interface DraftSet {
   code: string;
   name: string;
   released: string;
+  /** Not out yet — Scryfall's card list may still be partial. */
+  unreleased: boolean;
   icon?: string;
 }
 
 const DRAFTABLE_SET_TYPES = ['expansion', 'core', 'draft_innovation', 'masters'];
 let setsPromise: Promise<DraftSet[]> | null = null;
 
-/** Paper sets you could plausibly draft, newest first. */
+/** Paper sets you could plausibly draft, newest first — including unreleased
+ *  sets once Scryfall has enough of their cards. */
 export function fetchDraftSets(): Promise<DraftSet[]> {
   setsPromise ??= (async () => {
     const res = await fetch('https://api.scryfall.com/sets');
@@ -87,10 +90,15 @@ export function fetchDraftSets(): Promise<DraftSet[]> {
         (s) =>
           DRAFTABLE_SET_TYPES.includes(s.set_type) &&
           !s.digital &&
-          (s.card_count ?? 0) >= 100 &&
-          (s.released_at ?? '9999') <= today
+          (s.card_count ?? 0) >= 100
       )
-      .map((s) => ({ code: s.code, name: s.name, released: s.released_at, icon: s.icon_svg_uri }));
+      .map((s) => ({
+        code: s.code,
+        name: s.name,
+        released: s.released_at,
+        unreleased: (s.released_at ?? '9999') > today,
+        icon: s.icon_svg_uri,
+      }));
   })().catch((err) => {
     setsPromise = null;
     throw err;

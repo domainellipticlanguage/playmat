@@ -272,10 +272,13 @@ function DraftSetup() {
                 <select value={packSets[r] ?? ''} onChange={(e) => choosePackSet(r, e.target.value)}>
                   {sets.map((s) => (
                     <option key={s.code} value={s.code}>
-                      {s.name} ({s.code.toUpperCase()}, {s.released.slice(0, 4)})
+                      {s.name} ({s.code.toUpperCase()}, {s.released.slice(0, 4)}){s.unreleased ? ' · unreleased' : ''}
                     </option>
                   ))}
                 </select>
+                {sets.find((s) => s.code === packSets[r])?.unreleased && (
+                  <span className="chip warn">This set has not been released yet and may be incomplete</span>
+                )}
               </label>
             ))
           ) : (
