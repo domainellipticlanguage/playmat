@@ -53,21 +53,13 @@ export interface JoinRoomResponse {
   playerId: string;
   /** null = joined as spectator (asked to, or the room is full). */
   seat: number | null;
-  /** Room-scoped JWT for the events API + snapshot/hidden endpoints. */
+  /** Room-scoped JWT for the events API + snapshot endpoint. */
   token: string;
   /** Secret proving seat ownership on rejoin. Store in localStorage. */
   rejoinKey: string;
   players: SeatRecord[];
   /** Absent on servers that predate draft events (= 'table'). */
   kind?: RoomKind;
-}
-
-export interface HiddenState {
-  gameId: string;
-  seq: number;
-  /** Card guids, index 0 = top of library. */
-  library: string[];
-  hand: string[];
 }
 
 export interface SnapshotResponse {
@@ -79,11 +71,9 @@ export interface SnapshotResponse {
   pools: PoolCard[];
   logs: LogEntry[];
   /** Per-subject seq map so a rejoining client resumes its counters. */
-  seqs: Record<string, { seq: number; by: string }>;
+  seqs: Record<string, { seq: number; by: string; g?: string }>;
   /** Latest deck-import epoch per owner (guards against stale pool chunks). */
   poolImports: Record<string, string>;
-  /** Requesting player's own hidden zones (never anyone else's). */
-  hidden: HiddenState | null;
   /** Draft-event subjects by key (empty for ordinary tables). */
   draft: Record<string, DraftSubject>;
   kind?: RoomKind;

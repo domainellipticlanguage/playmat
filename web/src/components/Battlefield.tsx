@@ -407,7 +407,9 @@ export function Battlefield() {
     }
     if (gestureRef.current) return;
 
-    if (e.button === 0 && !e.altKey && cardEl && !(spaceHeld.current && !touchy)) {
+    // Spectators look, never touch: a press on a card pans/selects like felt.
+    const seated = session?.seat !== null;
+    if (seated && e.button === 0 && !e.altKey && cardEl && !(spaceHeld.current && !touchy)) {
       const guid = cardEl.dataset.guid!;
       const st = useGame.getState();
       let guids: string[];
@@ -757,7 +759,7 @@ export function Battlefield() {
         // Cards keep their crucible menu; the background gets the table menu.
         if ((e.target as HTMLElement).closest('[data-guid]')) return;
         e.preventDefault();
-        openTableMenu(e.clientX, e.clientY);
+        if (session?.seat !== null) openTableMenu(e.clientX, e.clientY);
       }}
     >
       <div className="world" style={{ transform: worldTransform }}>

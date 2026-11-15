@@ -1,8 +1,7 @@
 /**
- * localStorage persistence: display name, last deck, rejoin credentials, and
- * the owner's hidden zones (library order + hand) per room.
+ * localStorage persistence: display name, saved decks, and rejoin credentials.
  */
-import type { HiddenState, PoolCard, RoomKind } from '@playmat/shared';
+import type { PoolCard, RoomKind } from '@playmat/shared';
 
 const KEY = 'playmat';
 
@@ -48,8 +47,6 @@ interface Persisted {
   sessions?: Record<string, StoredSession>;
   /** Match table code -> its event. */
   matchLinks?: Record<string, MatchLink>;
-  /** roomCode -> own hidden zones (mirror of the server copy). */
-  hidden?: Record<string, HiddenState>;
   prefs?: Record<string, unknown>;
   decks?: SavedDeck[];
 }
@@ -70,16 +67,6 @@ export const persisted = {
   get: load,
   patch(partial: Partial<Persisted>): void {
     save({ ...load(), ...partial });
-  },
-  // Keyed by room AND player: joining the same room under a fresh identity
-  // must not inherit the previous identity's hand/library mirror.
-  saveHidden(roomCode: string, playerId: string, hidden: HiddenState): void {
-    const p = load();
-    p.hidden = { ...(p.hidden ?? {}), [`${roomCode}:${playerId}`]: hidden };
-    // Cap stored rooms so localStorage doesn't grow forever.
-    const entries = Object.entries(p.hidden);
-    if (entries.length > 8) p.hidden = Object.fromEntries(entries.slice(-8));
-    save(p);
   },
   saveSession(session: StoredSession): void {
     const p = load();
@@ -106,9 +93,6 @@ export const persisted = {
   },
   matchLink(roomCode: string): MatchLink | undefined {
     return load().matchLinks?.[roomCode];
-  },
-  getHidden(roomCode: string, playerId: string): HiddenState | undefined {
-    return load().hidden?.[`${roomCode}:${playerId}`];
   },
   /** Save a resolved deck for one-click reuse. Same name updates in place. */
   saveDeck(name: string, cards: PoolCard[]): void {

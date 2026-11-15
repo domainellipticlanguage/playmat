@@ -83,8 +83,8 @@ function menuItemsFor(card: CardState, pool: PoolCard | undefined) {
   items.push({ label: 'To hand', action: () => actions.moveCard(g, { zone: 'hand' }) });
   items.push({ label: 'To graveyard', action: () => actions.moveCard(g, { zone: 'graveyard' }) });
   items.push({ label: 'To exile', action: () => actions.moveCard(g, { zone: 'exile' }) });
-  items.push({ label: 'To library (top)', action: () => actions.moveCard(g, { zone: 'library', libPos: 'top' }) });
-  items.push({ label: 'To library (bottom)', action: () => actions.moveCard(g, { zone: 'library', libPos: 'bottom' }) });
+  items.push({ label: 'To library (top)', action: () => actions.moveCard(g, { zone: 'library', pos: 'top' }) });
+  items.push({ label: 'To library (bottom)', action: () => actions.moveCard(g, { zone: 'library', pos: 'bottom' }) });
   items.push({ label: 'To command zone', action: () => actions.moveCard(g, { zone: 'command' }) });
   if (pool?.isToken) items.push({ label: 'Remove token', action: () => actions.removeToken(g) });
   return items;
@@ -145,11 +145,11 @@ function groupMenuItemsFor(card: CardState, pool: PoolCard | undefined, n: numbe
     { label: `Move ${n} to exile`, action: () => each(`move ${n} cards`, (c) => actions.moveCard(c.guid, { zone: 'exile' })) },
     {
       label: `Move ${n} to library (top)`,
-      action: () => each(`move ${n} cards`, (c) => actions.moveCard(c.guid, { zone: 'library', libPos: 'top' })),
+      action: () => each(`move ${n} cards`, (c) => actions.moveCard(c.guid, { zone: 'library', pos: 'top' })),
     },
     {
       label: `Move ${n} to library (bottom)`,
-      action: () => each(`move ${n} cards`, (c) => actions.moveCard(c.guid, { zone: 'library', libPos: 'bottom' })),
+      action: () => each(`move ${n} cards`, (c) => actions.moveCard(c.guid, { zone: 'library', pos: 'bottom' })),
     },
     {
       label: `Move ${n} to command zone`,
@@ -181,6 +181,7 @@ export const TableCard = memo(function TableCard({
   ownerColor,
 }: TableCardProps) {
   const pos = dragPos ?? remoteDrag ?? { x: card.x, y: card.y };
+  const spectator = useGame((s) => s.session?.seat === null);
   const baseAngle = faceAngleOverride ?? seatAngle(seatOfController);
   const angle = baseAngle + (card.tapped ? 90 : 0) + (pool ? zRotation(pool, card.rotIndex) : 0);
   const customDisplay = useCustomDisplay(pool);
@@ -228,9 +229,12 @@ export const TableCard = memo(function TableCard({
             style={{ width: '100%', height: '100%' }}
             rotateWidgetStyle={{ display: 'none' }}
             hideMenuItems="all"
-            extraMenuItems={withMenuClose(
-              selCount > 1 ? groupMenuItemsFor(card, pool, selCount) : menuItemsFor(card, pool)
-            )}
+            // Spectators look, never touch: no card menu at all.
+            extraMenuItems={
+              spectator
+                ? undefined
+                : withMenuClose(selCount > 1 ? groupMenuItemsFor(card, pool, selCount) : menuItemsFor(card, pool))
+            }
           />
         ) : (
           <div style={{ width: '100%', height: '100%', background: '#333' }} />

@@ -68,10 +68,11 @@ The JWT signing key is generated on first synth into `infra/.jwt-key`
 - Every physical card gets a guid at import (27 Forests → 27 guids). The
   resolved pool (guid → card data) is broadcast once and persisted; afterwards
   events refer to guids only.
-- Hidden zones (library order, hand) live in the owner's browser + localStorage,
-  persisted server-side only for reconnect, and delivered only in the owner's
-  snapshot. Nothing about peeks/scries is broadcast. Shuffles happen client-side
-  (trust-based, per the requirements doc).
+- There is no hidden state. Every card in every zone — hand and library
+  included — is a synced `CardState`; a zone is just "the cards whose zone and
+  owner match, arranged by `order`" (`web/src/zones.ts`). Clients show hands and
+  libraries face down by convention; privacy is the honor system (§7.3 of the
+  requirements doc). A shuffle is its author's client publishing new orders.
 - "New game" mints a fresh `gameId`; board items from old epochs are filtered
   out of snapshots and client state (no mass deletes needed). Deck re-imports
   mint an `importId` that atomically replaces the player's pool.
@@ -141,18 +142,14 @@ docs/          the original requirements doc
 - **Channel paths** are `/state/{code}` and `/ephemeral/{code}` (namespace must
   be the first segment in AppSync Events; the doc's `/game/{code}/...` shape
   isn't possible).
-- **No private channel** — hidden info never leaves the owner's browser except
-  to the snapshot store (deliberate; see §7.3 of the requirements doc).
-- **Deck pools are readable by peers' devtools** (the pool broadcast includes
-  your decklist). Same trust model as §7.3; library *order* and hand contents
-  are never broadcast.
+- **No hidden information** — hands and library order are broadcast like any
+  other zone and only *displayed* face down (deliberate; see §7.3 of the
+  requirements doc). Anyone can act on anyone's zones without the owner's
+  client being online.
 - **DDB is last-writer-wins per subject.** Two players mutating the same card in
   the same instant can briefly disagree in a later snapshot; the next event for
   that card corrects it. Live clients converge via seq + deterministic
   tie-break.
-- **Moving a card into an offline player's library** parks a public marker;
-  the owner's client folds it into their (hidden) library order when they're
-  next online. Everyone else just sees the count.
 - **Log entries** persist with the board (72h TTL), capped client-side at 500.
 - Commander tax is a `tax` counter on the commander card in the command zone
   (double it for the cost bump).

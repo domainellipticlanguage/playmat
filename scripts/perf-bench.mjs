@@ -105,7 +105,9 @@ async function fillBoard(page, n) {
   await page.evaluate(async (n) => {
     const { useGame, actions } = window.__playmat;
     actions.drawCards(n);
-    for (const g of [...useGame.getState().hidden.hand]) {
+    const st = useGame.getState();
+    const me = st.session.playerId;
+    for (const g of Object.values(st.cards).filter((c) => c.zone === 'hand' && c.ownerId === me).map((c) => c.guid)) {
       const p = actions.autoPlayPosition(g);
       actions.playFromHand(g, p.x, p.y, false);
       await new Promise((r) => setTimeout(r, 5));

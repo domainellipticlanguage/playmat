@@ -20,7 +20,7 @@ export interface HoverInfo {
 
 export type ModalState =
   | { kind: 'none' }
-  | { kind: 'peek'; count: number; mode: 'scry' | 'surveil' | 'peek' }
+  | { kind: 'peek'; count: number; mode: 'scry' | 'surveil' | 'peek'; ownerId?: string }
   /** Browse/search a library. Omit ownerId for your own. */
   | { kind: 'search'; ownerId?: string }
   /** Browse/search a hand: mine, or one its owner opened to the table. */
@@ -38,8 +38,6 @@ export type ModalState =
   | { kind: 'import' }
   | { kind: 'prefs' }
   | { kind: 'revealed'; playerId: string }
-  /** Someone's hand, shown only to me (private peek answered by its owner). */
-  | { kind: 'handPeek'; ownerId: string; hand: string[] }
   | { kind: 'openingHand' };
 
 export interface CtxMenuItem {

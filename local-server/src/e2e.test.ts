@@ -1,7 +1,8 @@
 /**
  * End-to-end protocol test against a real local-server process: the full
  * game flow a browser client performs — join, subscribe, deck import with
- * epochs, hidden zones, game reset filtering, and seat rejoin.
+ * epochs, hand/library cards as ordinary board state, game reset filtering,
+ * and seat rejoin.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -164,7 +165,7 @@ describe('playmat protocol end-to-end', () => {
       { t: 'room', g: gameId, by: alice.playerId, seq: 1, room: { gameId, turnPlayerId: null } },
       {
         t: 'player', g: gameId, by: alice.playerId, seq: 1,
-        player: { playerId: alice.playerId, seat: 0, name: 'Alice', life: 40, counters: {}, commanderDamage: {}, handCount: 0, libraryCount: 3, topRevealed: null },
+        player: { playerId: alice.playerId, seat: 0, name: 'Alice', life: 40, counters: {}, commanderDamage: {} },
       },
     ]);
 
@@ -196,16 +197,16 @@ describe('playmat protocol end-to-end', () => {
     expect(snap.seqs['card#alice-card-1'].seq).toBe(2);
     expect(snap.room?.gameId).toBe(gameId);
 
-    // -- Hidden state persists and stays private ----------------------------
-    await fetch(`${BASE}/api/rooms/${alice.roomCode}/hidden`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.token}` },
-      body: JSON.stringify({ gameId, seq: 3, library: ['alice-card-2', 'alice-card-3'], hand: [] }),
-    });
-    const aliceSnap = await getSnapshot(alice.roomCode, alice.token);
-    expect(aliceSnap.hidden?.library).toEqual(['alice-card-2', 'alice-card-3']);
+    // -- Hand and library cards are ordinary board state: everyone gets them --
+    a.publish(chan, [
+      { t: 'card', g: gameId, by: alice.playerId, seq: 1, card: { ...seen.card, guid: 'alice-card-2', zone: 'library', order: 1 } },
+      { t: 'card', g: gameId, by: alice.playerId, seq: 1, card: { ...seen.card, guid: 'alice-card-3', zone: 'hand', order: 1 } },
+    ]);
+    await waitFor(() => stateEventsOf(b), (e) => (e.t === 'card' && e.card.guid === 'alice-card-3' ? true : undefined));
     const bobSnap = await getSnapshot(alice.roomCode, bob.token);
-    expect(bobSnap.hidden?.library ?? []).not.toContain('alice-card-2');
+    expect(bobSnap.cards.find((c) => c.guid === 'alice-card-2')?.zone).toBe('library');
+    expect(bobSnap.cards.find((c) => c.guid === 'alice-card-3')?.zone).toBe('hand');
+    expect('hidden' in bobSnap).toBe(false);
 
     // -- Re-import: a NEW importId fully replaces Alice's pool --------------
     const importId2 = 'bbb-2';
@@ -255,13 +256,7 @@ describe('playmat protocol end-to-end', () => {
   it('recovers a seat by takeover (no credentials), freeing an empty ghost seat', async () => {
     const alice = await post<any>('/api/rooms', { name: 'Alice' });
     const code = alice.roomCode;
-    // Alice's hand lives server-side under her playerId.
-    const res = await fetch(`${BASE}/api/rooms/${code}/hidden`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.token}` },
-      body: JSON.stringify({ gameId: '', seq: 3, library: ['l1'], hand: ['h1', 'h2'] }),
-    });
-    expect(res.ok).toBe(true);
+    // Alice's cards live server-side under her playerId, like everything else.
 
     // She loses her credentials and comes back as a "new player"...
     const ghost = await post<any>(`/api/rooms/${code}/join`, { name: 'Alice' });
@@ -278,8 +273,6 @@ describe('playmat protocol end-to-end', () => {
     expect(back.seat).toBe(0);
     expect(back.rejoinKey).toBe(alice.rejoinKey); // normal rejoin works from here on
     expect(back.players.map((p: any) => p.playerId)).toEqual([alice.playerId]);
-    const snap = await getSnapshot(code, back.token);
-    expect(snap.hidden?.hand).toEqual(['h1', 'h2']);
 
     // A spectator (or anyone) can take a seat; a bad id is a clean 404.
     const r404 = await fetch(`${BASE}/api/rooms/${code}/join`, {

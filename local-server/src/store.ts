@@ -5,7 +5,6 @@
  */
 import {
   type BoardItem,
-  type HiddenState,
   type RoomKind,
   type SeatRecord,
   type StateEvent,
@@ -28,7 +27,6 @@ export interface Room {
   createdAt: number;
   seats: SeatRecordInternal[];
   board: Map<string, BoardItem>;
-  hidden: Map<string, HiddenState>;
   /** seq counter for server-published events (seats roster, join logs). */
   serverSeq: number;
 }
@@ -45,7 +43,6 @@ export function createRoom(kind: RoomKind = 'table'): Room {
     createdAt: Date.now(),
     seats: [],
     board: new Map(),
-    hidden: new Map(),
     serverSeq: 0,
   };
   rooms.set(code, room);

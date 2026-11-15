@@ -3,8 +3,7 @@
  * Routes (with or without a leading /api):
  *   POST /rooms                     create room + seat 0
  *   POST /rooms/{code}/join         join / rejoin / spectate
- *   GET  /rooms/{code}/snapshot     full board snapshot (+ own hidden zones)
- *   PUT  /rooms/{code}/hidden       persist own hidden zones
+ *   GET  /rooms/{code}/snapshot     full board snapshot
  *   POST /rooms/{code}/match-room   event rooms: table room for a match (idempotent)
  *   GET  /archidekt/{deckId}        CORS proxy with courteous User-Agent
  */
@@ -48,7 +47,6 @@ const REGION = process.env.AWS_REGION || 'us-east-1';
 const USER_AGENT = 'mtg-playmat/0.1';
 
 const ROOM_TTL_S = 7 * 24 * 3600;
-const HIDDEN_TTL_S = 72 * 3600;
 const CREATES_PER_HOUR_PER_IP = 30;
 
 interface SeatRecordDb extends SeatRecord {
@@ -326,12 +324,11 @@ async function joinRoom(roomCode: string, body: any): Promise<LambdaFunctionURLR
   return json(409, { error: 'Room is busy; try again' });
 }
 
-async function getSnapshot(roomCode: string, claims: RoomClaims): Promise<LambdaFunctionURLResult> {
+async function getSnapshot(roomCode: string): Promise<LambdaFunctionURLResult> {
   const room = await getRoom(roomCode);
   if (!room) return json(404, { error: `Room ${roomCode} not found` });
 
   const items: BoardItem[] = [];
-  let hidden: unknown = null;
   let lastKey: Record<string, unknown> | undefined;
   do {
     const page = await ddb.send(
@@ -342,19 +339,12 @@ async function getSnapshot(roomCode: string, claims: RoomClaims): Promise<Lambda
         ExclusiveStartKey: lastKey,
       })
     );
-    for (const item of page.Items ?? []) {
-      const sk = String(item.sk);
-      if (sk.startsWith('hidden#')) {
-        if (sk === `hidden#${claims.pid}` && !claims.spec) hidden = item.state ?? null;
-        continue;
-      }
-      items.push(item as unknown as BoardItem);
-    }
+    for (const item of page.Items ?? []) items.push(item as unknown as BoardItem);
     lastKey = page.LastEvaluatedKey;
   } while (lastKey);
 
   const base = assembleSnapshot(items, publicSeats(room));
-  return json(200, { roomCode, ...base, hidden, kind: room.kind ?? 'table' });
+  return json(200, { roomCode, ...base, kind: room.kind ?? 'table' });
 }
 
 /** Event room -> the table room for one match; idempotent per key. */
@@ -379,44 +369,6 @@ async function matchRoom(roomCode: string, body: any): Promise<LambdaFunctionURL
     if (await saveRoom(updated, room.version)) return json(200, { roomCode: created });
   }
   return json(409, { error: 'Event is busy; try again' });
-}
-
-async function putHidden(roomCode: string, claims: RoomClaims, body: any): Promise<LambdaFunctionURLResult> {
-  if (claims.spec) return json(403, { error: 'Spectators have no hidden zones' });
-  if (!Array.isArray(body.library) || !Array.isArray(body.hand)) {
-    return json(400, { error: 'Malformed hidden state' });
-  }
-  const state = {
-    gameId: String(body.gameId ?? ''),
-    seq: Number(body.seq) || 0,
-    library: body.library.map(String),
-    hand: body.hand.map(String),
-  };
-  // Last-writer-wins guarded by seq (same discipline as board subjects).
-  try {
-    await ddb.send(
-      new PutCommand({
-        TableName: BOARD_TABLE,
-        Item: {
-          roomCode,
-          sk: `hidden#${claims.pid}`,
-          state,
-          seq: state.seq,
-          gameId: state.gameId,
-          expireAt: Math.floor(Date.now() / 1000) + HIDDEN_TTL_S,
-        },
-        ConditionExpression:
-          'attribute_not_exists(roomCode) OR seq < :seq OR gameId <> :g',
-        ExpressionAttributeValues: { ':seq': state.seq, ':g': state.gameId },
-      })
-    );
-  } catch (err) {
-    if ((err as Error).name === 'ConditionalCheckFailedException') {
-      return json(200, { ok: true, stale: true });
-    }
-    throw err;
-  }
-  return json(200, { ok: true });
 }
 
 async function archidektProxy(deckId: string): Promise<LambdaFunctionURLResult> {
@@ -465,8 +417,7 @@ export async function handler(event: LambdaFunctionURLEvent): Promise<LambdaFunc
 
       const claims = bearerClaims(event);
       if (!claims || claims.rc !== roomCode) return json(401, { error: 'Invalid token' });
-      if (method === 'GET' && action === 'snapshot') return await getSnapshot(roomCode, claims);
-      if (method === 'PUT' && action === 'hidden') return await putHidden(roomCode, claims, body);
+      if (method === 'GET' && action === 'snapshot') return await getSnapshot(roomCode);
       if (method === 'POST' && action === 'match-room') return await matchRoom(roomCode, body);
     }
 

@@ -12,6 +12,7 @@ import { persisted } from '../session';
 import { CardView } from './CardView';
 import { PlaymatImage } from './Battlefield';
 import { matRect, seatAngle } from '../view';
+import { libraryGuids, useHand, useZone } from '../zones';
 
 function Backdrop({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
   // Escape closes every modal, same as clicking the backdrop.
@@ -33,10 +34,19 @@ function Backdrop({ children, onClose }: { children: React.ReactNode; onClose: (
 // Peek / scry / surveil (C-8)
 // ---------------------------------------------------------------------------
 
-function PeekModal({ count, onClose }: { count: number; onClose: () => void }) {
+/** The top `n` guids of a player's library right now. */
+function libraryTop(ownerId: string | undefined, n: number): string[] {
+  return ownerId ? libraryGuids(useGame.getState().cards, ownerId).slice(0, n) : [];
+}
+
+function PeekModal({ count, ownerId, onClose }: { count: number; ownerId?: string; onClose: () => void }) {
   const pool = useGame((s) => s.pool);
-  const library = useGame((s) => s.hidden.library);
-  const seen = library.slice(0, count);
+  const me = useGame((s) => s.session?.playerId);
+  const owner = ownerId ?? me;
+  const isMine = owner === me;
+  const ownerName = useGame((s) => (isMine ? 'your' : `${s.players.find((p) => p.playerId === owner)?.name ?? '?'}'s`));
+  // What was on top when the modal opened: the window doesn't slide as cards leave.
+  const [seen] = useState(() => libraryTop(owner, count));
   const [dests, setDests] = useState<Record<string, 'top' | 'bottom' | 'hand' | 'graveyard' | 'exile'>>(
     Object.fromEntries(seen.map((g) => [g, 'top']))
   );
@@ -66,13 +76,14 @@ function PeekModal({ count, onClose }: { count: number; onClose: () => void }) {
       keepTop: order.filter((g) => dests[g] === 'top'),
       toBottom: order.filter((g) => dests[g] === 'bottom'),
       label: `looked at the top ${seen.length}`,
+      ownerId: owner,
     });
     onClose();
   };
 
   return (
     <Backdrop onClose={onClose}>
-      <h3>Top {seen.length} of your library</h3>
+      <h3>Top {seen.length} of {ownerName} library</h3>
       <div className="card-grid">
         {order.map((guid, i) => {
           const p = pool[guid];
@@ -116,11 +127,9 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
   const pool = useGame((s) => s.pool);
   const session = useGame((s) => s.session);
   const players = useGame((s) => s.players);
-  const myLibrary = useGame((s) => s.hidden.library);
-  // A peer's order arrives on their PlayerState; mine is authoritative locally.
-  const theirLibrary = useGame((s) => (ownerId ? s.playerStates[ownerId]?.library : undefined));
-  const isMine = !ownerId || ownerId === session?.playerId;
-  const library = isMine ? myLibrary : theirLibrary ?? [];
+  const owner = ownerId ?? session?.playerId;
+  const isMine = owner === session?.playerId;
+  const library = useZone('library', owner);
   const ownerName = isMine ? 'your' : `${players.find((p) => p.playerId === ownerId)?.name ?? '?'}'s`;
   const [q, setQ] = useState('');
   const [touched, setTouched] = useState(false);
@@ -148,11 +157,9 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
   };
 
   const close = () => {
-    // Convention: searching a library means shuffling it afterwards. Only the
-    // owner holds the authoritative order, so searching someone else's leaves
-    // the shuffle to them — the log line above tells them to.
-    if (isMine && toTop.length) actions.shuffleLibraryWithTop(toTop);
-    else if (touched && isMine) actions.shuffleLibrary();
+    // Convention: searching a library means shuffling it afterwards — whoever
+    // did the searching, whoever's library it is.
+    if (willShuffle) actions.shuffleLibrary({ ownerId: owner, top: toTop });
     onClose();
   };
 
@@ -183,17 +190,15 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
                 <button className="small" onClick={() => take(guid, 'battlefield')}>battlefield</button>
                 <button className="small" onClick={() => take(guid, 'graveyard')}>graveyard</button>
                 <button className="small" onClick={() => take(guid, 'command')}>command</button>
-                {isMine && (
-                  <button
-                    className={`small${toTop.includes(guid) ? ' primary' : ''}`}
-                    title="Shuffle the library, then put this card on top"
-                    onClick={() =>
-                      setToTop((t) => (t.includes(guid) ? t.filter((g) => g !== guid) : [...t, guid]))
-                    }
-                  >
-                    top (& shuffle)
-                  </button>
-                )}
+                <button
+                  className={`small${toTop.includes(guid) ? ' primary' : ''}`}
+                  title="Shuffle the library, then put this card on top"
+                  onClick={() =>
+                    setToTop((t) => (t.includes(guid) ? t.filter((g) => g !== guid) : [...t, guid]))
+                  }
+                >
+                  top (& shuffle)
+                </button>
               </div>
             </div>
           );
@@ -201,42 +206,31 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
       </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
         <span className="glabel" style={{ color: 'var(--ink-dim)', alignSelf: 'center' }}>
-          {!isMine
-            ? 'Cards go to their owner. Ask them to shuffle when you\'re done.'
+          {!isMine && !willShuffle
+            ? 'Cards go to their owner.'
             : toTop.length
               ? `Library will shuffle when you close, then ${toTop.length > 1 ? `those ${toTop.length} cards go` : 'that card goes'} on top.`
               : touched
                 ? 'Library will shuffle when you close.'
                 : 'Take a card and the library shuffles on close.'}
         </span>
-        <button className="primary" onClick={close}>Close{willShuffle && isMine ? ' & shuffle' : ''}</button>
+        <button className="primary" onClick={close}>Close{willShuffle ? ' & shuffle' : ''}</button>
       </div>
     </Backdrop>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Search a hand — mine, or one opened to the table (teaching mode / reveal)
+// A hand, laid out to search and act on — mine or anyone's (honor system)
 // ---------------------------------------------------------------------------
 
 function HandModal({ ownerId, onClose }: { ownerId: string; onClose: () => void }) {
   const pool = useGame((s) => s.pool);
-  const cards = useGame((s) => s.cards);
   const me = useGame((s) => s.session?.playerId);
-  const myHand = useGame((s) => s.hidden.hand);
   const players = useGame((s) => s.players);
   const isMine = ownerId === me;
   const ownerName = isMine ? 'your' : `${players.find((p) => p.playerId === ownerId)?.name ?? '?'}'s`;
-  // A peer's hand is only visible card by card as it's revealed.
-  const hand = useMemo(
-    () =>
-      isMine
-        ? myHand
-        : Object.values(cards)
-            .filter((c) => c.zone === 'hand' && c.revealed && (c.zoneOwnerId ?? c.ownerId) === ownerId)
-            .map((c) => c.guid),
-    [isMine, myHand, cards, ownerId]
-  );
+  const hand = useHand(ownerId);
   const [q, setQ] = useState('');
   const shown = useMemo(() => {
     const ql = q.trim().toLowerCase();
@@ -249,12 +243,9 @@ function HandModal({ ownerId, onClose }: { ownerId: string; onClose: () => void 
     });
   }, [q, hand, pool]);
 
-  const play = (guid: string) => {
-    const at = actions.autoPlayPosition(guid);
-    if (isMine) actions.playFromHand(guid, at.x, at.y, false);
-    // Slots into the OWNER's rows — lands by their edge, spells centered.
-    else actions.moveCard(guid, { zone: 'battlefield', ...at });
-  };
+  // Slots into the OWNER's rows — lands by their edge, spells centered.
+  const play = (guid: string, faceDown = false) =>
+    actions.moveCard(guid, { zone: 'battlefield', faceDown, ...actions.autoPlayPosition(guid) });
 
   return (
     <Backdrop onClose={onClose}>
@@ -270,10 +261,11 @@ function HandModal({ ownerId, onClose }: { ownerId: string; onClose: () => void 
             <CardView pool={pool[guid]} peekable />
             <div className="gactions">
               <button className="small" onClick={() => play(guid)}>battlefield</button>
+              <button className="small" onClick={() => play(guid, true)}>face down</button>
               <button className="small" onClick={() => actions.moveCard(guid, { zone: 'graveyard' })}>discard</button>
               <button className="small" onClick={() => actions.moveCard(guid, { zone: 'exile' })}>exile</button>
-              <button className="small" onClick={() => actions.moveCard(guid, { zone: 'library', libPos: 'top' })}>library top</button>
-              <button className="small" onClick={() => actions.moveCard(guid, { zone: 'library', libPos: 'bottom' })}>library bottom</button>
+              <button className="small" onClick={() => actions.moveCard(guid, { zone: 'library', pos: 'top' })}>library top</button>
+              <button className="small" onClick={() => actions.moveCard(guid, { zone: 'library', pos: 'bottom' })}>library bottom</button>
             </div>
           </div>
         ))}
@@ -341,8 +333,8 @@ function ZoneModal({
                   {zone !== 'exile' && (
                     <button className="small" onClick={() => actions.moveCard(c.guid, { zone: 'exile' })}>exile</button>
                   )}
-                  <button className="small" onClick={() => actions.moveCard(c.guid, { zone: 'library', libPos: 'top' })}>library top</button>
-                  <button className="small" onClick={() => actions.moveCard(c.guid, { zone: 'library', libPos: 'bottom' })}>library bottom</button>
+                  <button className="small" onClick={() => actions.moveCard(c.guid, { zone: 'library', pos: 'top' })}>library top</button>
+                  <button className="small" onClick={() => actions.moveCard(c.guid, { zone: 'library', pos: 'bottom' })}>library bottom</button>
                 </div>
               </div>
               {zone === 'command' && (
@@ -1190,8 +1182,9 @@ const DEST_LABEL: Record<Exclude<HandDest, 'keep'>, string> = {
  * London count is shown as a hint, never enforced (§1.1: players are smart).
  */
 function OpeningHandModal({ onClose }: { onClose: () => void }) {
-  const hand = useGame((s) => s.hidden.hand);
-  const library = useGame((s) => s.hidden.library);
+  const me = useGame((s) => s.session?.playerId);
+  const hand = useHand(me);
+  const library = useZone('library', me);
   const pool = useGame((s) => s.pool);
   const [mulligans, setMulligans] = useState(0);
   const [dests, setDests] = useState<Record<string, HandDest>>({});
@@ -1208,7 +1201,7 @@ function OpeningHandModal({ onClose }: { onClose: () => void }) {
   const keep = () => {
     for (const guid of hand) {
       const dest = dests[guid] ?? 'keep';
-      if (dest === 'bottom') actions.moveCard(guid, { zone: 'library', libPos: 'bottom' });
+      if (dest === 'bottom') actions.moveCard(guid, { zone: 'library', pos: 'bottom' });
       else if (dest === 'exile') actions.moveCard(guid, { zone: 'exile' });
     }
     onClose();
@@ -1318,7 +1311,7 @@ function PrefsModal({ onClose }: { onClose: () => void }) {
   const sleeveChoice = prefs.sleeveStyle?.startsWith('url:') ? 'url' : prefs.sleeveStyle ?? 'mtg';
   /** Color + playmat are shared identity — publish so the table sees them. */
   const publishIdentity = () => {
-    if (session?.seat !== null && session?.seat !== undefined) actions.publishMyCounts();
+    if (session?.seat !== null && session?.seat !== undefined) actions.publishIdentity();
   };
   return (
     <Backdrop onClose={onClose}>
@@ -1484,56 +1477,6 @@ function PrefsModal({ onClose }: { onClose: () => void }) {
 }
 
 // ---------------------------------------------------------------------------
-// Private hand peek (Gitaxian Probe): someone's hand, shown only to me
-// ---------------------------------------------------------------------------
-
-function HandPeekModal({ ownerId, hand, onClose }: { ownerId: string; hand: string[]; onClose: () => void }) {
-  const pool = useGame((s) => s.pool);
-  const name = useGame((s) => s.players.find((p) => p.playerId === ownerId)?.name ?? '?');
-  // What I saw, minus whatever I've since moved out of it. Every move routes
-  // to the OWNER's zones (moveCard), and their client folds it out of the hand.
-  const [cards, setCards] = useState(hand);
-  const move = (guid: string, fn: () => void) => {
-    fn();
-    setCards((cs) => cs.filter((g) => g !== guid));
-  };
-  return (
-    <Backdrop onClose={onClose}>
-      <div className="modal-head">
-        <h3>{name}'s hand ({cards.length})</h3>
-        <button className="modal-close" onClick={onClose} title="Close" aria-label="Close">✕</button>
-      </div>
-      <span className="subtle">Only you can see this. Hover a card to act on it for {name}.</span>
-      <div className="card-grid">
-        {cards.map((guid) => (
-          <div key={guid} className="gcard">
-            <div className="gface">
-              <CardView pool={pool[guid]} peekable />
-              <div className="gactions">
-                <button className="small" onClick={() => move(guid, () => actions.moveCard(guid, { zone: 'graveyard' }))}>discard</button>
-                <button className="small" onClick={() => move(guid, () => actions.moveCard(guid, { zone: 'exile' }))}>exile</button>
-                <button className="small" onClick={() => move(guid, () => actions.moveCard(guid, { zone: 'battlefield', ...actions.autoPlayPosition(guid) }))}>
-                  play for {name}
-                </button>
-                <button className="small" onClick={() => move(guid, () => actions.moveCard(guid, { zone: 'battlefield', faceDown: true, ...actions.autoPlayPosition(guid) }))}>
-                  play face down
-                </button>
-                <button className="small" onClick={() => move(guid, () => actions.moveCard(guid, { zone: 'library', libPos: 'top' }))}>library top</button>
-                <button className="small" onClick={() => move(guid, () => actions.moveCard(guid, { zone: 'library', libPos: 'bottom' }))}>library bottom</button>
-              </div>
-            </div>
-          </div>
-        ))}
-        {cards.length === 0 && <span className="subtle">Their hand is empty.</span>}
-      </div>
-      <div style={{ textAlign: 'right' }}>
-        <button className="primary" onClick={onClose}>Close</button>
-      </div>
-    </Backdrop>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Switchboard
 // ---------------------------------------------------------------------------
 
@@ -1543,7 +1486,7 @@ export function ModalHost() {
 
   switch (modal.kind) {
     case 'peek':
-      return <PeekModal count={modal.count} onClose={close} />;
+      return <PeekModal key={modal.ownerId ?? ''} count={modal.count} ownerId={modal.ownerId} onClose={close} />;
     case 'search':
       return <SearchModal ownerId={modal.ownerId} onClose={close} />;
     case 'hand':
@@ -1564,8 +1507,6 @@ export function ModalHost() {
       return <PrefsModal onClose={close} />;
     case 'openingHand':
       return <OpeningHandModal onClose={close} />;
-    case 'handPeek':
-      return <HandPeekModal key={modal.hand.join()} ownerId={modal.ownerId} hand={modal.hand} onClose={close} />;
     case 'confirm':
       return (
         <Backdrop onClose={close}>

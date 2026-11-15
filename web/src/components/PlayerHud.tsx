@@ -9,6 +9,7 @@ import { paletteColor } from '../colors';
 import { CardView, DragGhost } from './CardView';
 import { LinkIcon } from './icons';
 import { takeOverLink, takeOverSeat } from '../connection';
+import { zoneCards } from '../zones';
 
 const PLAYER_COUNTERS = ['poison', 'energy', 'experience'];
 
@@ -155,7 +156,6 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
   const cards = useGame((s) => s.cards);
   const presence = useGame((s) => s.presence);
   const room = useGame((s) => s.room);
-  const hidden = useGame((s) => s.hidden);
   const prefs = useGame((s) => s.prefs);
 
   const isMe = session?.playerId === player.playerId;
@@ -170,9 +170,6 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
     life: room?.startingLife ?? prefs.defaultLife,
     counters: {},
     commanderDamage: {},
-    handCount: 0,
-    libraryCount: 0,
-    topRevealed: null,
   };
 
   // My own row shows the REAL transport status — it's the only connectivity
@@ -202,18 +199,16 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
 
   /**
    * Drag the top of a library: battlefield = play, hand = draw, graveyard = mill.
-   * Works on anyone's library — my own order is local, a peer's rides along on
-   * their PlayerState.
+   * Works the same on anyone's library.
    */
   const dropFromLibrary: PileDropFn = (target, shift) => {
-    const top = isMe ? useGame.getState().hidden.library[0] : state.library?.[0];
+    const top = library[0];
     if (!top) return;
     if (target.kind === 'battlefield') {
       actions.moveCard(top, { zone: 'battlefield', x: target.x, y: target.y, faceDown: shift });
     } else if (target.zone === 'hand' && (target.zoneOwnerId ?? pid) === pid) {
       // To the owner's own hand, this is a draw.
-      if (isMe) actions.drawCards(1);
-      else actions.moveCard(top, { zone: 'hand' });
+      actions.drawCards(1, pid);
     } else if (target.zone !== 'library' && actions.canPlaceIn(top, target.zone, target.zoneOwnerId)) {
       actions.moveCard(top, { zone: target.zone });
     }
@@ -230,31 +225,25 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
         // ever enters its own owner's zones.
         actions.moveCard(guid, {
           zone: target.zone,
-          libPos: target.zone === 'library' ? 'top' : undefined,
         });
       }
     };
 
-  // Zone piles: cards whose zone-owner is this player.
+  // Every zone is the same query (zones.ts): this player's cards, top first.
+  const handOpen = !!state.showHandToTable;
   const piles = useMemo(() => {
-    const gy: typeof cards[string][] = [];
-    const exile: typeof cards[string][] = [];
-    const command: typeof cards[string][] = [];
-    const revealed: typeof cards[string][] = [];
-    for (const c of Object.values(cards)) {
-      const zo = c.zoneOwnerId ?? c.ownerId;
-      if (zo !== pid) continue;
-      if (c.zone === 'graveyard') gy.push(c);
-      else if (c.zone === 'exile') exile.push(c);
-      else if (c.zone === 'command') command.push(c);
-      else if (c.zone === 'hand' && c.revealed) revealed.push(c);
-    }
-    const byOrder = (a: { order: number }, b: { order: number }) => b.order - a.order;
-    gy.sort(byOrder);
-    exile.sort(byOrder);
-    command.sort(byOrder);
-    return { gy, exile, command, revealed };
-  }, [cards, pid]);
+    const hand = zoneCards(cards, 'hand', pid).reverse(); // left to right
+    return {
+      gy: zoneCards(cards, 'graveyard', pid),
+      exile: zoneCards(cards, 'exile', pid),
+      command: zoneCards(cards, 'command', pid),
+      library: zoneCards(cards, 'library', pid),
+      hand,
+      // Hand cards the table can see: revealed one by one, or the whole hand.
+      revealed: hand.filter((c) => c.revealed || handOpen),
+    };
+  }, [cards, pid, handOpen]);
+  const library = piles.library.map((c) => c.guid);
 
   // Opposing commanders that could deal damage to this player.
   const enemyCommanders = useMemo(
@@ -262,9 +251,11 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
     [pool, pid]
   );
 
-  const libraryCount = isMe ? hidden.library.length : state.libraryCount;
-  const handCount = isMe ? hidden.hand.length : state.handCount;
-  const topRevealedPool = state.topRevealed ? pool[state.topRevealed] : null;
+  const libraryCount = piles.library.length;
+  const handCount = piles.hand.length;
+  const topRevealedPool = state.topRevealed && library[0] ? pool[library[0]] ?? null : null;
+  /** Spectators look, never touch: menus keep only their "view" entries. */
+  const spectator = session?.seat === null;
 
   /**
    * Right-click menus for the public piles (Archidekt parity). Browsing works
@@ -277,7 +268,7 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
     const list = zone === 'graveyard' ? piles.gy : zone === 'exile' ? piles.exile : piles.command;
     const whose = isMe ? '' : `${player.name}'s `;
     const items: NonNullable<Parameters<typeof ui.openCtxMenu>[0]>['items'] = [];
-    if (zone === 'command' && isMe) {
+    if (zone === 'command' && isMe && !spectator) {
       for (const c of list) {
         const name = pool[c.guid]?.sf?.name ?? 'commander';
         const tax = (c.counters['tax'] ?? 0) * 2;
@@ -301,7 +292,7 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
       label: `View ${whose}${zone === 'command' ? 'command zone' : zone} (${list.length})`,
       action: () => ui.openModal({ kind: 'zone', zone, zoneOwnerId: pid }),
     });
-    if (zone === 'graveyard' && isMe && list.length > 0) {
+    if (zone === 'graveyard' && !spectator && list.length > 0) {
       items.push({ sep: true, label: '' });
       items.push({
         label: 'Exile all',
@@ -312,90 +303,70 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
       items.push({
         label: 'Shuffle into library',
         action: () => {
-          for (const c of piles.gy) actions.moveCard(c.guid, { zone: 'library', libPos: 'top' });
-          actions.shuffleLibrary();
+          actions.withUndo('shuffle graveyard into library', () => {
+            for (const c of piles.gy) actions.moveCard(c.guid, { zone: 'library' });
+            actions.shuffleLibrary({ ownerId: pid });
+          });
         },
       });
     }
     ui.openCtxMenu({ x: e.clientX, y: e.clientY, items });
   };
 
+  /** One menu for every library — mine or anyone's (honor system, like life). */
   const libraryMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     const ui = useUI.getState();
-    if (!isMe) {
-      // Library order is published, so a peer's deck has the same reach as
-      // their graveyard. Reordering stays with the owner: only their client
-      // holds the authoritative array, so a shuffle from here wouldn't stick.
-      ui.openCtxMenu({
-        x: e.clientX,
-        y: e.clientY,
-        items: [
-          {
-            label: `Search ${player.name}'s library`,
-            action: () => ui.openModal({ kind: 'search', ownerId: pid }),
-          },
-          {
-            label: 'Mill  (M on hover)',
-            children: [
-              ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({
-                label: `Mill ${n} card${n > 1 ? 's' : ''}`,
-                action: () => actions.millTheirCards(pid, n),
-              })),
-              {
-                label: 'Mill X cards…',
-                action: () => {
-                  const n = Number(prompt(`Mill how many of ${player.name}'s cards?`, '12'));
-                  if (n > 0) actions.millTheirCards(pid, n);
-                },
-              },
-            ],
-          },
-        ],
-      });
+    const whose = isMe ? '' : `${player.name}'s `;
+    const search = {
+      label: `Search ${whose}library`,
+      action: () => ui.openModal({ kind: 'search', ownerId: pid }),
+    };
+    if (spectator) {
+      ui.openCtxMenu({ x: e.clientX, y: e.clientY, items: [search] });
       return;
     }
     ui.openCtxMenu({
       x: e.clientX,
       y: e.clientY,
       items: [
-        { label: 'Draw 1  (D)', action: () => actions.drawCards(1) },
-        { label: 'Shuffle', action: () => actions.shuffleLibrary() },
+        { label: isMe ? 'Draw 1  (D)' : `Draw 1 for ${player.name}`, action: () => actions.drawCards(1, pid) },
+        { label: 'Shuffle', action: () => actions.shuffleLibrary({ ownerId: pid }) },
         { sep: true, label: '' },
         { label: 'Scry / look at top…', action: () => {
             const n = Number(prompt('Look at how many cards?', '3'));
-            if (n > 0) ui.openModal({ kind: 'peek', count: n, mode: 'scry' });
+            if (n > 0) ui.openModal({ kind: 'peek', count: n, mode: 'scry', ownerId: pid });
           } },
-        { label: 'Search library', action: () => ui.openModal({ kind: 'search' }) },
+        search,
         {
-          label: 'Mill  (M)',
+          label: isMe ? 'Mill  (M)' : 'Mill  (M on hover)',
           children: [
             ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({
               label: `Mill ${n} card${n > 1 ? 's' : ''}`,
-              action: () => actions.millCards(n),
+              action: () => actions.millCards(n, pid),
             })),
             {
               label: 'Mill X cards…',
               action: () => {
-                const n = Number(prompt('Mill how many cards?', '12'));
-                if (n > 0) actions.millCards(n);
+                const n = Number(prompt(`Mill how many of ${isMe ? 'your' : `${player.name}'s`} cards?`, '12'));
+                if (n > 0) actions.millCards(n, pid);
               },
             },
           ],
         },
         { sep: true, label: '' },
         { label: state.topRevealed ? 'Stop playing with top revealed' : 'Play with top revealed',
-          action: () => actions.setTopRevealed(!state.topRevealed) },
+          action: () => actions.setTopRevealed(!state.topRevealed, pid) },
       ],
     });
   };
 
   /**
-   * Teaching mode: this player opened their hand to the table, so anyone may
-   * act on it. Every move below routes to THEIR zones automatically — moveCard
-   * resolves the destination from the card's owner, not from who clicked.
+   * Cards the table can see in this player's hand are actionable by anyone.
+   * Every move below routes to THEIR zones automatically — moveCard resolves
+   * the destination from the card's owner, not from who clicked.
    */
-  const canActOnHand = !isMe && !!state.showHandToTable;
+  const canActOnHand = !isMe && !spectator;
 
   const revealedHandMenu = (guid: string) => (e: React.MouseEvent) => {
     e.preventDefault();
@@ -411,8 +382,8 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
         { sep: true, label: '' },
         { label: 'Discard', action: () => actions.moveCard(guid, { zone: 'graveyard' }) },
         { label: 'Exile', action: () => actions.moveCard(guid, { zone: 'exile' }) },
-        { label: 'To library (top)', action: () => actions.moveCard(guid, { zone: 'library', libPos: 'top' }) },
-        { label: 'To library (bottom)', action: () => actions.moveCard(guid, { zone: 'library', libPos: 'bottom' }) },
+        { label: 'To library (top)', action: () => actions.moveCard(guid, { zone: 'library', pos: 'top' }) },
+        { label: 'To library (bottom)', action: () => actions.moveCard(guid, { zone: 'library', pos: 'bottom' }) },
       ],
     });
   };
@@ -629,7 +600,7 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
               className={`revealed-strip${canActOnHand ? ' actionable' : ''}`}
               title={
                 canActOnHand
-                  ? `${player.name} is showing their hand — right-click a card to act on it`
+                  ? `Revealed from ${player.name}'s hand — right-click a card to act on it`
                   : 'Revealed from hand'
               }
             >
@@ -664,13 +635,13 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
                 : `${player.name}'s library — click to search · drag top card out`
             }
             onClick={pileDrag.guardClick(() =>
-              isMe
+              isMe && !spectator
                 ? actions.drawCards(1)
                 : useUI.getState().openModal({ kind: 'search', ownerId: pid })
             )}
             onContextMenu={libraryMenu}
             onPointerDown={
-              libraryCount > 0
+              libraryCount > 0 && !spectator
                 ? pileDrag.start(topRevealedPool ? { pool: topRevealedPool } : {}, dropFromLibrary)
                 : undefined
             }
@@ -696,7 +667,7 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
             )}
             title="Graveyard (click to expand · drag top card out)"
             onPointerDown={
-              piles.gy[0]
+              piles.gy[0] && !spectator
                 ? pileDrag.start(
                     { pool: pool[piles.gy[0].guid], rotIndex: piles.gy[0].rotIndex },
                     dropFromPileCard(piles.gy[0].guid)
@@ -726,7 +697,7 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
             )}
             title="Exile (click to expand · drag top card out)"
             onPointerDown={
-              piles.exile[0]
+              piles.exile[0] && !spectator
                 ? pileDrag.start(
                     { pool: pool[piles.exile[0].guid], rotIndex: piles.exile[0].rotIndex },
                     dropFromPileCard(piles.exile[0].guid)
@@ -756,7 +727,7 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
             )}
             title="Command zone (drag commander to battlefield to cast)"
             onPointerDown={
-              piles.command[0]
+              piles.command[0] && !spectator
                 ? pileDrag.start({ pool: pool[piles.command[0].guid] }, dropFromPileCard(piles.command[0].guid))
                 : undefined
             }
@@ -787,21 +758,27 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
                 x: e.clientX,
                 y: e.clientY,
                 items: [
-                  ...(isMe || open
-                    ? [{ label: `Search ${isMe ? 'my' : `${player.name}'s`} hand…`, action: () => useUI.getState().openModal({ kind: 'hand', ownerId: pid }) }]
-                    : []),
+                  {
+                    label: isMe ? 'Search my hand…' : `Look at ${player.name}'s hand…`,
+                    action: () => {
+                      // Looking is free, but the table hears about it.
+                      if (!isMe && !open) actions.logHandPeek(pid);
+                      useUI.getState().openModal({ kind: 'hand', ownerId: pid });
+                    },
+                  },
                   ...(piles.revealed.length > 0
                     ? [{ label: revealCollapsed ? 'Expand revealed-hand preview' : 'Collapse revealed-hand preview', action: () => setRevealCollapsed((v) => !v) }]
                     : []),
-                  ...(isMe
+                  ...(spectator
                     ? []
-                    : [{ label: `Peek at ${player.name}'s hand (only you see it)`, action: () => actions.peekHand(pid) }]),
-                  {
-                    label: open
-                      ? `Stop revealing ${isMe ? 'my' : `${player.name}'s`} hand`
-                      : `Reveal ${isMe ? 'my' : `${player.name}'s`} hand to the table (stays open)`,
-                    action: () => actions.setHandOpen(pid, !open),
-                  },
+                    : [
+                        {
+                          label: open
+                            ? `Stop revealing ${isMe ? 'my' : `${player.name}'s`} hand`
+                            : `Reveal ${isMe ? 'my' : `${player.name}'s`} hand to the table (stays open)`,
+                          action: () => actions.setHandOpen(pid, !open),
+                        },
+                      ]),
                 ],
               });
             }}

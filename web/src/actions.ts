@@ -1,7 +1,8 @@
 /**
  * Game verbs. Every action publishes absolute-state events (E-1) with
  * per-subject sequence numbers (E-2) and applies them optimistically (E-7,
- * via sendState). Hidden-zone bookkeeping stays local + counts go public.
+ * via sendState). Every card in every zone is synced state — a hand or a
+ * library is handled exactly like a graveyard (see zones.ts).
  */
 import {
   type CardState,
@@ -11,14 +12,15 @@ import {
   type RoomState,
   type StateEvent,
   type ZoneName,
-  HIDDEN_ZONES,
+  FACE_DOWN_ZONES,
   newGuid,
   shuffled,
 } from '@playmat/shared';
-import { sendState as sendToNet, flushHidden, requestHandPeek } from './connection';
+import { sendState as sendToNet } from './connection';
 import { nextSeq, useGame, cardName } from './store';
 import { CARD_H, CARD_W, matRect, matSeatAt, matSlots } from './view';
 import { seatDefaultColor } from './colors';
+import { type ZonePos, handGuids, libraryGuids, orderAt, zoneCards } from './zones';
 
 // ---------------------------------------------------------------------------
 // Event construction helpers
@@ -67,7 +69,7 @@ function roomEvent(room: RoomState): StateEvent {
   return { t: 'room', g: room.gameId, by: me, seq: nextSeq('room'), room };
 }
 
-/** My PlayerState with defaults + live hidden-zone counts. */
+/** My PlayerState with defaults + my identity prefs. */
 function myPlayerState(patch: Partial<PlayerState> = {}): PlayerState {
   const { s, me, myName } = ctx();
   const prev = s.playerStates[me];
@@ -78,19 +80,10 @@ function myPlayerState(patch: Partial<PlayerState> = {}): PlayerState {
     life: s.room?.startingLife ?? s.prefs.defaultLife,
     counters: {},
     commanderDamage: {},
-    handCount: 0,
-    libraryCount: 0,
-    topRevealed: null,
   };
   const merged = { ...base, ...patch };
-  merged.handCount = s.hidden.hand.length;
-  merged.libraryCount = s.hidden.library.length;
-  // Library order goes out with every publish so peers can browse/search it
-  // like any other zone. My hand stays private — only the count ships.
-  merged.library = s.hidden.library;
-  // Peers need this to know whether my hand is open for them to act on. It's
-  // per-room state (a peer may open it — Duress, Gitaxian Probe); my teaching-
-  // mode pref only seeds it the first time I publish in a room.
+  // Per-room state (a peer may open my hand — Duress, Gitaxian Probe); my
+  // teaching-mode pref only seeds it the first time I publish in a room.
   merged.showHandToTable = patch.showHandToTable ?? prev?.showHandToTable ?? s.prefs.showHandToTable;
   // Identity color + playmat ride along on every publish; the color always
   // resolves (seat default) so peers never have to guess.
@@ -99,7 +92,6 @@ function myPlayerState(patch: Partial<PlayerState> = {}): PlayerState {
   // Framing only means something for a custom image.
   merged.playmatFrame = merged.playmat?.startsWith('url:') ? s.prefs.playmatFrame : undefined;
   merged.sleeve = s.prefs.sleeveStyle ?? merged.sleeve;
-  if (merged.topRevealed !== null) merged.topRevealed = s.hidden.library[0] ?? null;
   return merged;
 }
 
@@ -114,9 +106,6 @@ function theirPlayerState(playerId: string, patch: Partial<PlayerState>): Player
     life: s.room?.startingLife ?? s.prefs.defaultLife,
     counters: {},
     commanderDamage: {},
-    handCount: 0,
-    libraryCount: 0,
-    topRevealed: null,
   };
   return { ...prev, ...patch };
 }
@@ -146,14 +135,29 @@ function currentCard(guid: string): CardState {
   return s.cards[guid] ?? defaultCardState(guid);
 }
 
-function topOrder(zone: ZoneName, zoneOwnerId: string): number {
+/**
+ * The `order` that puts a card at `pos` (Nth from the top) of one player's
+ * zone — every zone but the battlefield. `except` is the card being placed,
+ * so re-positioning within a zone doesn't count itself.
+ */
+function orderIn(zone: ZoneName, zoneOwnerId: string, pos: ZonePos = 'top', except?: string): number {
   const { s } = ctx();
-  let max = 0;
-  for (const c of Object.values(s.cards)) {
-    if (c.zone === zone && (c.zoneOwnerId ?? c.ownerId) === zoneOwnerId) max = Math.max(max, c.order);
-  }
-  return max + 1;
+  const orders = zoneCards(s.cards, zone, zoneOwnerId)
+    .filter((c) => c.guid !== except)
+    .map((c) => c.order);
+  return orderAt(orders, pos);
 }
+
+/** As orderIn, for a hand slot counted from the LEFT (0 = leftmost). */
+function handOrderAt(ownerId: string, index: number | undefined, except?: string): number {
+  if (index == null) return orderIn('hand', ownerId, 'top', except);
+  const { s } = ctx();
+  const n = handGuids(s.cards, ownerId).filter((g) => g !== except).length;
+  return orderIn('hand', ownerId, n - Math.min(Math.max(index, 0), n), except);
+}
+
+const nameOf = (playerId: string): string =>
+  ctx().s.players.find((p) => p.playerId === playerId)?.name ?? '?';
 
 /** Highest battlefield stacking value; a dropped card lands at topZ()+1. */
 function topZ(): number {
@@ -166,79 +170,16 @@ function topZ(): number {
 }
 
 // ---------------------------------------------------------------------------
-// Hidden-zone plumbing
-// ---------------------------------------------------------------------------
-
-function removeFromHidden(guid: string): 'library' | 'hand' | null {
-  const { s } = ctx();
-  const lib = s.hidden.library.indexOf(guid);
-  if (lib >= 0) {
-    const library = s.hidden.library.slice();
-    library.splice(lib, 1);
-    s.setHidden(library, s.hidden.hand);
-    return 'library';
-  }
-  const hand = s.hidden.hand.indexOf(guid);
-  if (hand >= 0) {
-    const handArr = s.hidden.hand.slice();
-    handArr.splice(hand, 1);
-    s.setHidden(s.hidden.library, handArr);
-    return 'hand';
-  }
-  return null;
-}
-
-function addToHidden(
-  guid: string,
-  zone: 'library' | 'hand',
-  libPos: 'top' | 'bottom' | number = 'top',
-  handIndex?: number
-): void {
-  const { s } = ctx();
-  if (zone === 'hand') {
-    const hand = s.hidden.hand.slice();
-    hand.splice(Math.min(Math.max(handIndex ?? hand.length, 0), hand.length), 0, guid);
-    s.setHidden(s.hidden.library, hand);
-    return;
-  }
-  const library = s.hidden.library.slice();
-  if (libPos === 'top') library.unshift(guid);
-  else if (libPos === 'bottom') library.push(guid);
-  else library.splice(Math.min(Math.max(libPos, 0), library.length), 0, guid);
-  s.setHidden(library, s.hidden.hand);
-}
-
-/** Is my hand open to the table in this room (teaching mode, or a peer opened it)? */
-export function handOpen(): boolean {
-  const { s, me } = ctx();
-  return s.playerStates[me]?.showHandToTable ?? s.prefs.showHandToTable;
-}
-
-/** Reveal-sync for teaching mode: keep every hand card published as revealed. */
-function syncHandReveals(events: StateEvent[]): void {
-  const { s, me } = ctx();
-  if (!handOpen()) return;
-  for (const guid of s.hidden.hand) {
-    const cur = s.cards[guid];
-    if (!cur || cur.zone !== 'hand' || !cur.revealed) {
-      events.push(cardEvent({ ...currentCard(guid), zone: 'hand', zoneOwnerId: me, revealed: true }));
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Undo: a local stack of pre-action snapshots. Events are absolute per-subject
 // states (LWW), so undo = republish each touched subject's PRIOR state with a
-// fresh seq — no inverse verbs, no wire changes. Hidden zones ride along as
-// O(1) array refs (setHidden always replaces, never mutates). The one
-// non-generic case: a card that left a PEER's library has no prior public
-// marker, so its restore is a zone:'library' event their Z-6 fold-in honors.
+// fresh seq — no inverse verbs, no wire changes. Hand and library cards are
+// card subjects like any other, so drawing or shuffling undoes the same way
+// as tapping does.
 // ---------------------------------------------------------------------------
 
 type UndoPrior =
   | { t: 'card'; state: CardState }
   | { t: 'card-absent'; guid: string }
-  | { t: 'card-library'; guid: string; ownerId: string; index: number }
   | { t: 'player'; state: PlayerState }
   | { t: 'room'; state: RoomState }
   /** First touch had no prior worth restoring; blocks later mid-batch capture. */
@@ -247,7 +188,6 @@ type UndoPrior =
 interface UndoEntry {
   label: string;
   gameId: string;
-  hidden: { library: string[]; hand: string[] };
   priors: Map<string, UndoPrior>;
 }
 
@@ -261,21 +201,13 @@ export function withUndo(label: string, fn: () => void): void {
   if (batch) return fn();
   const s = useGame.getState();
   if (!s.session) return fn();
-  batch = {
-    label,
-    gameId: s.room?.gameId ?? '',
-    hidden: { library: s.hidden.library, hand: s.hidden.hand },
-    priors: new Map(),
-  };
+  batch = { label, gameId: s.room?.gameId ?? '', priors: new Map() };
   try {
     fn();
   } finally {
     const b = batch!;
     batch = null;
-    const st = useGame.getState();
-    const hiddenChanged =
-      b.hidden.library !== st.hidden.library || b.hidden.hand !== st.hidden.hand;
-    if (hiddenChanged || [...b.priors.values()].some((p) => p.t !== 'skip')) {
+    if ([...b.priors.values()].some((p) => p.t !== 'skip')) {
       undoStack.push(b);
       if (undoStack.length > UNDO_CAP) undoStack.shift();
       redoStack.length = 0; // a fresh action forks history
@@ -301,10 +233,7 @@ function captureUndo(events: StateEvent[]): void {
     if (ev.t === 'card') {
       const key = `card#${ev.card.guid}`;
       if (b.priors.has(key)) continue;
-      // A card with no public marker sitting in a PEER's published library
-      // (mill/tuck) must restore as put-it-back, not deletion — cardPriorNow
-      // handles all three shapes.
-      b.priors.set(key, cardPriorNow(ev.card.guid, ev.card.ownerId));
+      b.priors.set(key, cardPriorNow(ev.card.guid));
     } else if (ev.t === 'player') {
       const key = `player#${ev.player.playerId}`;
       if (b.priors.has(key)) continue;
@@ -328,14 +257,9 @@ export function clearUndo(): void {
 }
 
 /** The current best restore target for one card guid (shared undo/redo capture). */
-function cardPriorNow(guid: string, ownerHint?: string): UndoPrior {
-  const s = useGame.getState();
-  const prev = s.cards[guid];
-  if (prev) return { t: 'card', state: prev };
-  const me = s.session?.playerId;
-  const owner = s.pool[guid]?.ownerId ?? ownerHint ?? me ?? '';
-  const index = owner !== me ? (s.playerStates[owner]?.library?.indexOf(guid) ?? -1) : -1;
-  return index >= 0 ? { t: 'card-library', guid, ownerId: owner, index } : { t: 'card-absent', guid };
+function cardPriorNow(guid: string): UndoPrior {
+  const prev = useGame.getState().cards[guid];
+  return prev ? { t: 'card', state: prev } : { t: 'card-absent', guid };
 }
 
 /** Current state of an entry's subjects — the inverse entry for the opposite stack. */
@@ -352,12 +276,7 @@ function inverseOf(entry: UndoEntry): UndoEntry {
       priors.set(key, prev ? { t: 'player', state: prev } : { t: 'skip' });
     }
   }
-  return {
-    label: entry.label,
-    gameId: entry.gameId,
-    hidden: { library: s.hidden.library, hand: s.hidden.hand },
-    priors,
-  };
+  return { label: entry.label, gameId: entry.gameId, priors };
 }
 
 /** Top entry of a stack for the CURRENT game (older-game leftovers are dropped). */
@@ -385,13 +304,8 @@ export function redoLabel(): string | null {
 
 /** Republish an entry's snapshots — the shared engine of undo AND redo. */
 function applyEntry(entry: UndoEntry, verb: 'undid' | 'redid'): void {
-  const { s, me, myName } = ctx();
-  // Hidden zones first: my player-state republish derives counts from them.
-  const hiddenChanged =
-    entry.hidden.library !== s.hidden.library || entry.hidden.hand !== s.hidden.hand;
-  if (hiddenChanged) s.setHidden(entry.hidden.library, entry.hidden.hand);
+  const { me, myName } = ctx();
   const events: StateEvent[] = [];
-  let myPlayerDone = false;
   for (const prior of entry.priors.values()) {
     switch (prior.t) {
       case 'card':
@@ -402,27 +316,9 @@ function applyEntry(entry: UndoEntry, verb: 'undid' | 'redid'): void {
           events.push(cardEvent({ ...currentCard(prior.guid), del: true }));
         }
         break;
-      case 'card-library':
-        events.push(
-          cardEvent({
-            ...currentCard(prior.guid),
-            zone: 'library',
-            zoneOwnerId: prior.ownerId,
-            controllerId: prior.ownerId,
-            tapped: false,
-            faceDown: false,
-            rotIndex: 0,
-            counters: {},
-            revealed: false,
-            order: 0,
-            libPos: prior.index,
-          })
-        );
-        break;
       case 'player':
         if (prior.state.playerId === me) {
           events.push(playerEvent(myPlayerState(prior.state)));
-          myPlayerDone = true;
         } else {
           events.push(playerEvent(theirPlayerState(prior.state.playerId, prior.state)));
         }
@@ -434,7 +330,6 @@ function applyEntry(entry: UndoEntry, verb: 'undid' | 'redid'): void {
         break;
     }
   }
-  if (hiddenChanged && !myPlayerDone) events.push(playerEvent(myPlayerState()));
   events.push(logEvent({ kind: 'note', text: `${myName} ${verb}: ${entry.label}` }));
   sendState(events); // no batch open → captures nothing (undo isn't undoable)
 }
@@ -459,29 +354,53 @@ export function redoLast(): void {
 // Public actions
 // ---------------------------------------------------------------------------
 
-export const drawCards = undoable('draw', (n: number): void => {
+/** Draw: the top N of a library into its owner's hand (mine by default). */
+export const drawCards = undoable('draw', (n: number, ownerId?: string): void => {
   const { s, me, myName } = ctx();
-  const take = s.hidden.library.slice(0, n);
+  const owner = ownerId ?? me;
+  const take = libraryGuids(s.cards, owner).slice(0, n);
   if (take.length === 0) return;
-  s.setHidden(s.hidden.library.slice(take.length), [...s.hidden.hand, ...take]);
-  const events: StateEvent[] = [];
-  // A drawn card that had a public marker (e.g. tucked from battlefield) needs
-  // its marker moved to hand so peers keep it hidden but tracked.
-  for (const guid of take) {
-    if (s.cards[guid]) events.push(cardEvent({ ...currentCard(guid), zone: 'hand', zoneOwnerId: me, revealed: false }));
-  }
-  syncHandReveals(events);
-  events.push(playerEvent(myPlayerState()));
-  events.push(logEvent({ kind: 'note', text: `${myName} drew ${take.length} card${take.length > 1 ? 's' : ''}` }));
+  const base = orderIn('hand', owner);
+  const events: StateEvent[] = take.map((guid, i) =>
+    cardEvent({ ...tidied(currentCard(guid)), zone: 'hand', order: base + i })
+  );
+  const count = `${take.length} card${take.length > 1 ? 's' : ''}`;
+  events.push(
+    logEvent({
+      kind: 'note',
+      text: owner === me ? `${myName} drew ${count}` : `${myName} drew ${count} for ${nameOf(owner)}`,
+    })
+  );
   sendState(events);
 });
+
+/** A card as it sits in a hand or library: upright, face up, nothing on it. */
+function tidied(card: CardState): CardState {
+  return {
+    ...card,
+    controllerId: card.ownerId,
+    tapped: false,
+    faceDown: false,
+    rotIndex: 0,
+    z: 0,
+    counters: card.counters.tax ? { tax: card.counters.tax } : {},
+    manifest: undefined,
+    creature: undefined,
+    basePT: undefined,
+    revealed: false,
+  };
+}
 
 export interface MoveTarget {
   zone: ZoneName;
   x?: number;
   y?: number;
-  libPos?: 'top' | 'bottom' | number;
-  /** Insertion slot when the zone is my hand (default: rightmost). */
+  /**
+   * Where in the destination zone: 'top' (the default — top of a pile, right
+   * end of a hand), 'bottom', or N = Nth from the top. Not for the battlefield.
+   */
+  pos?: ZonePos;
+  /** Hand only: insertion slot counted from the left, instead of `pos`. */
   handIndex?: number;
   faceDown?: boolean;
 }
@@ -593,16 +512,15 @@ export function reassertCards(guids: string[]): void {
   sendState(guids.filter((g) => s.cards[g]).map((g) => cardEvent(currentCard(g))));
 }
 
-/** The universal move (C-11, Z-6). Handles hidden<->public bookkeeping. */
+/** The universal move (C-11, Z-6): any card, to any zone, at any position. */
 export const moveCard = undoable('move card', (guid: string, target: MoveTarget): void => {
-  const { s, me } = ctx();
+  const { s } = ctx();
   const cur = currentCard(guid);
   // Not caller-supplied: the destination zone's owner IS the card's owner for
   // every non-battlefield zone, so a mis-aimed drop can't relocate a card into
   // someone else's deck. Callers should gate on canPlaceIn() to avoid a
   // surprise teleport home; this is the backstop that makes it impossible.
   const zoneOwnerId = ownerOf(guid);
-  const wasPublic = !!s.cards[guid] && !HIDDEN_ZONES.includes(s.cards[guid].zone);
 
   // Tokens are battlefield-only (Archidekt behavior): moved anywhere else,
   // they cease to exist instead of changing zone.
@@ -613,8 +531,6 @@ export const moveCard = undoable('move card', (guid: string, target: MoveTarget)
     ]);
     return;
   }
-
-  const fromHidden = removeFromHidden(guid);
 
   const leavingBattlefield = cur.zone === 'battlefield' && target.zone !== 'battlefield';
   const targetX = target.x ?? cur.x;
@@ -643,9 +559,15 @@ export const moveCard = undoable('move card', (guid: string, target: MoveTarget)
     creature: leavingBattlefield ? undefined : cur.creature,
     basePT: leavingBattlefield ? undefined : cur.basePT,
     revealed: false,
-    order: ['graveyard', 'exile', 'command'].includes(target.zone) ? topOrder(target.zone, zoneOwnerId) : 0,
-    libPos: target.zone === 'library' ? target.libPos ?? 'top' : undefined,
+    order:
+      target.zone === 'battlefield'
+        ? 0
+        : target.zone === 'hand' && target.handIndex != null
+          ? handOrderAt(zoneOwnerId, target.handIndex, guid)
+          : orderIn(target.zone, zoneOwnerId, target.pos, guid),
   };
+  // Into a hand or library a card is just a card again.
+  if (FACE_DOWN_ZONES.includes(target.zone)) Object.assign(next, { ...tidied(next), order: next.order });
 
   // A planeswalker entering face up arrives with its printed loyalty (unless
   // something already put loyalty on it).
@@ -654,23 +576,9 @@ export const moveCard = undoable('move card', (guid: string, target: MoveTarget)
     if (loyalty > 0) next.counters = { ...next.counters, loyalty };
   }
 
-  const events: StateEvent[] = [];
-  const targetIsMyHidden = HIDDEN_ZONES.includes(target.zone) && zoneOwnerId === me;
-
-  if (targetIsMyHidden) {
-    addToHidden(guid, target.zone as 'library' | 'hand', target.libPos ?? 'top', target.handIndex);
-    // Only publish a removal marker if peers currently see this card.
-    if (wasPublic || s.cards[guid]) events.push(cardEvent(next));
-  } else {
-    events.push(cardEvent(next));
-  }
+  const events: StateEvent[] = [cardEvent(next)];
   const ctlLog = controlLog(guid, cur, next.controllerId);
   if (ctlLog) events.push(ctlLog);
-
-  if (fromHidden || targetIsMyHidden) {
-    syncHandReveals(events);
-    events.push(playerEvent(myPlayerState()));
-  }
   sendState(events);
 });
 
@@ -688,45 +596,23 @@ export const playFromHand = undoable(
   }
 );
 
-/** Mill: top N of my library into my graveyard, with one log line. */
-export const millCards = undoable('mill', (n: number): void => {
-  const { s, myName } = ctx();
-  const take = s.hidden.library.slice(0, n);
+/** Mill: the top N of a library (mine by default) into its owner's graveyard. */
+export const millCards = undoable('mill', (n: number, ownerId?: string): void => {
+  const { s, me, myName } = ctx();
+  const owner = ownerId ?? me;
+  const take = libraryGuids(s.cards, owner).slice(0, n);
   for (const guid of take) moveCard(guid, { zone: 'graveyard' });
   if (take.length) {
-    sendState([
-      logEvent({ kind: 'zone', text: `${myName} milled ${take.length} card${take.length > 1 ? 's' : ''}` }),
-    ]);
+    const count = `${take.length}${owner === me ? '' : ` of ${nameOf(owner)}'s`} card${take.length > 1 ? 's' : ''}`;
+    sendState([logEvent({ kind: 'zone', text: `${myName} milled ${count}` })]);
   }
 });
 
-/**
- * Mill a PEER from their published library order (honor system, like life).
- * The store prunes milled guids from that copy as the card events apply, so
- * repeated mills see fresh tops without waiting for the owner's republish.
- */
-export const millTheirCards = undoable('mill', (ownerId: string, n: number): void => {
-  const { s, myName } = ctx();
-  const name = s.players.find((p) => p.playerId === ownerId)?.name ?? '?';
-  const take = (s.playerStates[ownerId]?.library ?? []).slice(0, n);
-  for (const guid of take) moveCard(guid, { zone: 'graveyard' });
-  if (take.length) {
-    sendState([
-      logEvent({
-        kind: 'zone',
-        text: `${myName} milled ${take.length} of ${name}'s card${take.length > 1 ? 's' : ''}`,
-      }),
-    ]);
-  }
-});
-
-/** Reorder my hand locally — order is private, so nothing is published. */
+/** Slide a hand card to another slot (counted from the left, as the fan shows it). */
 export function reorderHand(guid: string, toIndex: number): void {
-  const { s } = ctx();
-  if (!s.hidden.hand.includes(guid)) return;
-  const hand = s.hidden.hand.filter((g) => g !== guid);
-  hand.splice(Math.min(Math.max(toIndex, 0), hand.length), 0, guid);
-  s.setHidden(s.hidden.library, hand);
+  const cur = ctx().s.cards[guid];
+  if (!cur || cur.zone !== 'hand') return;
+  sendState([cardEvent({ ...cur, order: handOrderAt(cur.zoneOwnerId ?? cur.ownerId, toIndex, guid) })]);
 }
 
 export const setCardPosition = undoable('move card', (guid: string, x: number, y: number): void => {
@@ -834,129 +720,123 @@ export const setCounter = undoable('counter change', (guid: string, label: strin
 });
 
 export const revealFromHand = undoable('reveal', (guid: string, revealed: boolean): void => {
-  const { me } = ctx();
-  sendState([cardEvent({ ...currentCard(guid), zone: 'hand', zoneOwnerId: me, revealed })]);
+  sendState([cardEvent({ ...currentCard(guid), revealed })]);
 });
 
 /** The teaching-mode pref: my default for new rooms, and this room right now. */
 export function setShowHandToTable(on: boolean): void {
-  ctx().s.setPrefs({ showHandToTable: on });
-  openMyHand(on);
-}
-
-/** Card events that publish every card in my hand as revealed / hidden. */
-function handRevealEvents(on: boolean): StateEvent[] {
   const { s, me } = ctx();
-  return s.hidden.hand
-    .filter((guid) => !!s.cards[guid]?.revealed !== on || s.cards[guid]?.zone !== 'hand')
-    .map((guid) => cardEvent({ ...currentCard(guid), zone: 'hand', zoneOwnerId: me, revealed: on }));
-}
-
-function openMyHand(on: boolean): void {
-  // Publish the flag itself, not just the reveals — peers gate whether they may
-  // act on my hand on this, and an empty hand would otherwise announce nothing.
-  sendState([...handRevealEvents(on), playerEvent(myPlayerState({ showHandToTable: on }))]);
+  s.setPrefs({ showHandToTable: on });
+  setHandOpen(me, on);
 }
 
 /**
- * Open (or close) a player's hand to the table for the rest of the game —
- * anyone may, for anyone (Duress, Gitaxian Probe…; honor system). For a peer
- * this only flips their published flag: their client owns the hand's contents
- * and answers with the reveals (`syncOpenHand`, wired in connection.ts).
+ * Show (or stop showing) a player's whole hand to the table — anyone may, for
+ * anyone (Duress, Gitaxian Probe…; honor system).
  */
 export const setHandOpen = undoable('reveal hand', (playerId: string, on: boolean): void => {
-  const { s, me, myName } = ctx();
-  if (playerId === me) {
-    openMyHand(on);
-    return;
-  }
-  const name = s.players.find((p) => p.playerId === playerId)?.name ?? '?';
+  const { me, myName } = ctx();
+  const whose = playerId === me ? 'their' : `${nameOf(playerId)}'s`;
   sendState([
-    playerEvent(theirPlayerState(playerId, { showHandToTable: on })),
-    logEvent({ kind: 'reveal', text: on ? `${myName} revealed ${name}'s hand` : `${myName} stopped revealing ${name}'s hand` }),
+    playerEvent(
+      playerId === me ? myPlayerState({ showHandToTable: on }) : theirPlayerState(playerId, { showHandToTable: on })
+    ),
+    logEvent({ kind: 'reveal', text: on ? `${myName} revealed ${whose} hand` : `${myName} stopped revealing ${whose} hand` }),
   ]);
 });
 
-/**
- * Look at a player's hand privately (Gitaxian Probe). The table log says you
- * looked; only you see the cards — their client answers the request.
- */
-export function peekHand(playerId: string): void {
-  const { s, myName } = ctx();
-  const name = s.players.find((p) => p.playerId === playerId)?.name ?? '?';
-  sendState([logEvent({ kind: 'reveal', text: `${myName} looked at ${name}'s hand` })]);
-  requestHandPeek(playerId);
-}
-
-/**
- * My side of a peer opening/closing my hand, and of cards arriving in an open
- * hand: publish the reveals so they match the flag. Idempotent — only cards
- * whose published state disagrees get an event.
- */
-export function syncOpenHand(on: boolean): void {
-  const events = handRevealEvents(on);
-  if (events.length) sendState(events);
+/** Looking at someone's hand is free (honor system) — but the table hears about it. */
+export function logHandPeek(playerId: string): void {
+  const { myName } = ctx();
+  sendState([logEvent({ kind: 'reveal', text: `${myName} looked at ${nameOf(playerId)}'s hand` })]);
 }
 
 // --- Library operations -----------------------------------------------------
 
-export const shuffleLibrary = undoable('shuffle', (quiet = false): void => {
-  const { s, myName } = ctx();
-  s.setHidden(shuffled(s.hidden.library), s.hidden.hand);
-  const events: StateEvent[] = [playerEvent(myPlayerState())];
-  if (!quiet) events.push(logEvent({ kind: 'shuffle', text: `${myName} shuffled their library` }));
-  sendState(events);
-});
+/** Card events that arrange `topFirst` as one player's library, top card first. */
+function libraryOrderEvents(topFirst: string[]): StateEvent[] {
+  const events: StateEvent[] = [];
+  topFirst.forEach((guid, i) => {
+    const cur = currentCard(guid);
+    const order = topFirst.length - i;
+    if (cur.zone !== 'library' || cur.order !== order || cur.revealed) {
+      events.push(cardEvent({ ...tidied(cur), zone: 'library', order }));
+    }
+  });
+  return events;
+}
 
 /**
- * Tutor to the top: shuffle, then put `top` (first = topmost) on top. Cards no
- * longer in the library (taken elsewhere meanwhile) are ignored.
+ * Shuffle a library (mine by default). `top` cards (first = topmost) are put
+ * on top AFTER the shuffle — a tutor to the top; any that have left the
+ * library meanwhile are ignored.
  */
-export const shuffleLibraryWithTop = undoable('shuffle', (top: string[]): void => {
-  const { s, myName } = ctx();
-  const picks = top.filter((g) => s.hidden.library.includes(g));
-  const rest = s.hidden.library.filter((g) => !picks.includes(g));
-  s.setHidden([...picks, ...shuffled(rest)], s.hidden.hand);
-  const n = picks.length;
-  sendState([
-    playerEvent(myPlayerState()),
-    logEvent({
-      kind: 'shuffle',
-      text: n
-        ? `${myName} shuffled their library and put ${n} card${n > 1 ? 's' : ''} on top`
-        : `${myName} shuffled their library`,
-    }),
-  ]);
-});
-
-/** Commit a peek/scry/surveil: reorder the peeked window in place. */
-export const commitPeek = undoable(
-  'peek/scry',
-  (opts: { seen: number; keepTop: string[]; toBottom: string[]; label?: string }): void => {
-    const { s, myName } = ctx();
-    const rest = s.hidden.library.slice(opts.seen);
-    s.setHidden([...opts.keepTop, ...rest, ...opts.toBottom], s.hidden.hand);
-    sendState([
-      playerEvent(myPlayerState()),
-      logEvent({ kind: 'note', text: `${myName} ${opts.label ?? `looked at the top ${opts.seen}`}` }),
-    ]);
+export const shuffleLibrary = undoable(
+  'shuffle',
+  (opts: { ownerId?: string; top?: string[]; quiet?: boolean } = {}): void => {
+    const { s, me, myName } = ctx();
+    const owner = opts.ownerId ?? me;
+    const lib = libraryGuids(s.cards, owner);
+    const picks = (opts.top ?? []).filter((g) => lib.includes(g));
+    const events = libraryOrderEvents([...picks, ...shuffled(lib.filter((g) => !picks.includes(g)))]);
+    if (!opts.quiet) {
+      const whose = owner === me ? 'their' : `${nameOf(owner)}'s`;
+      const n = picks.length;
+      events.push(
+        logEvent({
+          kind: 'shuffle',
+          text: `${myName} shuffled ${whose} library${n ? ` and put ${n} card${n > 1 ? 's' : ''} on top` : ''}`,
+        })
+      );
+    }
+    sendState(events);
   }
 );
 
-export const setTopRevealed = undoable('top reveal', (on: boolean): void => {
-  const { s } = ctx();
-  sendState([playerEvent(myPlayerState({ topRevealed: on ? s.hidden.library[0] ?? null : null }))]);
+/**
+ * Commit a peek/scry/surveil of a library (mine by default): `keepTop` (first
+ * = topmost) go on top of everything else, `toBottom` underneath, in order.
+ */
+export const commitPeek = undoable(
+  'peek/scry',
+  (opts: { seen: number; keepTop: string[]; toBottom: string[]; label?: string; ownerId?: string }): void => {
+    const { s, me, myName } = ctx();
+    const owner = opts.ownerId ?? me;
+    const lib = libraryGuids(s.cards, owner);
+    const keepTop = opts.keepTop.filter((g) => lib.includes(g));
+    const toBottom = opts.toBottom.filter((g) => lib.includes(g));
+    const rest = lib.filter((g) => !keepTop.includes(g) && !toBottom.includes(g));
+    const restOrders = rest.map((g) => s.cards[g].order);
+    const hi = restOrders.length ? restOrders[0] : 0;
+    const lo = restOrders.length ? restOrders[restOrders.length - 1] : 0;
+    const events: StateEvent[] = [
+      ...keepTop.map((g, i) => cardEvent({ ...currentCard(g), order: hi + keepTop.length - i })),
+      ...toBottom.map((g, i) => cardEvent({ ...currentCard(g), order: lo - 1 - i })),
+    ];
+    const what = opts.label ?? `looked at the top ${opts.seen}`;
+    events.push(
+      logEvent({ kind: 'note', text: `${myName} ${what}${owner === me ? '' : ` of ${nameOf(owner)}'s library`}` })
+    );
+    sendState(events);
+  }
+);
+
+/** Play with the top card of a library revealed (mine by default). */
+export const setTopRevealed = undoable('top reveal', (on: boolean, ownerId?: string): void => {
+  const { me } = ctx();
+  const owner = ownerId ?? me;
+  sendState([
+    playerEvent(owner === me ? myPlayerState({ topRevealed: on }) : theirPlayerState(owner, { topRevealed: on })),
+  ]);
 });
 
 // --- Player state -----------------------------------------------------------
 
 /**
- * Republish my hidden-zone counts. Needed when my hand or library changed
- * without one of my own actions driving it — e.g. another player discarded a
- * card from my hand in teaching mode. connection.ts calls this when it notices
- * the published counts have drifted from the real ones.
+ * (Re)publish my PlayerState: identity (color, playmat, sleeves) rides on it,
+ * so this runs when I join and whenever I change one of those prefs.
  */
-export function publishMyCounts(): void {
+export function publishIdentity(): void {
   sendState([playerEvent(myPlayerState())]);
 }
 
@@ -1201,7 +1081,7 @@ export function importDeck(cards: PoolCard[], opts: { startingLife?: number } = 
   const gameId = bumpGame ? newGuid() : s.room!.gameId;
   // Mid-game swap: tombstone my old deck's public cards BEFORE the new pool
   // lands, so peers never hold a card whose pool entry has vanished.
-  const swapping = !bumpGame && alreadyPlaying && s.setupGameId === gameId;
+  const swapping = !bumpGame && alreadyPlaying;
   // importId must be lexicographically GREATER than any previous import of
   // mine — two imports in the same millisecond would otherwise race.
   let importId = `${Date.now().toString(36)}-${newGuid().slice(0, 8)}`;
@@ -1245,8 +1125,7 @@ export function importDeck(cards: PoolCard[], opts: { startingLife?: number } = 
     },
   });
   sendState(events);
-  if (swapping) dealMySide(gameId, { freshPlayer: false });
-  else runNewGameSetup(gameId);
+  dealMySide(gameId, { freshPlayer: !swapping });
 }
 
 /**
@@ -1273,34 +1152,35 @@ function dealMySide(gameId: string, { freshPlayer }: { freshPlayer: boolean }): 
   clearUndo(); // new deck: nothing before shuffle-up is undoable
 
   const commanders = mine.filter((p) => p.commander);
-  const shuffledDeck = shuffled(mine.filter((p) => !p.commander).map((p) => p.guid));
+  const deck = shuffled(mine.filter((p) => !p.commander).map((p) => p.guid));
   // Deal the opening hand automatically (Archidekt playtester behavior).
-  const hand = shuffledDeck.slice(0, 7);
-  const library = shuffledDeck.slice(7);
-  s.setHidden(library, hand);
+  const hand = deck.slice(0, OPENING_HAND);
+  const library = deck.slice(OPENING_HAND);
 
-  const events: StateEvent[] = [];
-  commanders.forEach((c, i) => {
-    events.push({
-      t: 'card', g: gameId, by: me, seq: nextSeq(`card#${c.guid}`),
-      card: { ...defaultCardState(c.guid), zone: 'command', order: i + 1 },
-    });
+  // Every card gets a state in this game — fresh ones, so nothing from a
+  // previous game (position, counters, zone) leaks into the new deal.
+  const place = (guid: string, zone: ZoneName, order: number): StateEvent => ({
+    t: 'card', g: gameId, by: me, seq: nextSeq(`card#${guid}`),
+    card: { ...defaultCardState(guid), zone, order },
   });
+  const events: StateEvent[] = [
+    ...commanders.map((c, i) => place(c.guid, 'command', i + 1)),
+    ...hand.map((g, i) => place(g, 'hand', i + 1)),
+    ...library.map((g, i) => place(g, 'library', library.length - i)),
+  ];
   // Fresh game state via myPlayerState, NOT a bare literal: identity fields
-  // (color, playmat, library order) must survive the reset — a literal without
-  // color made players snap back to their seat-default color at shuffle-up.
+  // (color, playmat) must survive the reset — a literal without color made
+  // players snap back to their seat-default color at shuffle-up.
   events.push(
     playerEvent(
       myPlayerState(
         freshPlayer
-          ? { life: s.room?.startingLife ?? s.prefs.defaultLife, counters: {}, commanderDamage: {}, topRevealed: null }
-          : { topRevealed: null }
+          ? { life: s.room?.startingLife ?? s.prefs.defaultLife, counters: {}, commanderDamage: {}, topRevealed: false }
+          : { topRevealed: false }
       )
     )
   );
-  syncHandReveals(events);
   sendState(events);
-  flushHidden();
 
   // The decision moment: show the dealt hand with Keep / Mulligan.
   if (hand.length > 0) {
@@ -1308,28 +1188,19 @@ function dealMySide(gameId: string, { freshPlayer }: { freshPlayer: boolean }): 
   }
 }
 
+const OPENING_HAND = 7;
+
 /**
  * Mulligan (Archidekt-style): the whole hand shuffles back in, draw 7 again.
  * London-rule bottoming is left to the player ("to library (bottom)").
  */
 export const mulligan = undoable('mulligan', (): void => {
   const { s, me, myName } = ctx();
-  const oldHand = s.hidden.hand;
-  if (oldHand.length === 0 && s.hidden.library.length === 0) return;
-  const deck = shuffled([...s.hidden.library, ...oldHand]);
-  const hand = deck.slice(0, 7);
-  s.setHidden(deck.slice(7), hand);
-
-  const events: StateEvent[] = [];
-  // Clear stale public markers (e.g. cards that were revealed from hand).
-  for (const guid of oldHand) {
-    if (s.cards[guid]) {
-      const zone = hand.includes(guid) ? 'hand' : 'library';
-      events.push(cardEvent({ ...currentCard(guid), zone, zoneOwnerId: me, revealed: false }));
-    }
-  }
-  syncHandReveals(events);
-  events.push(playerEvent(myPlayerState()));
+  const deck = shuffled([...libraryGuids(s.cards, me), ...handGuids(s.cards, me)]);
+  if (deck.length === 0) return;
+  const hand = deck.slice(0, OPENING_HAND);
+  const events = libraryOrderEvents(deck.slice(OPENING_HAND));
+  hand.forEach((guid, i) => events.push(cardEvent({ ...tidied(currentCard(guid)), zone: 'hand', order: i + 1 })));
   events.push(logEvent({ kind: 'shuffle', text: `${myName} took a mulligan` }));
   sendState(events);
 });

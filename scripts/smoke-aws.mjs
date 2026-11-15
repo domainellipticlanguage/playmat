@@ -2,7 +2,7 @@
 /**
  * Smoke test against the DEPLOYED stack (reads infra/outputs.json):
  * two players join a real room, talk over real AppSync Events, and verify
- * fan-out, persistence, snapshots, hidden-zone privacy, and spectator limits.
+ * fan-out, persistence, snapshots, and spectator limits.
  * Cleans up nothing — rooms expire via TTL.
  */
 import { readFileSync } from 'node:fs';
@@ -144,16 +144,14 @@ const snap1 = (await (await fetch(`${API}/rooms/${alice.roomCode}/snapshot`, { h
 check('board item persisted via DDB handler', snap1.cards?.some((c) => c.guid === 'smoke-card' && c.x === 111));
 check('impersonated event not persisted', !snap1.cards?.some((c) => c.x === 999));
 
-// Hidden zones: private to owner.
-await fetch(`${API}/rooms/${alice.roomCode}/hidden`, {
+// No hidden state: the old per-player endpoint is gone and snapshots carry none.
+const hiddenPut = await fetch(`${API}/rooms/${alice.roomCode}/hidden`, {
   method: 'PUT',
   headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.token}` },
   body: JSON.stringify({ gameId: 'smoke-game', seq: 1, library: ['h1', 'h2'], hand: ['h3'] }),
 });
-const snapA = (await (await fetch(`${API}/rooms/${alice.roomCode}/snapshot`, { headers: { Authorization: `Bearer ${alice.token}` } })).json());
-const snapB = (await (await fetch(`${API}/rooms/${alice.roomCode}/snapshot`, { headers: { Authorization: `Bearer ${bob.token}` } })).json());
-check('owner sees own hidden zones', snapA.hidden?.library?.length === 2);
-check("peer cannot see owner's hidden zones", !snapB.hidden?.library?.includes('h1'));
+check('hidden-state endpoint is gone', hiddenPut.status === 404);
+check('snapshot carries no hidden state', !('hidden' in snap1));
 
 // Rejoin (R-6).
 const rejoin = (await post(`/rooms/${alice.roomCode}/join`, { name: 'SmokeAlice', playerId: alice.playerId, rejoinKey: alice.rejoinKey })).json;

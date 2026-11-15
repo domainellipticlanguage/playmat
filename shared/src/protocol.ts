@@ -20,14 +20,18 @@ export type ZoneName =
   | 'exile'
   | 'command';
 
-export const PUBLIC_ZONES: ZoneName[] = ['battlefield', 'graveyard', 'exile', 'command'];
-export const HIDDEN_ZONES: ZoneName[] = ['library', 'hand'];
+/**
+ * Zones a client shows face down to everyone but (for the hand) their owner.
+ * This is presentation only: there is NO hidden information on the wire —
+ * every card in every zone is synced state, and privacy is the honor system.
+ */
+export const FACE_DOWN_ZONES: ZoneName[] = ['library', 'hand'];
 
 /**
- * Public state of one card, keyed by guid. Present only while the card is in
- * a public zone (or revealed from hand). An event with a hidden zone acts as
- * a removal marker: clients drop the card from the public board and rely on
- * the owner's count updates.
+ * State of one card, keyed by guid. Every card in the game has one, whatever
+ * zone it is in — hand and library included — so all zones work the same way:
+ * a zone's contents are the cards whose `zone` (and owner) match, arranged by
+ * `order`.
  */
 export interface CardState {
   guid: string;
@@ -66,9 +70,13 @@ export interface CardState {
   /** Index into the card's crucible rotations array. */
   rotIndex: number;
   counters: Record<string, number>;
-  /** Ordering within stacked zones (graveyard/exile/command). Higher = top. */
+  /**
+   * Position within every zone but the battlefield. Higher = closer to the
+   * top of a pile (library, graveyard, exile, command) / further right in a
+   * hand. Any real number: inserting between two cards takes the midpoint.
+   */
   order: number;
-  /** True while a hand card is revealed to the table (C-10). */
+  /** True while a hand card is shown face up to the table (C-10). */
   revealed?: boolean;
   /** Tombstone: token removed from the game. */
   del?: boolean;
@@ -77,12 +85,6 @@ export interface CardState {
    * move to any player's zones). Defaults to ownerId.
    */
   zoneOwnerId?: string;
-  /**
-   * Placement hint when a card is sent to a (hidden) library by someone other
-   * than the zone owner: the owner's client integrates it at this position.
-   * 'top' | 'bottom' | N (Nth from top, 0-based).
-   */
-  libPos?: 'top' | 'bottom' | number;
 }
 
 export interface PlayerState {
@@ -98,28 +100,11 @@ export interface PlayerState {
    * the two never need double entry (README §2.1).
    */
   commanderDamage: Record<string, number>;
-  handCount: number;
-  libraryCount: number;
+  /** Playing "with the top card of the library revealed". */
+  topRevealed?: boolean;
   /**
-   * This player's library order, index 0 = top. Published so every client can
-   * browse and pull from any library, the same as graveyard/exile/command —
-   * otherwise the library is the one zone you can't touch on another player's
-   * board.
-   *
-   * This is a deliberate honor-system trade, matching "you may set an
-   * opponent's life": every client now holds every deck's exact order, so a
-   * player who goes looking can see their own next draw. The owner's hand stays
-   * private (only `handCount`, plus individually revealed cards).
-   *
-   * Optional so snapshots written before this field still load.
-   */
-  library?: string[];
-  /** Guid of the library top card while playing "with top revealed", else null. */
-  topRevealed: string | null;
-  /**
-   * Teaching mode: this player's hand is continuously revealed to the table AND
-   * open for other players to act on (play/discard/tuck on their behalf).
-   * Optional so snapshots written before this field still load.
+   * This player's whole hand is shown face up to the table (teaching mode, or
+   * someone revealed it — Duress, Gitaxian Probe).
    */
   showHandToTable?: boolean;
   /**
@@ -272,15 +257,7 @@ export type EphemeralEvent =
   | { t: 'cursor'; by: string; x: number; y: number; ts: number }
   | { t: 'drag'; by: string; guid: string; x: number; y: number; ts: number }
   | { t: 'dragend'; by: string; guid: string; ts: number }
-  | { t: 'presence'; by: string; name: string; seat: number | null; ts: number }
-  /**
-   * Private hand peek (Gitaxian Probe): `by` asks to look at `target`'s hand.
-   * Only the target's client knows the hand, so it answers with `handPeek`
-   * addressed `to` the asker; other clients ignore both (honor system — like
-   * the published library order, the guids aren't secret on the wire).
-   */
-  | { t: 'peekRequest'; by: string; target: string; ts: number }
-  | { t: 'handPeek'; by: string; to: string; hand: string[]; ts: number };
+  | { t: 'presence'; by: string; name: string; seat: number | null; ts: number };
 
 export type AnyEvent = StateEvent | EphemeralEvent;
 

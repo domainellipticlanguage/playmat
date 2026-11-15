@@ -1,7 +1,7 @@
 /**
  * Client game-logic regression tests: the store's event application (seq
- * guards, epochs, Z-6 hidden integration) and the action layer's hidden-zone
- * bookkeeping, with the network mocked out.
+ * guards, epochs) and the action layer — where a hand and a library are
+ * ordinary zones of synced cards — with the network mocked out.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CardState, PoolCard, StateEvent } from '@playmat/shared';
@@ -15,12 +15,17 @@ vi.mock('./connection', () => ({
     for (const ev of events) useGame.getState().applyStateEvent(ev);
   },
   sendEphemeral: () => undefined,
-  flushHidden: () => undefined,
 }));
 
 const { useGame } = await import('./store');
 const actions = await import('./actions');
 const { matRect, matSeatAt, matSlots } = await import('./view');
+const { handGuids, libraryGuids } = await import('./zones');
+
+type Snap = ReturnType<typeof useGame.getState>;
+/** A library, top first / a hand, left to right — mine unless told otherwise. */
+const lib = (s: Snap = useGame.getState(), who = ME) => libraryGuids(s.cards, who);
+const hand = (s: Snap = useGame.getState(), who = ME) => handGuids(s.cards, who);
 
 const ME = 'me-player';
 const FOE = 'foe-player';
@@ -38,8 +43,6 @@ function seedSession() {
     cards: {},
     seqs: {},
     poolImports: {},
-    hidden: { library: [], hand: [] },
-    hiddenSeq: 0,
     log: [],
     selection: [],
     setupGameId: null,
@@ -94,14 +97,15 @@ describe('deck import + setup', () => {
     actions.importDeck(pool);
     const s = useGame.getState();
     expect(Object.keys(s.pool)).toHaveLength(100);
-    expect(s.hidden.library).toHaveLength(92);
-    expect(s.hidden.hand).toHaveLength(7);
-    expect(s.hidden.library).not.toContain('c0');
-    expect(s.hidden.hand).not.toContain('c0');
+    expect(lib(s)).toHaveLength(92);
+    expect(hand(s)).toHaveLength(7);
+    expect(lib(s)).not.toContain('c0');
+    expect(hand(s)).not.toContain('c0');
     expect(s.cards['c0']?.zone).toBe('command');
     expect(s.playerStates[ME].life).toBe(40);
-    expect(s.playerStates[ME].libraryCount).toBe(92);
-    expect(s.playerStates[ME].handCount).toBe(7);
+    // Every card of the deck has a synced state — nothing lives client-side.
+    expect(Object.keys(s.cards)).toHaveLength(100);
+    expect(published.filter((e) => e.t === 'card')).toHaveLength(100);
     expect(s.room?.gameId).toBeTruthy();
     expect(s.setupGameId).toBe(s.room?.gameId);
   });
@@ -115,8 +119,8 @@ describe('deck import + setup', () => {
     const mine = Object.values(s.pool).filter((p) => p.ownerId === ME);
     expect(mine.map((p) => p.guid).sort()).toEqual(['nc0', 'nc1', 'nc2', 'nc3', 'nc4']);
     // 5-card deck: all 5 dealt into the opening hand, library empty.
-    expect(s.hidden.hand).toHaveLength(5);
-    expect(s.hidden.library).toHaveLength(0);
+    expect(hand(s)).toHaveLength(5);
+    expect(lib(s)).toHaveLength(0);
   });
 
   it('mid-game deck swap leaves the rest of the table alone', () => {
@@ -140,7 +144,7 @@ describe('deck import + setup', () => {
     expect(s.cards['foeCard']).toBeDefined();
     expect(s.cards['c0']).toBeUndefined(); // old commander left the table
     expect(Object.values(s.cards).some((c) => c.ownerId === ME && c.guid.startsWith('c'))).toBe(false);
-    expect([...s.hidden.library, ...s.hidden.hand].sort()).toEqual(
+    expect([...lib(s), ...hand(s)].sort()).toEqual(
       ['nc0', 'nc1', 'nc2', 'nc3', 'nc4', 'nc5', 'nc6', 'nc7']
     );
     expect(s.playerStates[ME].life).toBe(35); // life survives the swap
@@ -149,25 +153,45 @@ describe('deck import + setup', () => {
   it('mulligan shuffles the hand back and draws 7 again', () => {
     actions.importDeck(mkPool(20)); // 13 library / 7 hand
     const before = useGame.getState();
-    const all = [...before.hidden.library, ...before.hidden.hand].sort();
+    const all = [...lib(before), ...hand(before)].sort();
     actions.mulligan();
     const s = useGame.getState();
-    expect(s.hidden.hand).toHaveLength(7);
-    expect(s.hidden.library).toHaveLength(13);
-    expect([...s.hidden.library, ...s.hidden.hand].sort()).toEqual(all);
-    expect(s.playerStates[ME].handCount).toBe(7);
-    expect(s.playerStates[ME].libraryCount).toBe(13);
+    expect(hand(s)).toHaveLength(7);
+    expect(lib(s)).toHaveLength(13);
+    expect([...lib(s), ...hand(s)].sort()).toEqual(all);
   });
 
   it('search-to-top shuffles, then puts the picks on top in order', () => {
     actions.importDeck(mkPool(20)); // 13 library / 7 hand
-    const before = useGame.getState().hidden.library;
+    const before = lib();
     const picks = [before[9], before[4]];
-    actions.shuffleLibraryWithTop([...picks, 'not-in-library']);
+    actions.shuffleLibrary({ top: [...picks, 'not-in-library'] });
     const s = useGame.getState();
-    expect(s.hidden.library.slice(0, 2)).toEqual(picks);
-    expect([...s.hidden.library].sort()).toEqual([...before].sort());
-    expect(s.playerStates[ME].libraryCount).toBe(13);
+    expect(lib(s).slice(0, 2)).toEqual(picks);
+    expect([...lib(s)].sort()).toEqual([...before].sort());
+    // The very next draw is the first pick.
+    actions.drawCards(1);
+    expect(hand().at(-1)).toBe(picks[0]);
+  });
+
+  it('anyone can shuffle or draw from anyone\'s library — it is all synced state', () => {
+    actions.importDeck(mkPool(20));
+    const g = useGame.getState().room!.gameId;
+    // Foe's three-card library, as their client would have dealt it.
+    ['f1', 'f2', 'f3'].forEach((guid, i) =>
+      useGame.getState().applyStateEvent({
+        t: 'card', g, by: FOE, seq: 1,
+        card: { guid, zone: 'library', ownerId: FOE, controllerId: FOE, x: 0, y: 0, tapped: false, faceDown: false, faceIndex: 0, rotIndex: 0, counters: {}, order: 3 - i },
+      })
+    );
+    expect(lib(undefined, FOE)).toEqual(['f1', 'f2', 'f3']);
+    actions.drawCards(1, FOE);
+    expect(hand(undefined, FOE)).toEqual(['f1']);
+    actions.shuffleLibrary({ ownerId: FOE, top: ['f3'] });
+    expect(lib(undefined, FOE)).toEqual(['f3', 'f2']);
+    actions.millCards(1, FOE);
+    expect(useGame.getState().cards['f3'].zone).toBe('graveyard');
+    expect(lib(undefined, FOE)).toEqual(['f2']);
   });
 
   it('stale pool chunks from an older import are ignored', () => {
@@ -206,7 +230,7 @@ describe('planeswalkers', () => {
 describe('creature status + base P/T', () => {
   it('sticks on the battlefield and clears when the card leaves', () => {
     actions.importDeck(mkPool(10));
-    const g = useGame.getState().hidden.hand[0];
+    const g = hand()[0];
     actions.playFromHand(g, 500, 1900);
     actions.setCreatureStatus(g, true, { p: '5', t: '5' }); // animate it
     expect(useGame.getState().cards[g]).toMatchObject({ creature: true, basePT: { p: '5', t: '5' } });
@@ -220,29 +244,30 @@ describe('creature status + base P/T', () => {
   });
 });
 
-describe('hidden-zone bookkeeping', () => {
+describe('hand and library are ordinary zones', () => {
   beforeEach(() => actions.importDeck(mkPool(20)));
 
-  it('draw moves top cards to hand and publishes counts only', () => {
-    const st0 = useGame.getState();
-    const openingHand = st0.hidden.hand; // 7 dealt at setup
-    const top = st0.hidden.library.slice(0, 3);
+  it('draw moves the top cards to the right end of the hand, in order', () => {
+    const openingHand = hand(); // 7 dealt at setup
+    const top = lib().slice(0, 3);
     published.length = 0;
     actions.drawCards(3);
-    const s = useGame.getState();
-    expect(s.hidden.hand).toEqual([...openingHand, ...top]);
-    expect(s.hidden.library).toHaveLength(10);
-    expect(s.playerStates[ME].handCount).toBe(10);
-    // No card identities leak: only player + log events.
-    expect(published.filter((e) => e.t === 'card')).toHaveLength(0);
+    expect(hand()).toEqual([...openingHand, ...top]);
+    expect(lib()).toHaveLength(10);
+    // One card event per card drawn, and the log never names them.
+    expect(published.filter((e) => e.t === 'card')).toHaveLength(3);
+    const text = useGame.getState().log.map((l) => l.text).join('\n');
+    expect(text).toContain('drew 3 cards');
+    expect(text).not.toMatch(/moved Card \d+ to hand/);
   });
 
   it('play from hand publishes the card; discard clears battlefield state', () => {
     actions.drawCards(3);
-    const guid = useGame.getState().hidden.hand[0];
+    const guid = hand()[0];
     actions.playFromHand(guid, 500, 600);
     let s = useGame.getState();
     expect(s.cards[guid]).toMatchObject({ zone: 'battlefield', x: 500, y: 600 });
+    expect(hand()).toHaveLength(9);
 
     actions.tapCards([guid], true);
     actions.setCounter(guid, '+1/+1', 3);
@@ -251,35 +276,42 @@ describe('hidden-zone bookkeeping', () => {
     expect(s.cards[guid]).toMatchObject({ zone: 'graveyard', tapped: false, counters: {}, order: 1 });
   });
 
-  it('opening hand shrinks by one after playing a drawn card', () => {
-    actions.drawCards(3); // 7 opening + 3 = 10
-    const guid = useGame.getState().hidden.hand[0];
-    actions.playFromHand(guid, 500, 600);
-    expect(useGame.getState().hidden.hand).toHaveLength(9);
+  it('a card goes to the top, the bottom, or the Nth spot of a library', () => {
+    const [a, b, c] = hand();
+    actions.moveCard(a, { zone: 'library', pos: 'bottom' });
+    expect(lib().at(-1)).toBe(a);
+    actions.moveCard(b, { zone: 'library' }); // top is the default
+    expect(lib()[0]).toBe(b);
+    actions.moveCard(c, { zone: 'library', pos: 2 });
+    expect(lib()[2]).toBe(c);
+    expect(lib()).toHaveLength(16);
   });
 
-  it('tuck to library bottom returns the card to hidden order', () => {
-    actions.drawCards(1);
-    const guid = useGame.getState().hidden.hand[0];
-    actions.playFromHand(guid, 0, 0);
-    actions.moveCard(guid, { zone: 'library', libPos: 'bottom' });
-    const s = useGame.getState();
-    expect(s.hidden.library[s.hidden.library.length - 1]).toBe(guid);
-    expect(s.cards[guid]?.zone).toBe('library'); // removal marker for peers
-  });
-
-  it('Z-6: a peer putting a card into MY library integrates at the hinted spot', () => {
-    const libBefore = useGame.getState().hidden.library.slice();
-    useGame.getState().applyStateEvent({
-      t: 'card', g: useGame.getState().room!.gameId, by: FOE, seq: 50,
-      card: { guid: 'gift', zone: 'library', ownerId: FOE, controllerId: FOE, zoneOwnerId: ME, libPos: 'top', x: 0, y: 0, tapped: false, faceDown: false, faceIndex: 0, rotIndex: 0, counters: {}, order: 0 },
+  it('a tucked permanent is just a card again: untapped, face up, no counters', () => {
+    const guid = hand()[0];
+    actions.playFromHand(guid, 0, 0, true);
+    actions.tapCards([guid], true);
+    actions.setCounter(guid, 'charge', 2);
+    actions.moveCard(guid, { zone: 'library', pos: 'top' });
+    expect(useGame.getState().cards[guid]).toMatchObject({
+      zone: 'library', tapped: false, faceDown: false, counters: {}, revealed: false,
     });
-    const s = useGame.getState();
-    expect(s.hidden.library[0]).toBe('gift');
-    expect(s.hidden.library).toHaveLength(libBefore.length + 1);
+    expect(lib()[0]).toBe(guid);
   });
 
-  /** A card event the foe publishes about one of MY cards (teaching mode). */
+  it('hand cards reorder and take a dropped card at the slot the fan opened', () => {
+    const start = hand(); // 7 cards
+    actions.reorderHand(start[0], 3); // slot counts the hand WITHOUT the moved card
+    expect(hand()).toEqual([start[1], start[2], start[3], start[0], start[4], start[5], start[6]]);
+    const top = lib()[0];
+    actions.moveCard(top, { zone: 'hand', handIndex: 0 });
+    expect(hand()[0]).toBe(top);
+    actions.moveCard(lib()[0], { zone: 'hand' }); // no slot: rightmost
+    expect(hand()).toHaveLength(9);
+    expect(hand().at(-1)).not.toBe(top);
+  });
+
+  /** A card event the foe publishes about one of MY cards. */
   const foeMoves = (guid: string, patch: Partial<CardState>): StateEvent => ({
     t: 'card', g: useGame.getState().room!.gameId, by: FOE, seq: 90,
     card: {
@@ -289,34 +321,26 @@ describe('hidden-zone bookkeeping', () => {
     },
   });
 
-  it('teaching mode: a peer discarding from my hand drops it from my hand', () => {
-    actions.drawCards(1);
-    const guid = useGame.getState().hidden.hand[0];
-    const before = useGame.getState().hidden.hand.length;
-    useGame.getState().applyStateEvent(foeMoves(guid, { zone: 'graveyard' }));
-    const s = useGame.getState();
-    expect(s.hidden.hand).not.toContain(guid);
-    expect(s.hidden.hand).toHaveLength(before - 1);
-  });
-
-  it('teaching mode: a peer tucking my hand card lands it in my library exactly once', () => {
-    actions.drawCards(1);
-    const guid = useGame.getState().hidden.hand[0];
-    const libBefore = useGame.getState().hidden.library.length;
-    useGame.getState().applyStateEvent(
-      foeMoves(guid, { zone: 'library', zoneOwnerId: ME, libPos: 'top' })
-    );
-    const s = useGame.getState();
-    // hidden -> hidden is the case a naive remove/insert pair gets wrong: the
-    // insert bails because the guid is still in `hand`, so the card doubles.
-    expect(s.hidden.hand).not.toContain(guid);
-    expect(s.hidden.library.filter((g) => g === guid)).toHaveLength(1);
-    expect(s.hidden.library).toHaveLength(libBefore + 1);
-    expect(s.hidden.library[0]).toBe(guid);
+  it('a peer acting on my hand or library needs no help from my client', () => {
+    const inHand = hand()[0];
+    const onTop = lib()[0];
+    useGame.getState().applyStateEvent(foeMoves(inHand, { zone: 'graveyard' })); // Duress
+    useGame.getState().applyStateEvent(foeMoves(onTop, { zone: 'exile' })); // mill-exile
+    expect(hand()).not.toContain(inHand);
+    expect(hand()).toHaveLength(6);
+    expect(lib()).not.toContain(onTop);
+    expect(lib()).toHaveLength(12);
+    // And a bounce lands in my hand, a tuck in my library — once each.
+    useGame.getState().applyStateEvent({ ...foeMoves(inHand, { zone: 'hand', order: 99 }), seq: 91 });
+    expect(hand().at(-1)).toBe(inHand);
+    useGame.getState().applyStateEvent({ ...foeMoves(inHand, { zone: 'library', order: 99 }), seq: 92 });
+    expect(hand()).not.toContain(inHand);
+    expect(lib().filter((g) => g === inHand)).toHaveLength(1);
+    expect(lib()[0]).toBe(inHand);
   });
 
   it('a card may only be placed in its own owner\'s non-battlefield zones', () => {
-    const guid = useGame.getState().hidden.library[0];
+    const guid = lib()[0];
     expect(actions.canPlaceIn(guid, 'graveyard', ME)).toBe(true);
     expect(actions.canPlaceIn(guid, 'graveyard', FOE)).toBe(false);
     expect(actions.canPlaceIn(guid, 'library', FOE)).toBe(false);
@@ -325,81 +349,27 @@ describe('hidden-zone bookkeeping', () => {
     expect(actions.canPlaceIn(guid, 'battlefield', FOE)).toBe(true);
   });
 
-  it('publishes my library order so peers can browse it, but never my hand', () => {
-    actions.drawCards(1);
+  it('a snapshot is the whole truth: hand and library come back from it', () => {
+    actions.drawCards(2);
     const s = useGame.getState();
-    const mine = s.playerStates[ME];
-    expect(mine.library).toEqual(s.hidden.library);
-    expect(mine.libraryCount).toBe(s.hidden.library.length);
-    // The hand ships as a count only — no card identities.
-    expect(mine.handCount).toBe(s.hidden.hand.length);
-    expect(mine).not.toHaveProperty('hand');
-  });
-
-  it('a peer pulling from my library drops it from my hidden order', () => {
-    const top = useGame.getState().hidden.library[0];
-    const before = useGame.getState().hidden.library.length;
-    useGame.getState().applyStateEvent(foeMoves(top, { zone: 'graveyard' }));
-    const s = useGame.getState();
-    expect(s.hidden.library).not.toContain(top);
-    expect(s.hidden.library).toHaveLength(before - 1);
-  });
-
-  it('a peer bouncing my battlefield card lands it in my hand', () => {
-    actions.drawCards(1);
-    const guid = useGame.getState().hidden.hand[0];
-    actions.playFromHand(guid, 100, 100);
-    const before = useGame.getState().hidden.hand.length;
-    useGame.getState().applyStateEvent(foeMoves(guid, { zone: 'hand' }));
-    expect(useGame.getState().hidden.hand).toContain(guid);
-    expect(useGame.getState().hidden.hand).toHaveLength(before + 1);
-  });
-
-  /** A reconnect snapshot of the current board with some cards overridden by FOE. */
-  const snapshotWith = (overrides: CardState[]) => {
-    const s = useGame.getState();
-    const cards = { ...s.cards };
-    const seqs = { ...s.seqs };
-    for (const c of overrides) {
-      cards[c.guid] = c;
-      seqs[`card#${c.guid}`] = { seq: 999, by: FOE };
-    }
-    return {
+    const before = { hand: hand(), lib: lib() };
+    const snap = {
       roomCode: 'ROOM1', players: s.players, playerStates: Object.values(s.playerStates), room: s.room,
-      pools: Object.values(s.pool), cards: Object.values(cards), seqs, logs: [], poolImports: s.poolImports,
-      hidden: { gameId: s.room!.gameId, seq: s.hiddenSeq, ...s.hidden },
-    } as any;
-  };
-
-  it('snapshot catch-up: a card bounced to my hand while I was offline is not lost', () => {
-    actions.drawCards(1);
-    const guid = useGame.getState().hidden.hand[0];
-    actions.playFromHand(guid, 100, 100);
-    const before = useGame.getState().hidden.hand.length;
-    const card = { ...useGame.getState().cards[guid], zone: 'hand' as const };
-    useGame.getState().applySnapshot(snapshotWith([card]));
-    const s = useGame.getState();
-    expect(s.hidden.hand.filter((g) => g === guid)).toHaveLength(1);
-    expect(s.hidden.hand).toHaveLength(before + 1);
-    // Applying the same snapshot again must not duplicate it.
-    useGame.getState().applySnapshot(snapshotWith([card]));
-    expect(useGame.getState().hidden.hand.filter((g) => g === guid)).toHaveLength(1);
+      pools: Object.values(s.pool), cards: Object.values(s.cards), seqs: s.seqs, logs: [],
+      poolImports: s.poolImports, draft: {},
+    };
+    useGame.setState({ cards: {}, pool: {}, playerStates: {} }); // a fresh page load
+    useGame.getState().applySnapshot(snap);
+    expect(hand()).toEqual(before.hand);
+    expect(lib()).toEqual(before.lib);
   });
 
-  it('snapshot catch-up: a hand card a peer discarded while I was offline leaves my hand', () => {
-    actions.drawCards(1);
-    const guid = useGame.getState().hidden.hand[0];
-    useGame.getState().applySnapshot(snapshotWith([{ ...useGame.getState().cards[guid]!, ...(foeMoves(guid, { zone: 'graveyard' }) as Extract<StateEvent, { t: 'card' }>).card }]));
-    expect(useGame.getState().hidden.hand).not.toContain(guid);
-  });
-
-  it('snapshot catch-up leaves my own moves alone', () => {
-    actions.drawCards(1);
-    const guid = useGame.getState().hidden.hand[0];
-    actions.moveCard(guid, { zone: 'library', libPos: 'top' }); // my own marker
-    const hidden = useGame.getState().hidden;
-    useGame.getState().applySnapshot(snapshotWith([]));
-    expect(useGame.getState().hidden).toEqual(hidden);
+  it('scry: kept cards go on top in order, the rest underneath', () => {
+    const [a, b, c] = lib();
+    actions.commitPeek({ seen: 3, keepTop: [c, a], toBottom: [b] });
+    expect(lib().slice(0, 2)).toEqual([c, a]);
+    expect(lib().at(-1)).toBe(b);
+    expect(lib()).toHaveLength(13);
   });
 
   it('moving a peer-owned card sends it to THEIR zone, never mine', () => {
@@ -411,8 +381,8 @@ describe('hidden-zone bookkeeping', () => {
     const c = s.cards['foecard'];
     expect(c.zone).toBe('graveyard');
     expect(c.zoneOwnerId ?? c.ownerId).toBe(FOE);
-    expect(s.hidden.hand).not.toContain('foecard');
-    expect(s.hidden.library).not.toContain('foecard');
+    expect(hand(s)).not.toContain('foecard');
+    expect(lib(s)).not.toContain('foecard');
   });
 });
 
@@ -450,12 +420,12 @@ describe('game state', () => {
     expect(s.room?.turnPlayerId).toBe(ME);
     expect(s.room?.turn).toBe(2);
     expect(s.room?.turnStarted).toBe(false); // UI shows the gold Take turn
-    const hand = s.hidden.hand.length;
+    const handBefore = hand(s).length;
     actions.takeTurn();
     s = useGame.getState();
     expect(s.room?.turn).toBe(2); // no double count
     expect(s.room?.turnStarted).toBe(true);
-    expect(s.hidden.hand.length).toBe(hand + 1);
+    expect(hand(s).length).toBe(handBefore + 1);
   });
 
   it('taking and passing the turn keep the room settings (draft matches stay at 20 life)', () => {
@@ -567,7 +537,7 @@ describe('game state', () => {
   });
 
   it('dropping a card on a mat claims control for that mat\'s player; the DMZ does not', () => {
-    const guid = useGame.getState().hidden.library[0];
+    const guid = lib()[0];
     const seats = [0, 1];
     // Deep inside FOE's (seat 1) mat:
     const foeSpot = matSlots(1, matRect(1, (q) => seats.includes(q)), 1)[0];
@@ -587,7 +557,7 @@ describe('game state', () => {
   });
 
   it('proliferate adds one of each existing counter and touches nothing else', () => {
-    const [a, b, c] = useGame.getState().hidden.hand;
+    const [a, b, c] = hand();
     actions.playFromHand(a, 100, 100);
     actions.playFromHand(b, 200, 100);
     actions.playFromHand(c, 300, 100);
@@ -625,7 +595,7 @@ describe('game state', () => {
 
   it('manifest marks a face-down card 2/2 until it turns face up or leaves', () => {
     actions.importDeck(mkPool(10));
-    const guid = useGame.getState().hidden.hand[0];
+    const guid = hand()[0];
     actions.playFromHand(guid, 100, 100, true);
     actions.setManifest(guid, true);
     expect(useGame.getState().cards[guid].manifest).toBe(true);
@@ -654,7 +624,7 @@ describe('game state', () => {
 
   it('new game purges the board and reruns setup with the same deck', () => {
     actions.drawCards(3);
-    const guid = useGame.getState().hidden.hand[0];
+    const guid = hand()[0];
     actions.playFromHand(guid, 1, 2);
     const g1 = useGame.getState().room!.gameId;
 
@@ -667,8 +637,8 @@ describe('game state', () => {
     expect(s.setupGameId).toBe(g1); // not yet re-run here (no connection layer in test)
     actions.runNewGameSetup(s.room!.gameId);
     const s2 = useGame.getState();
-    expect(s2.hidden.library).toHaveLength(3);
-    expect(s2.hidden.hand).toHaveLength(7);
+    expect(lib(s2)).toHaveLength(3);
+    expect(hand(s2)).toHaveLength(7);
     expect(s2.playerStates[ME].life).toBe(40);
   });
 });
@@ -680,7 +650,7 @@ describe('undo/redo', () => {
   });
 
   it('undoes and redoes a tap', () => {
-    const g = useGame.getState().hidden.hand[0];
+    const g = hand()[0];
     actions.playFromHand(g, 100, 100);
     actions.tapCards([g], true);
     expect(useGame.getState().cards[g].tapped).toBe(true);
@@ -691,34 +661,33 @@ describe('undo/redo', () => {
     expect(useGame.getState().cards[g].tapped).toBe(true);
   });
 
-  it('undoing a play returns the card to hand and deletes the public marker', () => {
-    const hand0 = useGame.getState().hidden.hand;
+  it('undoing a play returns the card to its place in the hand', () => {
+    const hand0 = hand();
     const g = hand0[0];
     actions.playFromHand(g, 100, 100);
     expect(useGame.getState().cards[g].zone).toBe('battlefield');
     actions.undoLast();
     const s = useGame.getState();
-    expect(s.cards[g]).toBeUndefined();
-    expect(s.hidden.hand).toEqual(hand0);
-    expect(s.playerStates[ME].handCount).toBe(hand0.length);
+    expect(s.cards[g].zone).toBe('hand');
+    expect(hand(s)).toEqual(hand0);
     actions.redoLast();
     expect(useGame.getState().cards[g].zone).toBe('battlefield');
-    expect(useGame.getState().hidden.hand).not.toContain(g);
+    expect(hand()).not.toContain(g);
   });
 
   it('undoing a draw puts the cards back on top in order', () => {
-    const lib0 = useGame.getState().hidden.library;
+    const lib0 = lib();
     actions.drawCards(2);
-    expect(useGame.getState().hidden.library).toHaveLength(lib0.length - 2);
+    expect(lib()).toHaveLength(lib0.length - 2);
     actions.undoLast();
-    expect(useGame.getState().hidden.library).toEqual(lib0);
+    expect(lib()).toEqual(lib0);
   });
 
   it('copying a face-down card makes a Manifest token, not the hidden card', () => {
     actions.importDeck(mkPool(10));
     const g = useGame.getState().room!.gameId;
     useGame.getState().applyStateEvent({
-      t: 'card', g, by: FOE, seq: 1,
+      t: 'card', g, by: FOE, seq: 50,
       card: { guid: 'c9', zone: 'battlefield', ownerId: ME, controllerId: ME, x: 0, y: 0, z: 0, tapped: false, faceDown: true, faceIndex: 0, rotIndex: 0, counters: {}, order: 0 },
     });
     const before = new Set(Object.keys(useGame.getState().pool));
@@ -756,7 +725,7 @@ describe('undo/redo', () => {
   });
 
   it('withUndo groups a multi-call action into one entry', () => {
-    const [a, b] = useGame.getState().hidden.hand;
+    const [a, b] = hand();
     actions.playFromHand(a, 100, 100);
     actions.playFromHand(b, 200, 100);
     actions.withUndo('group counters', () => {
@@ -770,40 +739,41 @@ describe('undo/redo', () => {
   });
 
   it('undoing a mill of a peer restores their library card', () => {
+    const gid = useGame.getState().room!.gameId;
     useGame.setState((s) => ({
       pool: {
         ...s.pool,
         f1: { guid: 'f1', ownerId: FOE, sf: { id: 'f', name: 'Foe Card', layout: 'normal', faces: [{ name: 'Foe Card', img: '' }] } },
       },
     }));
-    const gid = useGame.getState().room!.gameId;
     useGame.getState().applyStateEvent({
-      t: 'player', g: gid, by: FOE, seq: 1,
-      player: {
-        playerId: FOE, seat: 1, name: 'Foe', life: 40, counters: {}, commanderDamage: {},
-        handCount: 0, libraryCount: 1, topRevealed: null, library: ['f1'],
-      },
+      t: 'card', g: gid, by: FOE, seq: 1,
+      card: { guid: 'f1', zone: 'library', ownerId: FOE, controllerId: FOE, x: 0, y: 0, tapped: false, faceDown: false, faceIndex: 0, rotIndex: 0, counters: {}, order: 1 },
     });
-    actions.millTheirCards(FOE, 1);
+    actions.millCards(1, FOE);
     expect(useGame.getState().cards['f1'].zone).toBe('graveyard');
     actions.undoLast();
-    const c = useGame.getState().cards['f1'];
-    expect(c.zone).toBe('library');
-    expect(c.libPos).toBe(0);
-    expect(c.zoneOwnerId ?? c.ownerId).toBe(FOE);
+    expect(lib(undefined, FOE)).toEqual(['f1']);
+  });
+
+  it('undoing a shuffle restores the exact order', () => {
+    const lib0 = lib();
+    actions.shuffleLibrary();
+    actions.undoLast();
+    expect(lib()).toEqual(lib0);
   });
 
   it('undoing take turn restores the turn marker and the drawn card', () => {
-    const lib0 = useGame.getState().hidden.library;
+    const lib0 = lib();
     actions.takeTurn();
     expect(useGame.getState().room?.turnPlayerId).toBe(ME);
     actions.undoLast();
     expect(useGame.getState().room?.turnPlayerId).toBe(null);
-    expect(useGame.getState().hidden.library).toEqual(lib0);
+    expect(lib()).toEqual(lib0);
   });
 
   it('a new action clears the redo stack; reset clears both', () => {
-    const g = useGame.getState().hidden.hand[0];
+    const g = hand()[0];
     actions.playFromHand(g, 100, 100);
     actions.tapCards([g], true);
     actions.undoLast();

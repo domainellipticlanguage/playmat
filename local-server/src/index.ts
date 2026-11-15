@@ -14,7 +14,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
-  type HiddenState,
   type JoinRoomResponse,
   type MatchRoomResponse,
   type SnapshotResponse,
@@ -249,8 +248,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         return;
       }
       const base = assembleSnapshot([...room.board.values()], publicSeats(room));
-      const hidden = claims.spec ? null : room.hidden.get(claims.pid) ?? null;
-      const resp: SnapshotResponse = { roomCode: room.code, ...base, hidden, kind: room.kind };
+      const resp: SnapshotResponse = { roomCode: room.code, ...base, kind: room.kind };
       send(res, 200, resp);
       return;
     }
@@ -269,36 +267,6 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
       room.matchRooms[key] ??= createRoom('table').code;
       const resp: MatchRoomResponse = { roomCode: room.matchRooms[key] };
       send(res, 200, resp);
-      return;
-    }
-
-    if (req.method === 'PUT' && action === 'hidden') {
-      const claims = bearerClaims(req);
-      if (!claims || claims.rc !== room.code || claims.spec) {
-        send(res, 401, { error: 'Invalid token' });
-        return;
-      }
-      const body = (await readBody(req)) as HiddenState;
-      if (!Array.isArray(body.library) || !Array.isArray(body.hand)) {
-        send(res, 400, { error: 'Malformed hidden state' });
-        return;
-      }
-      const cur = room.hidden.get(claims.pid);
-      // Same last-writer-wins discipline as board items, plus game-epoch guard.
-      const gameId = currentGameId(room);
-      if (gameId !== null && body.gameId !== gameId && cur && cur.gameId === gameId) {
-        send(res, 409, { error: 'Stale gameId' });
-        return;
-      }
-      if (!cur || body.gameId !== cur.gameId || body.seq >= cur.seq) {
-        room.hidden.set(claims.pid, {
-          gameId: body.gameId,
-          seq: Number(body.seq) || 0,
-          library: body.library.map(String),
-          hand: body.hand.map(String),
-        });
-      }
-      send(res, 200, { ok: true });
       return;
     }
   }

@@ -16,7 +16,7 @@ import {
   type SeatRecord,
   type SnapshotResponse,
   type StateEvent,
-  HIDDEN_ZONES,
+  FACE_DOWN_ZONES,
   subjectKey,
   supersedes,
 } from '@playmat/shared';
@@ -84,10 +84,8 @@ interface GameStore {
   room: RoomState | null;
   pool: Record<string, PoolCard>;
   cards: Record<string, CardState>;
-  seqs: Record<string, { seq: number; by: string }>;
-  /** Own hidden zones. Index 0 = top of library. */
-  hidden: { library: string[]; hand: string[] };
-  hiddenSeq: number;
+  /** Latest event per subject; `g` is the game it belonged to. */
+  seqs: Record<string, { seq: number; by: string; g?: string }>;
   log: LogEntry[];
   cursors: Record<string, RemoteCursor>;
   drags: Record<string, RemoteDrag>;
@@ -105,7 +103,6 @@ interface GameStore {
   setConnStatus(s: TransportStatus): void;
   setPrefs(p: Partial<Prefs>): void;
   setSelection(guids: string[]): void;
-  setHidden(library: string[], hand: string[]): void;
   markSetupDone(gameId: string): void;
   applyStateEvent(ev: StateEvent, opts?: { deriveLog?: boolean }): void;
   applyEphemeral(ev: EphemeralEvent): void;
@@ -159,8 +156,6 @@ export const useGame = create<GameStore>((set, get) => ({
   pool: {},
   cards: {},
   seqs: {},
-  hidden: { library: [], hand: [] },
-  hiddenSeq: 0,
   log: [],
   cursors: {},
   drags: {},
@@ -186,8 +181,6 @@ export const useGame = create<GameStore>((set, get) => ({
       return { prefs };
     }),
   setSelection: (selection) => set({ selection }),
-  setHidden: (library, hand) =>
-    set((s) => ({ hidden: { library, hand }, hiddenSeq: s.hiddenSeq + 1 })),
   markSetupDone: (gameId) => set({ setupGameId: gameId }),
 
   appendLog: (entry) =>
@@ -199,9 +192,10 @@ export const useGame = create<GameStore>((set, get) => ({
     const last = state.seqs[sk];
     if (!supersedes(ev, last)) return;
     const deriveLog = opts.deriveLog ?? true;
-    const me = state.session?.playerId;
 
-    const patch: Partial<GameStore> = { seqs: { ...state.seqs, [sk]: { seq: ev.seq, by: ev.by } } };
+    const patch: Partial<GameStore> = {
+      seqs: { ...state.seqs, [sk]: { seq: ev.seq, by: ev.by, g: ev.g } },
+    };
 
     switch (ev.t) {
       case 'card': {
@@ -225,66 +219,22 @@ export const useGame = create<GameStore>((set, get) => ({
           const name = cardName(state.pool, ev.card.guid, ev.card.faceDown && !prev);
           // Only tokens get a removal line: a mid-game deck swap tombstones a
           // whole deck at once, which would otherwise flood the log.
+          // Hand and library are face down by convention: moves within and
+          // between them (draws, shuffles, the deal) stay out of the log, and
+          // the action that caused them writes its own line ("drew 2 cards").
+          const wasDown = !prev || FACE_DOWN_ZONES.includes(prev.zone);
+          const isDown = FACE_DOWN_ZONES.includes(ev.card.zone);
           if (ev.card.del) {
             if (state.pool[ev.card.guid]?.isToken) patch.log = [...state.log.slice(-499), { kind: 'zone', text: `${mover} removed ${name}`, ts: Date.now() }];
-          } else if (!prev && ev.card.zone === 'battlefield') {
-            patch.log = [...state.log.slice(-499), { kind: 'zone', text: `${mover} put ${name} onto the battlefield`, ts: Date.now() }];
-          } else if (prev && prev.zone !== ev.card.zone) {
+          } else if (wasDown && ev.card.zone === 'battlefield') {
+            patch.log = [...state.log.slice(-499), { kind: 'zone', text: `${mover} put ${cardName(state.pool, ev.card.guid, ev.card.faceDown)} onto the battlefield`, ts: Date.now() }];
+          } else if (prev && prev.zone !== ev.card.zone && !(wasDown && isDown)) {
             patch.log = [...state.log.slice(-499), { kind: 'zone', text: `${mover} moved ${name} to ${ev.card.zone}`, ts: Date.now() }];
           } else if (!prev?.revealed && ev.card.revealed) {
             patch.log = [...state.log.slice(-499), { kind: 'reveal', text: `${mover} revealed ${cardName(state.pool, ev.card.guid, false)}`, ts: Date.now() }];
           }
         }
 
-        // Z-6 integration. Only my own actions touch my hidden zones directly,
-        // so anything a peer does to them has to be folded in here. Three cases,
-        // handled as one remove-then-insert so they can't disagree:
-        //   in   — someone mills me, or tucks a card into my library
-        //   out  — someone discards from my hand (teaching mode)
-        //   both — someone moves my hand card onto my library
-        // Doing these as two independent blocks would double the card on the
-        // hidden->hidden case: the insert saw the guid still in `hand` and bailed.
-        if (me && ev.by !== me && !ev.card.del) {
-          const isMineNow =
-            state.hidden.library.includes(ev.card.guid) || state.hidden.hand.includes(ev.card.guid);
-          const landsWithMe =
-            HIDDEN_ZONES.includes(ev.card.zone) && (ev.card.zoneOwnerId ?? ev.card.ownerId) === me;
-          if (isMineNow || landsWithMe) {
-            const library = state.hidden.library.filter((g) => g !== ev.card.guid);
-            const hand = state.hidden.hand.filter((g) => g !== ev.card.guid);
-            if (landsWithMe) {
-              if (ev.card.zone === 'hand') {
-                hand.push(ev.card.guid);
-              } else {
-                const pos = ev.card.libPos ?? 'top';
-                if (pos === 'top') library.unshift(ev.card.guid);
-                else if (pos === 'bottom') library.push(ev.card.guid);
-                else library.splice(Math.min(Math.max(pos, 0), library.length), 0, ev.card.guid);
-              }
-            }
-            patch.hidden = { library, hand };
-            patch.hiddenSeq = state.hiddenSeq + 1;
-          }
-        }
-
-        // A library card gone public (mill, search-take, tuck elsewhere):
-        // prune it from the owner's PUBLISHED library copy immediately, so
-        // repeat actions (M-M-M on a peer's pile) hit fresh tops instead of
-        // re-milling a stale one while the owner's republish is in flight.
-        if (!ev.card.del && ev.card.zone !== 'library') {
-          for (const [pid, ps] of Object.entries(state.playerStates)) {
-            if (ps.library?.includes(ev.card.guid)) {
-              patch.playerStates = {
-                ...(patch.playerStates ?? state.playerStates),
-                [pid]: {
-                  ...ps,
-                  library: ps.library.filter((g) => g !== ev.card.guid),
-                  libraryCount: Math.max(0, ps.libraryCount - 1),
-                },
-              };
-            }
-          }
-        }
         break;
       }
       case 'player':
@@ -322,9 +272,16 @@ export const useGame = create<GameStore>((set, get) => ({
       }
       case 'room':
         // Game epoch change: the old game's board evaporates (G-7 reset).
+        // Delivery isn't ordered, so a few of the new game's events may have
+        // beaten this one here — those stay.
         if (state.room && state.room.gameId !== ev.room.gameId) {
-          patch.cards = {};
-          patch.playerStates = {};
+          const inNewGame = (key: string) => state.seqs[key]?.g === ev.room.gameId;
+          patch.cards = Object.fromEntries(
+            Object.entries(state.cards).filter(([guid]) => inNewGame(`card#${guid}`))
+          );
+          patch.playerStates = Object.fromEntries(
+            Object.entries(state.playerStates).filter(([pid]) => inNewGame(`player#${pid}`))
+          );
           patch.selection = [];
           patch.drags = {};
         }
@@ -391,48 +348,6 @@ export const useGame = create<GameStore>((set, get) => ({
     const cards: Record<string, CardState> = {};
     for (const c of snap.cards) cards[c.guid] = keepIfEqual(state.cards[c.guid], c);
 
-    // Hidden zones: prefer whichever copy (server vs local) is fresher.
-    let hidden = state.hidden;
-    let hiddenSeq = state.hiddenSeq;
-    if (snap.hidden) {
-      const gameId = snap.room?.gameId;
-      const serverMatchesGame = !gameId || snap.hidden.gameId === gameId;
-      if (serverMatchesGame && snap.hidden.seq >= hiddenSeq) {
-        hidden = { library: snap.hidden.library, hand: snap.hidden.hand };
-        hiddenSeq = snap.hidden.seq;
-      }
-    }
-
-    // Z-6 catch-up. The live fold-in (applyStateEvent) only sees peer moves
-    // made while I'm connected; a peer who bounced my card to my hand while I
-    // was away left it public-marked "hand" but in NO hidden zone — gone. Fold
-    // in any peer-authored card state the snapshot shows, conservatively: only
-    // rescue cards missing from both my hidden zones (my own later shuffles
-    // and mulligans don't republish markers, so don't relocate within them),
-    // and only drop hidden cards a peer has since made public.
-    const me = state.session?.playerId;
-    if (me) {
-      let library = hidden.library;
-      let hand = hidden.hand;
-      for (const c of snap.cards) {
-        if (c.del || snap.seqs[`card#${c.guid}`]?.by === me) continue;
-        const inHidden = library.includes(c.guid) || hand.includes(c.guid);
-        const landsWithMe = HIDDEN_ZONES.includes(c.zone) && (c.zoneOwnerId ?? c.ownerId) === me;
-        if (landsWithMe && !inHidden) {
-          if (c.zone === 'hand') hand = [...hand, c.guid];
-          else if (c.libPos === 'bottom') library = [...library, c.guid];
-          else library = [c.guid, ...library];
-        } else if (!HIDDEN_ZONES.includes(c.zone) && inHidden) {
-          library = library.filter((g) => g !== c.guid);
-          hand = hand.filter((g) => g !== c.guid);
-        }
-      }
-      if (library !== hidden.library || hand !== hidden.hand) {
-        hidden = { library, hand };
-        hiddenSeq += 1;
-      }
-    }
-
     set({
       players: keepIfEqual(state.players, snap.players),
       playerStates,
@@ -443,8 +358,6 @@ export const useGame = create<GameStore>((set, get) => ({
       poolImports: snap.poolImports ?? {},
       draft: keepIfEqual(state.draft, snap.draft ?? {}),
       log: snap.logs.slice(-500),
-      hidden,
-      hiddenSeq,
       synced: true,
     });
   },

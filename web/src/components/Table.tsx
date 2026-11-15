@@ -66,11 +66,11 @@ export function Table() {
         // Hovering a peer's library mills THEM (mill decks: point and M-M-M).
         const drop = under('[data-drop]')?.dataset.drop?.split(':') ?? [];
         const myId = useGame.getState().session?.playerId;
-        if (drop[0] === 'library' && drop[1] && drop[1] !== myId) actions.millTheirCards(drop[1], 1);
-        else actions.millCards(1);
+        actions.millCards(1, drop[0] === 'library' && drop[1] ? drop[1] : myId);
       } else if (e.key === 'p' || e.key === 'P') {
         const guid = under('[data-guid]')?.dataset.guid;
-        if (guid && useGame.getState().hidden.hand.includes(guid)) {
+        const c = guid ? useGame.getState().cards[guid] : undefined;
+        if (guid && c?.zone === 'hand' && c.ownerId === useGame.getState().session?.playerId) {
           const at = actions.autoPlayPosition(guid);
           actions.playFromHand(guid, at.x, at.y, e.shiftKey);
         }
@@ -245,7 +245,7 @@ export function Table() {
   }
 
   return (
-    <div className="table-root">
+    <div className={spectator ? 'table-root spectating' : 'table-root'}>
       <div className="topbar">
         <div className="room-info">
           <img

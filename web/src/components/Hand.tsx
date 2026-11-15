@@ -5,6 +5,7 @@ import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { handInsert } from '../handDrop';
 import { liveView, screenToWorld } from '../view';
+import { useHand } from '../zones';
 import { CardView, DragGhost } from './CardView';
 
 /** Resting overlap, and the tightest we'll squeeze before cards get ungrabbable. */
@@ -14,10 +15,10 @@ const MAX_OVERLAP = -46;
 const GAP = 30;
 
 export function Hand() {
-  const hand = useGame((s) => s.hidden.hand);
+  const me = useGame((s) => s.session?.playerId);
+  const hand = useHand(me);
   const pool = useGame((s) => s.pool);
   const cards = useGame((s) => s.cards);
-  const me = useGame((s) => s.session?.playerId);
   const draggingGuid = useUI((s) => s.dragging);
   const [ghost, setGhost] = useState<{ guid: string; x: number; y: number } | null>(null);
   /** Insertion slot (index among visible cards) while a drag hovers the strip. */
@@ -183,8 +184,8 @@ export function Hand() {
         { sep: true, label: '' },
         { label: 'Discard', action: () => actions.moveCard(guid, { zone: 'graveyard' }) },
         { label: 'Exile', action: () => actions.moveCard(guid, { zone: 'exile' }) },
-        { label: 'To library (top)', action: () => actions.moveCard(guid, { zone: 'library', libPos: 'top' }) },
-        { label: 'To library (bottom)', action: () => actions.moveCard(guid, { zone: 'library', libPos: 'bottom' }) },
+        { label: 'To library (top)', action: () => actions.moveCard(guid, { zone: 'library', pos: 'top' }) },
+        { label: 'To library (bottom)', action: () => actions.moveCard(guid, { zone: 'library', pos: 'bottom' }) },
       ],
     });
   };
@@ -225,7 +226,7 @@ export function Hand() {
         )}
         {hand.map((guid, i) => {
           const p = pool[guid];
-          const revealed = cards[guid]?.revealed && cards[guid]?.zone === 'hand';
+          const revealed = !!cards[guid]?.revealed;
           const isLifted = guid === lifted;
           const myVi = isLifted ? -1 : vi++;
           const shift = hoverIdx < 0 || i === hoverIdx ? 0 : i < hoverIdx ? -spread : spread;

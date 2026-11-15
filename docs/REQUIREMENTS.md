@@ -56,7 +56,7 @@ Showcasing [mtg-crucible](https://www.npmjs.com/package/mtg-crucible)'s `MtgCard
 | R-3 | A room holds a maximum of 4 seated players; further joiners become spectators. |
 | R-4 | Rooms expire automatically after a day-plus of inactivity (TTL-driven; err toward keeping rooms longer rather than shorter). |
 | R-5 | Joining a room delivers a full snapshot of current board state before any live events are applied. |
-| R-6 | A player who disconnects and rejoins within the room's lifetime resumes their seat and their hidden zones. |
+| R-6 | A player who disconnects and rejoins within the room's lifetime resumes their seat, with their hand, library and board exactly as they were (all of it is server-side state). |
 | R-7 | No account, email, or password is required to create or join a room. Display names persist in localStorage. |
 
 ### 4.2 Decks
@@ -78,14 +78,14 @@ Supported zones, per player: **library, hand, battlefield, graveyard, exile, com
 | ID | Requirement |
 |---|---|
 | Z-1 | Library is ordered and rendered face-down, but its order is published to the table so any player can browse, search, and pull from any library — the same reach they have over a graveyard. See §7.3 for the honor-system trade this accepts. |
-| Z-2 | Hand is unordered from other players' perspective and hidden from them; only the card count is public. Exception: teaching mode (C-13). |
+| Z-2 | A hand is shown face down to other players by convention — it is synced state like every other zone (§7.3). Anyone may look at or act on any hand; looking is announced in the log. A card revealed individually (C-10) or a whole hand shown to the table (C-13) is displayed face up. |
 | Z-3 | Battlefield is a free-positioning surface. Each player has a nominal region, but cards may be placed anywhere (control changes, shared board effects). |
 | Z-4 | Graveyard and exile are ordered, public, and expandable to a full list view. |
 | Z-5 | Command zone is public and displays commander tax as a manual counter (doubling it gives the cost bump). |
 | Z-6 | A card only ever occupies **its own owner's** library, hand, graveyard, exile, and command zone. Milling or discarding another player's card puts it in *their* zone; nothing of yours can end up in their deck. The battlefield is the sole exception — `controllerId` lets you take control of an opponent's permanent. A drop onto another player's pile is refused rather than silently rerouted. |
-| Z-7 | Reordering a library (shuffle, scry, peek) stays with its owner: only the owner's client holds the authoritative array, so another player searching a library leaves the shuffle to them. |
+| Z-7 | Every zone works the same way: a card has a zone, an owner and an `order` within the zone. Anyone may reorder any library (shuffle, scry, peek, tutor to the top); it needs nothing from the owner's client. |
 
-Private actions are private by construction: nothing about them is published at all, rather than published-and-hidden.
+Nothing is private by construction: every card move is published. What a client *shows* (a face-down hand, a face-down library) is convention.
 
 ### 4.4 Card actions
 
@@ -100,7 +100,7 @@ Private actions are private by construction: nothing about them is published at 
 | C-7 | Create token copies of a card, or create a token by searching Scryfall's token set (see D-7). |
 | C-8 | Peek at the top N cards of a library (owner only — reordering is owner-only per Z-7), reorder them, and return them to the top or bottom — covering scry, surveil, and tutoring. |
 | C-9 | Shuffle a library (owner only, Z-7). |
-| C-10 | Reveal a card from a hidden zone to all players. |
+| C-10 | Reveal a card from a hand to all players (it is displayed face up to the table). |
 | C-11 | Move a card between any two zones via drag or a context menu, subject to Z-6. Right-click offers a context menu on every surface: cards, hand, piles, library, battlefield background. |
 | C-12 | Group-select multiple battlefield cards (shift+click) and move them together. |
 | C-13 | Teaching mode: a player may continuously reveal their hand to the table. While it is on, **other players may act on that hand** — play, discard, exile, or tuck a card on the owner's behalf. Every such move still resolves into the owner's own zones (Z-6). |
@@ -169,7 +169,7 @@ The namespace must be the first path segment in AppSync Events, hence `/state/{c
 
 - **`ephemeral`** carries in-flight drag positions and cursor movement, throttled client-side (E-4) and smoothed by interpolation on receipt. No data source is attached, so no DynamoDB write and no Lambda invocation occurs per event. This is the highest-volume channel and must remain the cheapest.
 - **`state`** carries committed actions — drops, zone changes, taps, counters, life. Each publish persists to the Board table via an `onPublish` handler *before* fan-out, so reconnect is always "fetch snapshot, then apply live events," never event replay.
-- There is **no private channel.** Hidden information (library order, hand) lives in the owner's browser and localStorage, persisted server-side only inside the owner's snapshot for reconnect (R-6). Broadcasting-then-hiding was rejected outright.
+- There is **no private channel and no hidden state.** Hands and library order are ordinary `state` subjects (one `CardState` per card), persisted and broadcast like the battlefield, and shown face down by convention (§7.3).
 
 ### 5.3 Data model
 
@@ -229,13 +229,13 @@ Every physical card gets a guid at import — 27 Forests produce 27 guids. The r
 | S-4 | Display names are sanitized before rendering (XSS). |
 | S-5 | Room creation is rate-limited per source IP. |
 
-### 7.3 Hidden information — accepted limitation
+### 7.3 No hidden information — the honor system
 
-**Hand** contents stay with their owner: peers receive only `handCount`, plus any card individually revealed (C-10) or the whole hand under teaching mode (C-13).
+There is no hidden information anywhere in Playmat. Every card in every zone, hands and libraries included, is synced state that every client holds; a client merely *displays* another player's hand, and every library, face down.
 
-**Library** contents are deliberately *not* hidden. Each player's library order ships on their `PlayerState`, so every client holds every deck's exact order (Z-1). This buys interaction parity — a library can be browsed, searched, and pulled from exactly like a graveyard, instead of being the one zone on another player's board you cannot touch. The cost is real and worth stating plainly: **a player who goes looking can see their own next draw.** The UI never shows you your own library order except through explicit actions (search, scry, peek), but nothing stops devtools.
+This buys a great deal of simplicity and parity: every zone is the same thing (cards with a zone, an owner and an order), anyone can browse, search, draw from, mill, shuffle or reorder anyone's library and act on anyone's hand, and none of it needs the owner's client to be online. Reconnecting is "fetch the snapshot" with nothing held back on a device.
 
-It does **not** prevent a determined cheat, and after the Z-1 change it does not even prevent a casual one. There is also no server-side enforcement that a drawn card is the actual top card, because there is no rules engine to define what "the top card" means for a given action.
+The cost is stated plainly: **anyone who goes looking can see any hand and any library order**, their own next draw included. The UI only shows them through explicit actions (search, scry, look at a hand — the last announced in the log), but nothing stops devtools, and there is no rules engine to enforce that a drawn card was the top card.
 
 This is consistent with §1.1.3: Playmat is for playing with people you know, and offers exactly the protection a physical table does, which is to say the protection of not wanting to cheat. Any product decision to serve strangers requires revisiting this.
 

@@ -28,7 +28,7 @@ const GAME_SCOPED: StateEvent['t'][] = ['card', 'player', 'log'];
 export function assembleSnapshot(
   items: BoardItem[],
   seats: SeatRecord[]
-): Omit<SnapshotResponse, 'roomCode' | 'hidden' | 'kind'> {
+): Omit<SnapshotResponse, 'roomCode' | 'kind'> {
   // Defensive dedupe (DDB holds one item per sk already, but be safe).
   const bySk = new Map<string, BoardItem>();
   for (const item of items) {
@@ -45,7 +45,7 @@ export function assembleSnapshot(
   const pools: PoolCard[] = [];
   const logs: LogEntry[] = [];
   const draft: Record<string, DraftSubject> = {};
-  const seqs: Record<string, { seq: number; by: string }> = {};
+  const seqs: SnapshotResponse['seqs'] = {};
 
   // Only the LATEST import epoch per owner counts; stale chunks from an
   // earlier, larger deck import must not ghost back in. Tokens (no importId)
@@ -59,7 +59,7 @@ export function assembleSnapshot(
   }
 
   for (const item of bySk.values()) {
-    seqs[item.sk] = { seq: item.seq, by: item.by };
+    seqs[item.sk] = { seq: item.seq, by: item.by, g: item.g };
     if (GAME_SCOPED.includes(item.t) && gameId !== null && item.g !== gameId) continue;
     const ev = item.ev;
     switch (ev.t) {

@@ -833,6 +833,11 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
 /* Six destinations must fit inside a 130px-wide card. */
 .card-grid .gcard .gactions button { padding: 1px 8px; font-size: 12px; line-height: 18px; }
 
+/* Spectators look, never touch: zone viewers lose their action overlays. */
+.spectating .card-grid .gcard .gactions,
+.spectating .card-grid .gcard .gtax button { display: none !important; }
+.spectating .card-grid .gcard { cursor: default; }
+
 /* Flip/rotate button on a peekable card (CardView). Sits where crucible's own
    rotate widget does; above .gactions so it stays clickable in modal grids. */
 .peek-wrap { position: relative; }
