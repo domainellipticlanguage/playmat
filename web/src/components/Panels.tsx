@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useGame } from '../store';
 import { useUI } from '../uiStore';
-import { faceAt, effectivePT, zRotation } from '../cards';
+import { faceAt, effectivePT, peekStateAt, zRotation } from '../cards';
 import { CardView } from './CardView';
 
 /** Big readable card preview (README: hover → expanded card). Corner-pinned
@@ -10,6 +10,7 @@ export function HoverPreview() {
   const hover = useUI((s) => s.hover);
   const dragging = useUI((s) => s.dragging);
   const enabled = useGame((s) => s.prefs.hoverPreview);
+  const peek = useUI((s) => s.peek);
   const [shown, setShown] = useState<typeof hover>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -26,13 +27,20 @@ export function HoverPreview() {
   }, [hover, dragging]);
 
   if (!shown || !enabled) return null;
-  const face = shown.pool.sf ? faceAt(shown.pool, shown.rotIndex) : null;
-  const sideways = Math.abs(zRotation(shown.pool, shown.rotIndex)) % 180 === 90;
+  // A peekable view (hand, opening hand) follows the card's local flip state.
+  const rotIndex =
+    shown.peekable && shown.pool.sf
+      ? peekStateAt(shown.pool, shown.rotIndex, peek[shown.pool.guid] ?? 0).rotIndex
+      : shown.rotIndex;
+  const face = shown.pool.sf ? faceAt(shown.pool, rotIndex) : null;
+  const sideways = Math.abs(zRotation(shown.pool, rotIndex)) % 180 === 90;
   const pt = effectivePT(face, shown.counters ?? {});
   const hasCounterDelta = shown.counters && ((shown.counters['+1/+1'] ?? 0) || (shown.counters['-1/-1'] ?? 0));
   return (
-    <div className={`hover-preview${sideways ? ' sideways' : ''}`}>
-      <CardView pool={shown.pool} rotIndex={shown.rotIndex} large />
+    <div
+      className={`hover-preview${sideways ? ' sideways' : ''}${shown.modalSide ? ` over-modal ${shown.modalSide}` : ''}`}
+    >
+      <CardView pool={shown.pool} rotIndex={rotIndex} large />
       {pt && hasCounterDelta ? <div className="oracle">Effective P/T: {pt.p}/{pt.t}</div> : null}
     </div>
   );

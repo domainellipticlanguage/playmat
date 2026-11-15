@@ -9,10 +9,11 @@
  * own click/context-menu behavior stays inert and events bubble, so parents
  * keep their click handlers and custom context menus.
  */
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 import { MtgCard, type MtgCardMenuItem } from 'mtg-crucible/react';
 import type { PoolCard } from '@playmat/shared';
-import { cardSearchText, displayDataFor, useCustomDisplay, useSleeveUrl } from '../cards';
+import { cardSearchText, displayDataFor, peekStateAt, peekStates, useCustomDisplay, useSleeveUrl } from '../cards';
+import { useUI } from '../uiStore';
 import { CARD_W, liveView } from '../view';
 
 const NO_CARD: PoolCard = { guid: '', ownerId: '' };
@@ -47,6 +48,12 @@ export interface CardViewProps {
   large?: boolean;
   /** Right-click menu (crucible's own), e.g. the opening hand's keep/bottom/exile. */
   menuItems?: MtgCardMenuItem[];
+  /**
+   * Off-battlefield views: a multi-state card (double-faced, split, battle…)
+   * gets a rotate button that flips/turns it for me only. The display stays
+   * pinned to one state per render, same as everywhere else.
+   */
+  peekable?: boolean;
   className?: string;
   style?: React.CSSProperties;
 }
@@ -60,10 +67,24 @@ export const CardView = memo(function CardView({
   faceDown = false,
   large = false,
   menuItems,
+  peekable = false,
   className,
   style,
 }: CardViewProps) {
   const p = pool ?? NO_CARD;
+  const canPeek = peekable && !!p.sf && !faceDown && peekStates(p).length > 1;
+  const peek = useUI((s) => (canPeek ? s.peek[p.guid] ?? 0 : 0));
+  // A card that leaves this view comes back front side up.
+  useEffect(() => {
+    if (!canPeek) return;
+    return () => useUI.getState().clearPeek(p.guid);
+  }, [canPeek, p.guid]);
+  const state = canPeek ? peekStateAt(p, rotIndex, peek) : null;
+  if (state) rotIndex = state.rotIndex;
+  // Sideways states shrink to stay inside the card's own box.
+  const turn = state?.z
+    ? `rotate(${state.z}deg)${Math.abs(state.z) % 180 === 90 ? ' scale(0.714)' : ''}`
+    : undefined;
   const customDisplay = useCustomDisplay(p);
   const back = useSleeveUrl(p.ownerId || ownerId);
   let display =
@@ -74,15 +95,34 @@ export const CardView = memo(function CardView({
         customDisplay ?? displayDataFor(p, rotIndex, true, back)
       : displayDataFor(p, rotIndex, faceDown, back);
   if (large) display = { ...display, frontFaceImageUrl: display.frontFaceImageUrl.replace('/normal/', '/large/') };
-  return (
+  const card = (
     <MtgCard
       card={display}
       cardText={faceDown ? undefined : cardSearchText(p, rotIndex)}
       className={className}
-      style={style}
+      style={canPeek ? { ...style, transform: turn, transition: 'transform 200ms ease' } : style}
       hideMenuItems="all"
       extraMenuItems={menuItems && withMenuClose(menuItems)}
     />
+  );
+  if (!canPeek) return card;
+  return (
+    <div className="peek-wrap">
+      {card}
+      <button
+        className="peek-btn"
+        title="Flip / rotate — only you see this"
+        aria-label="Flip or rotate card"
+        // Hand cards start a drag on pointerdown; this isn't one.
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          useUI.getState().cyclePeek(p.guid);
+        }}
+      >
+        ⟳
+      </button>
+    </div>
   );
 });
 

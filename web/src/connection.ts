@@ -55,10 +55,17 @@ export async function matchRoom(key: string): Promise<string> {
   return resp.roomCode;
 }
 
-/** Join a room as myself — resuming my seat there if I've sat in it before. */
-export async function enterRoom(code: string, name: string): Promise<StoredSession> {
+/**
+ * Join a room as myself — resuming my seat there if I've sat in it before.
+ * `spectate` watches instead, taking no seat even when one is free.
+ */
+export async function enterRoom(code: string, name: string, spectate = false): Promise<StoredSession> {
   const known = persisted.sessionFor(code);
-  const resp = await joinRoom(code, name, known ? { playerId: known.playerId, rejoinKey: known.rejoinKey } : undefined);
+  const resp = await joinRoom(
+    code,
+    name,
+    spectate ? { spectate: true } : known ? { playerId: known.playerId, rejoinKey: known.rejoinKey } : undefined
+  );
   return {
     roomCode: resp.roomCode,
     playerId: resp.playerId,

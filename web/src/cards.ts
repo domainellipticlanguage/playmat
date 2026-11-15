@@ -71,6 +71,34 @@ export function rotationAt(pool: PoolCard, rotIndex: number): Rotation {
   return rots[rotIndex % rots.length] ?? { x: 0, y: 0, z: 0 };
 }
 
+/**
+ * The states a card cycles through when its holder peeks at it off the
+ * battlefield (hand, opening hand, zone viewers): the synced rotation states,
+ * led by a plain upright one when the card doesn't have it (battles sit
+ * sideways on the table, but you hold them upright).
+ */
+export interface PeekState {
+  /** Synced rotation state whose face this shows. */
+  rotIndex: number;
+  /** Degrees to turn the card in place. */
+  z: number;
+}
+export function peekStates(pool: PoolCard): PeekState[] {
+  const rots = cardRotations(pool);
+  const states = rots.map((r, i) => ({ rotIndex: i, z: r.z }));
+  const first = rots[0];
+  if (first && (first.x || first.y || first.z)) states.unshift({ rotIndex: 0, z: 0 });
+  return states;
+}
+/** The peek state `peek` steps on from how the card is shown at `baseRot`. */
+export function peekStateAt(pool: PoolCard, baseRot: number, peek: number): PeekState {
+  const states = peekStates(pool);
+  const n = cardRotations(pool).length;
+  const base = ((baseRot % n) + n) % n;
+  const start = base === 0 ? 0 : states.length - n + base;
+  return states[(start + peek) % states.length];
+}
+
 /** Which face a rotation state shows (y:180 => back). */
 export function faceIndexAt(pool: PoolCard, rotIndex: number): number {
   const rot = rotationAt(pool, rotIndex);

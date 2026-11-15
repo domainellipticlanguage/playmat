@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cardNameKey, frontFaceName, parseDecklist } from './decklist';
+import { cardNameKey, deckSizeWarning, frontFaceName, parseDecklist } from './decklist';
 import { supersedes } from './protocol';
 import { normalizeRoomCode, newRoomCode, shuffled } from './util';
 
@@ -189,5 +189,20 @@ describe('shuffled', () => {
     expect(s).toHaveLength(100);
     expect([...s].sort((x, y) => x - y)).toEqual(a);
     expect(a[0]).toBe(0); // original untouched
+  });
+});
+
+describe('deckSizeWarning', () => {
+  it('is silent for a 100-card commander deck', () => {
+    expect(deckSizeWarning(100, 1)).toBeNull();
+    expect(deckSizeWarning(100, 2)).toBeNull();
+  });
+  it('warns when a commander deck is over or short', () => {
+    expect(deckSizeWarning(103, 1)).toContain('3 over');
+    expect(deckSizeWarning(98, 1)).toContain('2 short');
+  });
+  it('does not guess a format without a commander', () => {
+    expect(deckSizeWarning(60, 0)).toBeNull();
+    expect(deckSizeWarning(250, 0)).toBeNull();
   });
 });

@@ -85,14 +85,14 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(notice ?? null);
 
-  const go = async (mode: 'create' | 'draft' | 'join') => {
+  const go = async (mode: 'create' | 'draft' | 'join' | 'spectate') => {
     setBusy(true);
     setError(null);
     try {
       const displayName = name.trim() || 'Player';
-      if (mode === 'join') {
-        // Resumes my old seat when I've been in this room before.
-        await startSession(await enterRoom(normalizeRoomCode(code), displayName));
+      if (mode === 'join' || mode === 'spectate') {
+        // Join resumes my old seat when I've been in this room before.
+        await startSession(await enterRoom(normalizeRoomCode(code), displayName, mode === 'spectate'));
         return;
       }
       const resp = await createRoom(displayName, mode === 'draft' ? 'draft' : 'table');
@@ -140,7 +140,7 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
               placeholder="Code or link"
               value={code}
               maxLength={80}
-              style={{ width: invited ? 110 : 170, textTransform: 'uppercase', letterSpacing: 2 }}
+              style={{ width: invited ? 110 : 170, minWidth: 0, textTransform: 'uppercase', letterSpacing: 2 }}
               onChange={(e) => setCode(extractRoomCode(e.target.value))}
               onKeyDown={(e) => e.key === 'Enter' && joinable && go('join')}
             />
@@ -152,6 +152,15 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
               onClick={() => go('join')}
             >
               Join
+            </button>
+          );
+          const spectateBtn = (
+            <button
+              disabled={busy || !name.trim() || !joinable}
+              onClick={() => go('spectate')}
+              title="Watch the table without taking a seat"
+            >
+              Spectate
             </button>
           );
           const createBtn = (
@@ -167,6 +176,7 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
             <div className="row">
               {codeInput}
               {joinBtn}
+              {spectateBtn}
               <span className="subtle">or</span>
               {createBtn}
             </div>
@@ -176,12 +186,13 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
               <span className="subtle">or</span>
               {codeInput}
               {joinBtn}
+              {spectateBtn}
             </div>
           );
         })()}
         {error && <div className="error">{error}</div>}
         <div className="subtle">
-          No accounts. Rooms hold up to four seats; extra joiners spectate. You'll import a deck once
+          No accounts. Rooms hold up to four seats; extra joiners spectate, or pick Spectate to just watch. You'll import a deck once
           you're at the table.
         </div>
         <div className="row lobby-draft">

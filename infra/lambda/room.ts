@@ -265,7 +265,7 @@ async function joinRoom(roomCode: string, body: any): Promise<LambdaFunctionURLR
 
     // Rejoin: same playerId + rejoinKey resumes the seat (R-6).
     const existing =
-      body.playerId && body.rejoinKey
+      !body.spectate && body.playerId && body.rejoinKey
         ? room.seats.find((s) => s.playerId === body.playerId && s.rejoinKey === body.rejoinKey)
         : undefined;
     if (existing) {
@@ -280,8 +280,8 @@ async function joinRoom(roomCode: string, body: any): Promise<LambdaFunctionURLR
       });
     }
 
-    if (room.seats.length >= maxSeatsFor(room.kind)) {
-      // Full: join as spectator (no seat, read-only on state).
+    if (body.spectate || room.seats.length >= maxSeatsFor(room.kind)) {
+      // Asked to watch, or full: join as spectator (no seat, read-only on state).
       const playerId = newGuid();
       return json(200, {
         roomCode,

@@ -9,6 +9,13 @@ export interface HoverInfo {
   pool: PoolCard;
   rotIndex: number;
   counters?: Record<string, number>;
+  /**
+   * Hovered inside a modal: the preview draws above the backdrop, on the side
+   * of the screen away from the pointer so it never covers the hovered card.
+   */
+  modalSide?: 'left' | 'right';
+  /** The hovered view is peekable: follow the card's local peek state. */
+  peekable?: boolean;
 }
 
 export type ModalState =
@@ -56,6 +63,14 @@ interface UIStore {
   /** guid being dragged locally (battlefield or from hand). */
   dragging: string | null;
   lastRoll: { die?: number; result: number | string; text: string; key: number } | null;
+  /**
+   * Client-only flip/rotate steps per card guid, for cards looked at off the
+   * battlefield (see cards.ts peekStates). Never synced — it's me turning a
+   * card over in my hand.
+   */
+  peek: Record<string, number>;
+  cyclePeek(guid: string): void;
+  clearPeek(guid: string): void;
   setHover(h: HoverInfo | null): void;
   openModal(m: ModalState): void;
   closeModal(): void;
@@ -70,6 +85,14 @@ export const useUI = create<UIStore>((set) => ({
   ctxMenu: null,
   dragging: null,
   lastRoll: null,
+  peek: {},
+  cyclePeek: (guid) => set((s) => ({ peek: { ...s.peek, [guid]: (s.peek[guid] ?? 0) + 1 } })),
+  clearPeek: (guid) =>
+    set((s) => {
+      if (!(guid in s.peek)) return s;
+      const { [guid]: _, ...peek } = s.peek;
+      return { peek };
+    }),
   setHover: (hover) => set({ hover }),
   openModal: (modal) => set({ modal }),
   closeModal: () => set({ modal: { kind: 'none' } }),

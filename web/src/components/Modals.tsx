@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PlaymatFrame, PoolCard } from '@playmat/shared';
-import { newGuid, parseDecklist } from '@playmat/shared';
+import { deckSizeWarning, newGuid, parseDecklist } from '@playmat/shared';
 import { useGame } from '../store';
 import { useUI, type ModalState } from '../uiStore';
 import * as actions from '../actions';
@@ -78,7 +78,7 @@ function PeekModal({ count, onClose }: { count: number; onClose: () => void }) {
           const p = pool[guid];
           return (
             <div key={guid} className="gcard">
-              <CardView pool={p} />
+              <CardView pool={p} peekable />
               <div className="glabel">#{i + 1} → {dests[guid]}</div>
               <div className="gactions">
                 <button className="small" onClick={() => move(guid, -1)}>◀ earlier</button>
@@ -124,6 +124,9 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
   const ownerName = isMine ? 'your' : `${players.find((p) => p.playerId === ownerId)?.name ?? '?'}'s`;
   const [q, setQ] = useState('');
   const [touched, setTouched] = useState(false);
+  /** Cards going on top once the library has shuffled (first = topmost). */
+  const [toTop, setToTop] = useState<string[]>([]);
+  const willShuffle = touched || toTop.length > 0;
 
   const shown = useMemo(() => {
     const ql = q.trim().toLowerCase();
@@ -148,7 +151,8 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
     // Convention: searching a library means shuffling it afterwards. Only the
     // owner holds the authoritative order, so searching someone else's leaves
     // the shuffle to them — the log line above tells them to.
-    if (touched && isMine) actions.shuffleLibrary();
+    if (isMine && toTop.length) actions.shuffleLibraryWithTop(toTop);
+    else if (touched && isMine) actions.shuffleLibrary();
     onClose();
   };
 
@@ -164,12 +168,32 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
           const p = pool[guid];
           return (
             <div key={guid} className="gcard">
-              <CardView pool={p} />
+              <CardView
+                pool={p}
+                peekable
+                style={toTop.includes(guid) ? { outline: '3px solid var(--accent)', borderRadius: 8 } : undefined}
+              />
+              {toTop.includes(guid) && (
+                <div className="glabel" style={{ color: 'var(--accent)' }}>
+                  → top{toTop.length > 1 ? ` (#${toTop.indexOf(guid) + 1})` : ''}, after shuffle
+                </div>
+              )}
               <div className="gactions">
                 <button className="small" onClick={() => take(guid, 'hand')}>to hand</button>
                 <button className="small" onClick={() => take(guid, 'battlefield')}>battlefield</button>
                 <button className="small" onClick={() => take(guid, 'graveyard')}>graveyard</button>
                 <button className="small" onClick={() => take(guid, 'command')}>command</button>
+                {isMine && (
+                  <button
+                    className={`small${toTop.includes(guid) ? ' primary' : ''}`}
+                    title="Shuffle the library, then put this card on top"
+                    onClick={() =>
+                      setToTop((t) => (t.includes(guid) ? t.filter((g) => g !== guid) : [...t, guid]))
+                    }
+                  >
+                    top (& shuffle)
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -179,11 +203,13 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
         <span className="glabel" style={{ color: 'var(--ink-dim)', alignSelf: 'center' }}>
           {!isMine
             ? 'Cards go to their owner. Ask them to shuffle when you\'re done.'
-            : touched
-              ? 'Library will shuffle when you close.'
-              : 'Take a card and the library shuffles on close.'}
+            : toTop.length
+              ? `Library will shuffle when you close, then ${toTop.length > 1 ? `those ${toTop.length} cards go` : 'that card goes'} on top.`
+              : touched
+                ? 'Library will shuffle when you close.'
+                : 'Take a card and the library shuffles on close.'}
         </span>
-        <button className="primary" onClick={close}>Close{touched && isMine ? ' & shuffle' : ''}</button>
+        <button className="primary" onClick={close}>Close{willShuffle && isMine ? ' & shuffle' : ''}</button>
       </div>
     </Backdrop>
   );
@@ -241,7 +267,7 @@ function HandModal({ ownerId, onClose }: { ownerId: string; onClose: () => void 
       <div className="card-grid">
         {shown.map((guid) => (
           <div key={guid} className="gcard">
-            <CardView pool={pool[guid]} />
+            <CardView pool={pool[guid]} peekable />
             <div className="gactions">
               <button className="small" onClick={() => play(guid)}>battlefield</button>
               <button className="small" onClick={() => actions.moveCard(guid, { zone: 'graveyard' })}>discard</button>
@@ -298,7 +324,7 @@ function ZoneModal({
             <div key={c.guid} className="gcard">
               {/* The hover actions cover only the card, never the tax row below. */}
               <div className="gface">
-                <CardView pool={p} rotIndex={c.rotIndex} />
+                <CardView pool={p} rotIndex={c.rotIndex} peekable />
                 <div className="gactions">
                   <button
                     className="small"
@@ -950,8 +976,10 @@ function ImportModal({ onClose }: { onClose: () => void }) {
       const { cards, notFound } = await resolveByIds(deck.entries, me);
       persisted.patch({ archidektUrl: url, decklistText: listText });
       // A clean fetch IS choosing the deck — no extra confirm click. Only an
-      // imperfect resolve drops to the review flow below.
-      if (notFound.length === 0 && cards.length > 0) {
+      // imperfect resolve, or an illegal deck size (the warning has to be seen
+      // somewhere), drops to the review flow below.
+      const sizeOk = !deckSizeWarning(cards.length, cards.filter((c) => c.commander).length);
+      if (notFound.length === 0 && cards.length > 0 && sizeOk) {
         persisted.saveDeck(deck.name, cards);
         actions.importDeck(cards);
         onClose();
@@ -973,6 +1001,11 @@ function ImportModal({ onClose }: { onClose: () => void }) {
     () => [...new Set((pending ?? []).map((c) => c.sf?.name ?? ''))].sort(),
     [pending]
   );
+
+  // Advisory only: an illegal deck still imports.
+  const sizeWarning = pending
+    ? deckSizeWarning(pending.length, commanders.length || (commanderPick ? 1 : 0))
+    : null;
 
   const doImport = () => {
     if (!pending) return;
@@ -1010,6 +1043,7 @@ function ImportModal({ onClose }: { onClose: () => void }) {
             const faceCard = d.cards.find((c) => c.commander) ?? d.cards[0];
             const cardImg = faceCard?.sf?.faces[0]?.img;
             const artCrop = cardImg?.replace('/normal/', '/art_crop/');
+            const sizeWarn = deckSizeWarning(d.count, d.commanders.length);
             return (
               <div key={d.id} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                 {artCrop && (
@@ -1033,7 +1067,12 @@ function ImportModal({ onClose }: { onClose: () => void }) {
                     <img key={c} src={manaSymbolUrl(c)} alt={c} style={{ width: 15, height: 15, flexShrink: 0 }} />
                   ))}
                   <span className="subtle" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {d.count} cards
+                    <span
+                      style={sizeWarn ? { color: 'var(--warn)' } : undefined}
+                      title={sizeWarn ?? undefined}
+                    >
+                      {sizeWarn ? '⚠ ' : ''}{d.count} cards
+                    </span>
                     {d.commanders.length && d.commanders.join(' + ') !== d.name
                       ? ` · ${d.commanders.join(' + ')}`
                       : ''}
@@ -1120,6 +1159,9 @@ function ImportModal({ onClose }: { onClose: () => void }) {
               </select>
             </div>
           )}
+          {sizeWarning && (
+            <div style={{ color: 'var(--warn)', fontSize: 13 }}>⚠ {sizeWarning} You can still play it.</div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <button onClick={onClose}>Cancel</button>
             <button className="primary" onClick={doImport}>
@@ -1156,6 +1198,10 @@ function OpeningHandModal({ onClose }: { onClose: () => void }) {
 
   const setDest = (guid: string, dest: HandDest) => setDests((d) => ({ ...d, [guid]: dest }));
 
+  // Keep / Mulligan pull the card out from under the pointer with no
+  // mouseleave — don't leave its preview stranded.
+  useEffect(() => () => useUI.getState().setHover(null), []);
+
   const nBottom = hand.filter((g) => dests[g] === 'bottom').length;
   const nExile = hand.filter((g) => dests[g] === 'exile').length;
 
@@ -1180,9 +1226,24 @@ function OpeningHandModal({ onClose }: { onClose: () => void }) {
           const p = pool[guid];
           const dest = dests[guid] ?? 'keep';
           return (
-            <div key={guid} className="gcard" style={{ cursor: 'context-menu' }}>
+            <div
+              key={guid}
+              className="gcard"
+              style={{ cursor: 'context-menu' }}
+              onMouseEnter={(e) =>
+                p &&
+                useUI.getState().setHover({
+                  pool: p,
+                  rotIndex: 0,
+                  peekable: true,
+                  modalSide: e.clientX < window.innerWidth / 2 ? 'right' : 'left',
+                })
+              }
+              onMouseLeave={() => useUI.getState().setHover(null)}
+            >
               <CardView
                 pool={p}
+                peekable
                 menuItems={[
                   { label: 'Keep', action: () => setDest(guid, 'keep') },
                   { label: 'To bottom of library', action: () => setDest(guid, 'bottom') },
@@ -1447,7 +1508,7 @@ function HandPeekModal({ ownerId, hand, onClose }: { ownerId: string; hand: stri
         {cards.map((guid) => (
           <div key={guid} className="gcard">
             <div className="gface">
-              <CardView pool={pool[guid]} />
+              <CardView pool={pool[guid]} peekable />
               <div className="gactions">
                 <button className="small" onClick={() => move(guid, () => actions.moveCard(guid, { zone: 'graveyard' }))}>discard</button>
                 <button className="small" onClick={() => move(guid, () => actions.moveCard(guid, { zone: 'exile' }))}>exile</button>

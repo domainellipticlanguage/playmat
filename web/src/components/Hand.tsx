@@ -242,7 +242,7 @@ export function Hand() {
               onContextMenu={menuFor(guid)}
               onMouseEnter={() => {
                 setHovered(guid);
-                if (!useUI.getState().dragging && p) useUI.getState().setHover({ pool: p, rotIndex: 0 });
+                if (!useUI.getState().dragging && p) useUI.getState().setHover({ pool: p, rotIndex: 0, peekable: true });
               }}
               onMouseLeave={() => {
                 setHovered((h) => (h === guid ? null : h));
@@ -250,7 +250,7 @@ export function Hand() {
               }}
             >
               <div className="hand-card-face" style={shift ? { transform: `translateX(${shift}px)` } : undefined}>
-                <CardView pool={p} />
+                <CardView pool={p} peekable />
               </div>
             </div>
           );

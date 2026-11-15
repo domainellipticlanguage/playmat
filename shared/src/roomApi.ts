@@ -43,13 +43,15 @@ export interface JoinRoomRequest {
    * table log announces every takeover.
    */
   takeOver?: string;
+  /** Watch without taking a seat, even when seats are free. */
+  spectate?: boolean;
   /** With takeOver: the caller's current seat to free (only if they own nothing there). */
   release?: { playerId: string; rejoinKey: string };
 }
 export interface JoinRoomResponse {
   roomCode: string;
   playerId: string;
-  /** null = joined as spectator (room full). */
+  /** null = joined as spectator (asked to, or the room is full). */
   seat: number | null;
   /** Room-scoped JWT for the events API + snapshot/hidden endpoints. */
   token: string;

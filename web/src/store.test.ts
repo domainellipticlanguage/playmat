@@ -159,6 +159,17 @@ describe('deck import + setup', () => {
     expect(s.playerStates[ME].libraryCount).toBe(13);
   });
 
+  it('search-to-top shuffles, then puts the picks on top in order', () => {
+    actions.importDeck(mkPool(20)); // 13 library / 7 hand
+    const before = useGame.getState().hidden.library;
+    const picks = [before[9], before[4]];
+    actions.shuffleLibraryWithTop([...picks, 'not-in-library']);
+    const s = useGame.getState();
+    expect(s.hidden.library.slice(0, 2)).toEqual(picks);
+    expect([...s.hidden.library].sort()).toEqual([...before].sort());
+    expect(s.playerStates[ME].libraryCount).toBe(13);
+  });
+
   it('stale pool chunks from an older import are ignored', () => {
     actions.importDeck(mkPool(3));
     const s = useGame.getState();

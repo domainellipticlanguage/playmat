@@ -280,3 +280,19 @@ export function parseDecklist(text: string): ParsedDecklist {
 
   return { entries, skipped, problems };
 }
+
+/** Commander decks are exactly this many cards, commander(s) included. */
+export const COMMANDER_DECK_SIZE = 100;
+
+/**
+ * A warning for a deck that is not a legal size, or null when it is fine.
+ * Advisory only — the import always goes ahead (§1.1: players are smart).
+ * Only Commander decks are checked: without a commander the format is
+ * unknown, and 60-card formats have no maximum.
+ */
+export function deckSizeWarning(total: number, commanderCount: number): string | null {
+  if (commanderCount === 0 || total === COMMANDER_DECK_SIZE) return null;
+  const diff = total - COMMANDER_DECK_SIZE;
+  const off = diff > 0 ? `${diff} over` : `${-diff} short`;
+  return `${total} cards — a Commander deck is exactly ${COMMANDER_DECK_SIZE} including the commander (${off}).`;
+}

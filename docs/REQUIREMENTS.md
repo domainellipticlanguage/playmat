@@ -64,7 +64,7 @@ Showcasing [mtg-crucible](https://www.npmjs.com/package/mtg-crucible)'s `MtgCard
 | ID | Requirement |
 |---|---|
 | D-1 | A player can import a deck by pasting a plain decklist (`1 Lightning Bolt` / `1x Lightning Bolt`, one per line, optional `// Commander` or `SB:` style section markers). |
-| D-2 | A player can import a deck from an Archidekt URL. (Moxfield blocks third-party fetches, so it is out.) An import that resolves cleanly becomes the chosen deck without a confirmation step. |
+| D-2 | A player can import a deck from an Archidekt URL. (Moxfield blocks third-party fetches, so it is out.) An import that resolves cleanly becomes the chosen deck without a confirmation step. A Commander deck that is not exactly 100 cards is warned about, never blocked; the warning replaces the skipped confirmation for an Archidekt import. |
 | D-3 | Card names resolve to card data and images via Scryfall, client-side through `/cards/collection` (75 cards per request). Ambiguous or unresolvable names are surfaced to the player for correction; import is not blocked by a single bad line. |
 | D-4 | Double-faced, split, adventure, flip, and battle cards resolve correctly and expose all faces and rotations. |
 | D-5 | Commanders are inferred from the decklist or deck URL (`// Commander`, `*CMDR*`, Archidekt's Commander category), with a manual pick as fallback; they start in the command zone. |

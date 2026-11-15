@@ -908,6 +908,27 @@ export const shuffleLibrary = undoable('shuffle', (quiet = false): void => {
   sendState(events);
 });
 
+/**
+ * Tutor to the top: shuffle, then put `top` (first = topmost) on top. Cards no
+ * longer in the library (taken elsewhere meanwhile) are ignored.
+ */
+export const shuffleLibraryWithTop = undoable('shuffle', (top: string[]): void => {
+  const { s, myName } = ctx();
+  const picks = top.filter((g) => s.hidden.library.includes(g));
+  const rest = s.hidden.library.filter((g) => !picks.includes(g));
+  s.setHidden([...picks, ...shuffled(rest)], s.hidden.hand);
+  const n = picks.length;
+  sendState([
+    playerEvent(myPlayerState()),
+    logEvent({
+      kind: 'shuffle',
+      text: n
+        ? `${myName} shuffled their library and put ${n} card${n > 1 ? 's' : ''} on top`
+        : `${myName} shuffled their library`,
+    }),
+  ]);
+});
+
 /** Commit a peek/scry/surveil: reorder the peeked window in place. */
 export const commitPeek = undoable(
   'peek/scry',

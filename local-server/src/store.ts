@@ -64,7 +64,16 @@ export type JoinResult =
   | { ok: true; record: SeatRecordInternal; rejoined: boolean; spectator: false }
   | { ok: true; record: { playerId: string; rejoinKey: string }; rejoined: boolean; spectator: true };
 
-export function joinRoom(room: Room, name: string, playerId?: string, rejoinKey?: string): JoinResult {
+export function joinRoom(
+  room: Room,
+  name: string,
+  playerId?: string,
+  rejoinKey?: string,
+  spectate = false
+): JoinResult {
+  if (spectate) {
+    return { ok: true, record: { playerId: newGuid(), rejoinKey: newGuid() }, rejoined: false, spectator: true };
+  }
   if (playerId && rejoinKey) {
     const existing = room.seats.find((s) => s.playerId === playerId && s.rejoinKey === rejoinKey);
     if (existing) {

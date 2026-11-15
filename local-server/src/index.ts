@@ -214,7 +214,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
         send(res, 200, resp);
         return;
       }
-      const join = joinRoom(room, name, body.playerId, body.rejoinKey);
+      const join = joinRoom(room, name, body.playerId, body.rejoinKey, !!body.spectate);
       const seat = join.spectator ? null : (join.record as any).seat;
       const token = signRoomToken(
         { rc: room.code, pid: join.record.playerId, seat, spec: join.spectator || undefined },
