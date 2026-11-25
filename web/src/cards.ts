@@ -80,23 +80,48 @@ export function rotationAt(pool: PoolCard, rotIndex: number): Rotation {
 export interface PeekState {
   /** Synced rotation state whose face this shows. */
   rotIndex: number;
-  /** Degrees to turn the card in place. */
-  z: number;
+  /** How the card is turned (crucible's rotation for this state). */
+  rot: Rotation;
 }
 export function peekStates(pool: PoolCard): PeekState[] {
   const rots = cardRotations(pool);
-  const states = rots.map((r, i) => ({ rotIndex: i, z: r.z }));
+  const states = rots.map((rot, i) => ({ rotIndex: i, rot }));
   const first = rots[0];
-  if (first && (first.x || first.y || first.z)) states.unshift({ rotIndex: 0, z: 0 });
+  if (first && (first.x || first.y || first.z)) states.unshift({ rotIndex: 0, rot: { x: 0, y: 0, z: 0 } });
   return states;
+}
+/** Where in peekStates a card shown at synced state `baseRot` starts. */
+export function peekStart(pool: PoolCard, baseRot: number): number {
+  const n = cardRotations(pool).length;
+  const base = ((baseRot % n) + n) % n;
+  return base === 0 ? 0 : peekStates(pool).length - n + base;
 }
 /** The peek state `peek` steps on from how the card is shown at `baseRot`. */
 export function peekStateAt(pool: PoolCard, baseRot: number, peek: number): PeekState {
   const states = peekStates(pool);
-  const n = cardRotations(pool).length;
-  const base = ((baseRot % n) + n) % n;
-  const start = base === 0 ? 0 : states.length - n + base;
-  return states[(start + peek) % states.length];
+  return states[(peekStart(pool, baseRot) + peek) % states.length];
+}
+
+/**
+ * Display data for a card its holder may flip and turn in place (hand, zone
+ * viewers): both faces and every peek state, so crucible's own rotate widget
+ * and flip animation do the work. Never used on the battlefield, where the
+ * display is pinned to the one synced state (displayDataFor).
+ */
+export function peekDisplayData(pool: PoolCard): MtgCardDisplayData {
+  const [front, back] = pool.sf!.faces;
+  const rotations = peekStates(pool).map((s) => s.rot);
+  const flips = rotations.some((r) => Math.round(Math.abs(r.y) / 180) % 2 === 1);
+  return {
+    frontFaceImageUrl: front?.img || CARD_BACK_URL,
+    backFaceImageUrl: flips && back?.img ? back.img : undefined,
+    name: front?.name ?? pool.sf!.name,
+    backFaceName: flips ? back?.name : undefined,
+    rotations,
+    scryfallJson: '',
+    scryfallText: front?.oracle ?? '',
+    crucibleText: '',
+  };
 }
 
 /** Which face a rotation state shows (y:180 => back). */

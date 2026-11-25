@@ -30,6 +30,51 @@ function Backdrop({ children, onClose }: { children: React.ReactNode; onClose: (
   );
 }
 
+/**
+ * One card in a modal's grid. Hovering it shows the big readable preview
+ * (HoverPreview), on the side of the screen away from the pointer so it never
+ * covers the card — the same in every zone viewer. The preview follows the
+ * card's flip state and goes away with the card (taken, moved, modal closed).
+ */
+function GCard({
+  pool,
+  rotIndex = 0,
+  style,
+  children,
+}: {
+  pool: PoolCard | undefined;
+  rotIndex?: number;
+  style?: React.CSSProperties;
+  children: React.ReactNode;
+}) {
+  const guid = pool?.guid;
+  useEffect(
+    () => () => {
+      const ui = useUI.getState();
+      if (guid && ui.hover?.pool.guid === guid) ui.setHover(null);
+    },
+    [guid]
+  );
+  return (
+    <div
+      className="gcard"
+      style={style}
+      onMouseEnter={(e) =>
+        pool &&
+        useUI.getState().setHover({
+          pool,
+          rotIndex,
+          peekable: true,
+          modalSide: e.clientX < window.innerWidth / 2 ? 'right' : 'left',
+        })
+      }
+      onMouseLeave={() => useUI.getState().setHover(null)}
+    >
+      {children}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Peek / scry / surveil (C-8)
 // ---------------------------------------------------------------------------
@@ -88,7 +133,7 @@ function PeekModal({ count, ownerId, onClose }: { count: number; ownerId?: strin
         {order.map((guid, i) => {
           const p = pool[guid];
           return (
-            <div key={guid} className="gcard">
+            <GCard key={guid} pool={p}>
               <CardView pool={p} peekable />
               <div className="glabel">#{i + 1} → {dests[guid]}</div>
               <div className="gactions">
@@ -104,7 +149,7 @@ function PeekModal({ count, ownerId, onClose }: { count: number; ownerId?: strin
                   </button>
                 ))}
               </div>
-            </div>
+            </GCard>
           );
         })}
       </div>
@@ -174,7 +219,7 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
         {shown.map((guid) => {
           const p = pool[guid];
           return (
-            <div key={guid} className="gcard">
+            <GCard key={guid} pool={p}>
               <CardView
                 pool={p}
                 peekable
@@ -200,7 +245,7 @@ function SearchModal({ ownerId, onClose }: { ownerId?: string; onClose: () => vo
                   top (& shuffle)
                 </button>
               </div>
-            </div>
+            </GCard>
           );
         })}
       </div>
@@ -257,7 +302,7 @@ function HandModal({ ownerId, onClose }: { ownerId: string; onClose: () => void 
       {shown.length === 0 && <div className="subtle">{q.trim() ? `No cards match “${q.trim()}”.` : 'No cards in hand.'}</div>}
       <div className="card-grid">
         {shown.map((guid) => (
-          <div key={guid} className="gcard">
+          <GCard key={guid} pool={pool[guid]}>
             <CardView pool={pool[guid]} peekable />
             <div className="gactions">
               <button className="small" onClick={() => play(guid)}>battlefield</button>
@@ -267,7 +312,7 @@ function HandModal({ ownerId, onClose }: { ownerId: string; onClose: () => void 
               <button className="small" onClick={() => actions.moveCard(guid, { zone: 'library', pos: 'top' })}>library top</button>
               <button className="small" onClick={() => actions.moveCard(guid, { zone: 'library', pos: 'bottom' })}>library bottom</button>
             </div>
-          </div>
+          </GCard>
         ))}
       </div>
       <div style={{ textAlign: 'right' }}>
@@ -313,7 +358,7 @@ function ZoneModal({
           const p = pool[c.guid];
           const tax = c.counters['tax'] ?? 0;
           return (
-            <div key={c.guid} className="gcard">
+            <GCard key={c.guid} pool={p} rotIndex={c.rotIndex}>
               {/* The hover actions cover only the card, never the tax row below. */}
               <div className="gface">
                 <CardView pool={p} rotIndex={c.rotIndex} peekable />
@@ -344,7 +389,7 @@ function ZoneModal({
                   <button className="small" onClick={() => actions.setCounter(c.guid, 'tax', tax + 1)}>+</button>
                 </div>
               )}
-            </div>
+            </GCard>
           );
         })}
       </div>
@@ -819,7 +864,7 @@ function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: ()
           )}
           <div className="card-grid">
             {results.map((card) => (
-              <div key={card.id} className="gcard">
+              <GCard key={card.id} pool={resultPools.get(card.id)}>
                 <CardView pool={resultPools.get(card.id)} />
                 <div className="glabel">{card.name}</div>
                 <div className="gactions">
@@ -827,7 +872,7 @@ function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: ()
                   <button className="small" onClick={() => spawn(card, 2)}>create 2</button>
                   <button className="small" onClick={() => spawn(card, 4)}>create 4</button>
                 </div>
-              </div>
+              </GCard>
             ))}
           </div>
         </>
@@ -1191,10 +1236,6 @@ function OpeningHandModal({ onClose }: { onClose: () => void }) {
 
   const setDest = (guid: string, dest: HandDest) => setDests((d) => ({ ...d, [guid]: dest }));
 
-  // Keep / Mulligan pull the card out from under the pointer with no
-  // mouseleave — don't leave its preview stranded.
-  useEffect(() => () => useUI.getState().setHover(null), []);
-
   const nBottom = hand.filter((g) => dests[g] === 'bottom').length;
   const nExile = hand.filter((g) => dests[g] === 'exile').length;
 
@@ -1219,21 +1260,7 @@ function OpeningHandModal({ onClose }: { onClose: () => void }) {
           const p = pool[guid];
           const dest = dests[guid] ?? 'keep';
           return (
-            <div
-              key={guid}
-              className="gcard"
-              style={{ cursor: 'context-menu' }}
-              onMouseEnter={(e) =>
-                p &&
-                useUI.getState().setHover({
-                  pool: p,
-                  rotIndex: 0,
-                  peekable: true,
-                  modalSide: e.clientX < window.innerWidth / 2 ? 'right' : 'left',
-                })
-              }
-              onMouseLeave={() => useUI.getState().setHover(null)}
-            >
+            <GCard key={guid} pool={p} style={{ cursor: 'context-menu' }}>
               <CardView
                 pool={p}
                 peekable
@@ -1257,7 +1284,7 @@ function OpeningHandModal({ onClose }: { onClose: () => void }) {
                   {DEST_LABEL[dest]}
                 </div>
               )}
-            </div>
+            </GCard>
           );
         })}
       </div>

@@ -838,31 +838,6 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
 .spectating .card-grid .gcard .gtax button { display: none !important; }
 .spectating .card-grid .gcard { cursor: default; }
 
-/* Flip/rotate button on a peekable card (CardView). Sits where crucible's own
-   rotate widget does; above .gactions so it stays clickable in modal grids. */
-.peek-wrap { position: relative; }
-.peek-btn {
-  position: absolute;
-  top: 42%;
-  right: 4%;
-  width: 22px;
-  height: 22px;
-  min-height: 0;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.5);
-  background: rgba(0, 0, 0, 0.65);
-  color: #fff;
-  font-size: 13px;
-  line-height: 20px;
-  text-align: center;
-  cursor: pointer;
-  pointer-events: auto; /* .hand-card-face turns them off for its subtree */
-  z-index: 3;
-  opacity: 0.8;
-}
-.peek-btn:hover { opacity: 1; border-color: var(--accent); color: var(--accent); }
-
 /* ---------------- Context menu ---------------- */
 
 .ctx-menu {

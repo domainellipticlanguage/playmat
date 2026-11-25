@@ -67,7 +67,7 @@ interface UIStore {
    * card over in my hand.
    */
   peek: Record<string, number>;
-  cyclePeek(guid: string): void;
+  setPeek(guid: string, steps: number): void;
   clearPeek(guid: string): void;
   setHover(h: HoverInfo | null): void;
   openModal(m: ModalState): void;
@@ -84,7 +84,7 @@ export const useUI = create<UIStore>((set) => ({
   dragging: null,
   lastRoll: null,
   peek: {},
-  cyclePeek: (guid) => set((s) => ({ peek: { ...s.peek, [guid]: (s.peek[guid] ?? 0) + 1 } })),
+  setPeek: (guid, steps) => set((s) => ({ peek: { ...s.peek, [guid]: steps } })),
   clearPeek: (guid) =>
     set((s) => {
       if (!(guid in s.peek)) return s;

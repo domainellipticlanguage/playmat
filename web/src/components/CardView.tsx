@@ -12,7 +12,16 @@
 import { memo, useEffect } from 'react';
 import { MtgCard, type MtgCardMenuItem } from 'mtg-crucible/react';
 import type { PoolCard } from '@playmat/shared';
-import { cardSearchText, displayDataFor, peekStateAt, peekStates, useCustomDisplay, useSleeveUrl } from '../cards';
+import {
+  cardSearchText,
+  displayDataFor,
+  peekDisplayData,
+  peekStart,
+  peekStateAt,
+  peekStates,
+  useCustomDisplay,
+  useSleeveUrl,
+} from '../cards';
 import { useUI } from '../uiStore';
 import { CARD_W, liveView } from '../view';
 
@@ -50,8 +59,8 @@ export interface CardViewProps {
   menuItems?: MtgCardMenuItem[];
   /**
    * Off-battlefield views: a multi-state card (double-faced, split, battle…)
-   * gets a rotate button that flips/turns it for me only. The display stays
-   * pinned to one state per render, same as everywhere else.
+   * shows crucible's own rotate widget, which flips/turns it for me only. The
+   * state lives in uiStore.peek so the hover preview can follow it.
    */
   peekable?: boolean;
   className?: string;
@@ -79,14 +88,33 @@ export const CardView = memo(function CardView({
     if (!canPeek) return;
     return () => useUI.getState().clearPeek(p.guid);
   }, [canPeek, p.guid]);
-  const state = canPeek ? peekStateAt(p, rotIndex, peek) : null;
-  if (state) rotIndex = state.rotIndex;
-  // Sideways states shrink to stay inside the card's own box.
-  const turn = state?.z
-    ? `rotate(${state.z}deg)${Math.abs(state.z) % 180 === 90 ? ' scale(0.714)' : ''}`
-    : undefined;
   const customDisplay = useCustomDisplay(p);
   const back = useSleeveUrl(p.ownerId || ownerId);
+  const menu = menuItems && withMenuClose(menuItems);
+
+  if (canPeek) {
+    const start = peekStart(p, rotIndex);
+    const n = peekStates(p).length;
+    return (
+      <MtgCard
+        card={peekDisplayData(p)}
+        cardText={cardSearchText(p, peekStateAt(p, rotIndex, peek).rotIndex)}
+        className={className}
+        style={style}
+        hideMenuItems="all"
+        extraMenuItems={menu}
+        // Crucible's widget turns the card; a click on the card itself still
+        // belongs to the host (drag from hand, hover actions in a grid).
+        rotateOnClick={false}
+        rotationIndex={start + peek}
+        onRotationChange={(i) => useUI.getState().setPeek(p.guid, (i - start + n) % n)}
+        // These cards are small (a hand card is ~108px): the stock 12% widget
+        // would be a 13px target.
+        rotateWidgetStyle={PEEK_WIDGET}
+      />
+    );
+  }
+
   let display =
     p.custom && !faceDown
       ? // Card back while crucible is still drawing the custom face; the hook
@@ -95,36 +123,19 @@ export const CardView = memo(function CardView({
         customDisplay ?? displayDataFor(p, rotIndex, true, back)
       : displayDataFor(p, rotIndex, faceDown, back);
   if (large) display = { ...display, frontFaceImageUrl: display.frontFaceImageUrl.replace('/normal/', '/large/') };
-  const card = (
+  return (
     <MtgCard
       card={display}
       cardText={faceDown ? undefined : cardSearchText(p, rotIndex)}
       className={className}
-      style={canPeek ? { ...style, transform: turn, transition: 'transform 200ms ease' } : style}
+      style={style}
       hideMenuItems="all"
-      extraMenuItems={menuItems && withMenuClose(menuItems)}
+      extraMenuItems={menu}
     />
   );
-  if (!canPeek) return card;
-  return (
-    <div className="peek-wrap">
-      {card}
-      <button
-        className="peek-btn"
-        title="Flip / rotate — only you see this"
-        aria-label="Flip or rotate card"
-        // Hand cards start a drag on pointerdown; this isn't one.
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation();
-          useUI.getState().cyclePeek(p.guid);
-        }}
-      >
-        ⟳
-      </button>
-    </div>
-  );
 });
+
+const PEEK_WIDGET: React.CSSProperties = { width: '19%', height: 'auto', aspectRatio: '1', top: '43%' };
 
 /**
  * Pointer-following ghost for drags out of the hand or a pile, sized to the

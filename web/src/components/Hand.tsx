@@ -109,6 +109,9 @@ export function Hand() {
 
   const onPointerDown = (guid: string) => (e: React.PointerEvent) => {
     if (e.button !== 0) return;
+    // Crucible's rotate widget: capturing the pointer for a drag here would
+    // swallow its click.
+    if ((e.target as HTMLElement).closest('.mtg-card-rotate')) return;
     dragRef.current = { guid, startX: e.clientX, startY: e.clientY, moved: false };
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     e.preventDefault();
