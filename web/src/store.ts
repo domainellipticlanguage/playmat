@@ -214,7 +214,9 @@ export const useGame = create<GameStore>((set, get) => ({
           patch.drags = drags;
         }
 
-        if (deriveLog) {
+        // Dice and markers come and go without a line each (their actions log
+        // what's worth saying).
+        if (deriveLog && !ev.card.die && !prev?.die) {
           const mover = state.players.find((p) => p.playerId === ev.by)?.name ?? 'Someone';
           const name = cardName(state.pool, ev.card.guid, ev.card.faceDown && !prev);
           // Only tokens get a removal line: a mid-game deck swap tombstones a

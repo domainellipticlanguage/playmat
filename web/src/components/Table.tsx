@@ -11,6 +11,7 @@ import { Hand } from './Hand';
 import { PlayerHud } from './PlayerHud';
 import { ModalHost } from './Modals';
 import { ContextMenuHost } from './ContextMenu';
+import { voteMenuItem } from './TableDie';
 import { DiceOverlay, HoverPreview, LogPanel, TurnToast } from './Panels';
 import { TABLE, liveView, screenToWorld } from '../view';
 
@@ -41,6 +42,7 @@ export function Table() {
       mouse.x = e.clientX;
       mouse.y = e.clientY;
     };
+    let typed = { guid: '', text: '', ts: 0 };
     const under = (selector: string) =>
       (document.elementFromPoint(mouse.x, mouse.y)?.closest(selector) ?? null) as HTMLElement | null;
     const onKey = (e: KeyboardEvent) => {
@@ -61,6 +63,26 @@ export function Table() {
       }
       // Single-letter shortcuts must not shadow browser combos (⌘D etc.).
       if (mod || e.altKey) return;
+      // A die under the cursor takes +/−, a typed number, and Delete.
+      const dieGuid = under('[data-die]')?.dataset.guid;
+      const die = dieGuid ? useGame.getState().cards[dieGuid]?.die : undefined;
+      if (dieGuid && die) {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          actions.removeDice([dieGuid]);
+          return;
+        }
+        if (die.kind === 'die') {
+          if (e.key === '+' || e.key === '=') return actions.bumpDie(dieGuid, 1);
+          if (e.key === '-' || e.key === '_') return actions.bumpDie(dieGuid, -1);
+          if (/^\d$/.test(e.key)) {
+            // Digits typed in quick succession build one number: 1, 2 → 12.
+            const now = Date.now();
+            const more = typed.guid === dieGuid && now - typed.ts < 1200 && typed.text.length < 4;
+            typed = { guid: dieGuid, text: (more ? typed.text : '') + e.key, ts: now };
+            return actions.setDie(dieGuid, { value: Number(typed.text) });
+          }
+        }
+      }
       if (e.key === 'd' || e.key === 'D') actions.drawCards(1);
       else if (e.key === 'm' || e.key === 'M') {
         // Hovering a peer's library mills THEM (mill decks: point and M-M-M).
@@ -71,7 +93,7 @@ export function Table() {
         const guid = under('[data-guid]')?.dataset.guid;
         const c = guid ? useGame.getState().cards[guid] : undefined;
         if (guid && c?.zone === 'hand' && c.ownerId === useGame.getState().session?.playerId) {
-          const at = actions.autoPlayPosition(guid);
+          const at = actions.autoPlayPosition(guid, e.shiftKey);
           actions.playFromHand(guid, at.x, at.y, e.shiftKey);
         }
       } else if (e.key === 'u' || e.key === 'U') actions.untapAll();
@@ -210,6 +232,11 @@ export function Table() {
   ];
   const gameItems: CtxMenuItem[] = [
     { label: 'Mulligan — hand back, draw 7', action: () => actions.mulligan() },
+    sep,
+    voteMenuItem(),
+    ...(actions.hiddenBallotCount() > 0
+      ? [{ label: `Reveal all face-down ballots (${actions.hiddenBallotCount()})`, action: () => actions.revealBallots() }]
+      : []),
     sep,
     { label: iHaveDeck ? 'Change deck…' : 'Choose deck…', action: () => ui.openModal({ kind: 'import' }) },
     sep,

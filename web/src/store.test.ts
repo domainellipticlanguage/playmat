@@ -785,3 +785,152 @@ describe('undo/redo', () => {
     expect(actions.canUndo()).toBe(false);
   });
 });
+
+describe('dice, markers and ballots', () => {
+  beforeEach(() => {
+    actions.importDeck(mkPool(10));
+    actions.clearUndo();
+  });
+
+  const dice = () => Object.values(useGame.getState().cards).filter((c) => c.die);
+  /** A card of mine on the battlefield at (x, y). */
+  const play = (x: number, y: number) => {
+    const g = hand()[0];
+    actions.playFromHand(g, x, y);
+    return g;
+  };
+
+  it('a die goes up, down (never below zero) and to any value, and undoes', () => {
+    actions.addDie({ x: 1200, y: 1200 });
+    const d = dice()[0];
+    expect(d.die).toMatchObject({ kind: 'die', value: 1 });
+    expect(d.die!.on).toBeUndefined();
+    actions.bumpDie(d.guid, 1);
+    actions.bumpDie(d.guid, 1);
+    expect(dice()[0].die!.value).toBe(3);
+    actions.setDie(d.guid, { value: 17 });
+    expect(dice()[0].die!.value).toBe(17);
+    actions.undoLast();
+    expect(dice()[0].die!.value).toBe(3);
+    actions.setDie(d.guid, { value: 0 });
+    actions.bumpDie(d.guid, -1);
+    expect(dice()[0].die!.value).toBe(0);
+  });
+
+  it('a die dropped on a card sits on it, rides with it, and comes off when dragged away', () => {
+    const g = play(1500, 1900);
+    actions.addDie({ x: 1520, y: 1880 });
+    const d = dice()[0].guid;
+    expect(dice()[0].die!.on).toBe(g);
+    actions.moveCardsGroup([{ guid: g, x: 1700, y: 2000 }]);
+    let s = useGame.getState();
+    expect([s.cards[d].x, s.cards[d].y]).toEqual([1720, 1980]);
+    expect(s.cards[d].die!.on).toBe(g);
+    actions.moveCardsGroup([{ guid: d, x: 600, y: 600 }]);
+    s = useGame.getState();
+    expect(s.cards[d].die!.on).toBeUndefined();
+    expect([s.cards[g].x, s.cards[g].y]).toEqual([1700, 2000]);
+  });
+
+  it('tapping swings the die round with the card; untapping swings it back', () => {
+    const g = play(1500, 1900);
+    actions.addDie({ x: 1540, y: 1800 });
+    const d = dice()[0].guid;
+    actions.tapCards([g], true);
+    let c = useGame.getState().cards[d];
+    expect([c.x, c.y]).toEqual([1600, 1940]);
+    actions.untapAll();
+    c = useGame.getState().cards[d];
+    expect([c.x, c.y]).toEqual([1540, 1800]);
+  });
+
+  it('a die leaves with its card, and undo brings both back', () => {
+    const g = play(1500, 1900);
+    actions.addDie(useGame.getState().cards[g], { value: 4 }, g);
+    actions.addDie({ x: 300, y: 300 });
+    expect(dice()).toHaveLength(2);
+    actions.moveCard(g, { zone: 'graveyard' });
+    expect(dice()).toHaveLength(1);
+    expect(dice()[0].die!.on).toBeUndefined();
+    actions.undoLast();
+    expect(dice()).toHaveLength(2);
+    expect(useGame.getState().cards[g].zone).toBe('battlefield');
+  });
+
+  it('dice are not cards: never tapped, moved to a zone, proliferated or logged as cards', () => {
+    actions.addDie({ x: 300, y: 300 }, { value: 2 });
+    const d = dice()[0].guid;
+    actions.tapCards([d], true);
+    actions.moveCard(d, { zone: 'hand' });
+    actions.proliferate();
+    const c = useGame.getState().cards[d];
+    expect(c).toMatchObject({ zone: 'battlefield', tapped: false });
+    expect(c.die!.value).toBe(2);
+    expect(useGame.getState().log.some((l) => l.text.includes('onto the battlefield') && l.text.includes('a card'))).toBe(false);
+  });
+
+  it('a mid-game deck swap keeps my free dice', () => {
+    actions.addDie({ x: 300, y: 300 });
+    actions.importDeck(mkPool(10).map((c) => ({ ...c, guid: `n${c.guid}` })));
+    expect(dice()).toHaveLength(1);
+  });
+
+  it('a rolled die remembers what it was rolled as', () => {
+    actions.addDie({ x: 300, y: 300 });
+    const d = dice()[0].guid;
+    actions.rollTableDie(d, 20);
+    const die = useGame.getState().cards[d].die!;
+    expect(die.sides).toBe(20);
+    expect(die.value).toBeGreaterThanOrEqual(1);
+    expect(die.value).toBeLessThanOrEqual(20);
+    // Counting it up or down afterwards doesn't forget that.
+    actions.setDie(d, { value: 2 });
+    expect(useGame.getState().cards[d].die!.sides).toBe(20);
+  });
+
+  it('ballots go down hidden and are revealed one at a time or all together', () => {
+    actions.addBallot({ x: 300, y: 300 }, '7');
+    actions.addBallot({ x: 600, y: 300 }, 'Foe');
+    actions.addBallot({ x: 900, y: 300 }, '3');
+    expect(actions.hiddenBallotCount()).toBe(3);
+    const [a] = dice();
+    expect(a.die).toMatchObject({ kind: 'ballot', label: '7', hidden: true });
+    actions.revealBallots([a.guid]);
+    expect(actions.hiddenBallotCount()).toBe(2);
+    expect(useGame.getState().cards[a.guid].die!.hidden).toBeUndefined();
+    actions.revealBallots();
+    expect(actions.hiddenBallotCount()).toBe(0);
+    const log = useGame.getState().log.map((l) => l.text);
+    expect(log.some((t) => t.includes('revealed 2 ballots') && t.includes('“Foe”') && t.includes('“3”'))).toBe(true);
+  });
+
+  it('a secret vote deals each voter a blank ballot on their own mat', () => {
+    const g = play(1500, 1900);
+    actions.addBallot(useGame.getState().cards[g], 'standing secret', g);
+    actions.addBallot({ x: 300, y: 300 }, 'old vote');
+    actions.holdVote('opponents');
+    let ballots = dice();
+    // The loose old ballot is cleared; the one sitting on a card stays.
+    expect(ballots.map((b) => b.die!.label).sort()).toEqual(['standing secret', undefined].sort());
+    const foes = ballots.find((b) => b.ownerId === FOE)!;
+    expect(foes.die).toMatchObject({ kind: 'ballot', hidden: true });
+    expect(matSeatAt(foes.x, foes.y, [0, 1])).toBe(1);
+    actions.holdVote('all');
+    ballots = dice().filter((b) => !b.die!.on);
+    expect(ballots.map((b) => b.ownerId).sort()).toEqual([FOE, ME].sort());
+    const mine = ballots.find((b) => b.ownerId === ME)!;
+    expect(matSeatAt(mine.x, mine.y, [0, 1])).toBe(0);
+    actions.writeBallot(mine.guid, '4');
+    expect(useGame.getState().log.some((l) => l.text.includes('filled in a ballot'))).toBe(true);
+  });
+
+  it('rewriting a face-down ballot is announced without saying what it says', () => {
+    actions.addBallot({ x: 300, y: 300 }, 'secret one');
+    const b = dice()[0].guid;
+    actions.writeBallot(b, 'secret two');
+    expect(useGame.getState().cards[b].die!.label).toBe('secret two');
+    const log = useGame.getState().log.map((l) => l.text);
+    expect(log.some((t) => t.includes('rewrote a face-down ballot'))).toBe(true);
+    expect(log.some((t) => t.includes('secret'))).toBe(false);
+  });
+});

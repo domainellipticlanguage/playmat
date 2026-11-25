@@ -290,7 +290,7 @@ function HandModal({ ownerId, onClose }: { ownerId: string; onClose: () => void 
 
   // Slots into the OWNER's rows — lands by their edge, spells centered.
   const play = (guid: string, faceDown = false) =>
-    actions.moveCard(guid, { zone: 'battlefield', faceDown, ...actions.autoPlayPosition(guid) });
+    actions.moveCard(guid, { zone: 'battlefield', faceDown, ...actions.autoPlayPosition(guid, faceDown) });
 
   return (
     <Backdrop onClose={onClose}>

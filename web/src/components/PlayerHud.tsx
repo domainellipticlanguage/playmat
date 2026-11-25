@@ -332,6 +332,23 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
       items: [
         { label: isMe ? 'Draw 1  (D)' : `Draw 1 for ${player.name}`, action: () => actions.drawCards(1, pid) },
         { label: 'Shuffle', action: () => actions.shuffleLibrary({ ownerId: pid }) },
+        ...(library[0]
+          ? [
+              {
+                label: 'Play top card',
+                action: () => actions.moveCard(library[0], { zone: 'battlefield', ...actions.autoPlayPosition(library[0]) }),
+              },
+              {
+                label: 'Play top card face down',
+                action: () =>
+                  actions.moveCard(library[0], {
+                    zone: 'battlefield',
+                    faceDown: true,
+                    ...actions.autoPlayPosition(library[0], true),
+                  }),
+              },
+            ]
+          : []),
         { sep: true, label: '' },
         { label: 'Scry / look at top…', action: () => {
             const n = Number(prompt('Look at how many cards?', '3'));

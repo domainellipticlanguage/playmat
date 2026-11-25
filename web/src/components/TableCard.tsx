@@ -18,6 +18,7 @@ import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { useGame } from '../store';
 import { withMenuClose } from './CardView';
+import { askBallot } from './TableDie';
 
 export interface TableCardProps {
   card: CardState;
@@ -79,6 +80,21 @@ function menuItemsFor(card: CardState, pool: PoolCard | undefined) {
     items.push({ label: `▲ ${label} (${n})`, keepOpen: true, action: () => actions.setCounter(g, label, n + 1) });
     items.push({ label: `▼ ${label} (${n})`, keepOpen: true, action: () => actions.setCounter(g, label, n - 1) });
   }
+  // Dice and markers sit ON the card: they ride with it and leave with it.
+  items.push({ label: 'Put a die on this', action: () => actions.addDie(card, {}, g) });
+  const goad = Object.values(useGame.getState().cards).find((c) => c.die?.on === g && c.die.glyph === 'goad');
+  items.push(
+    goad
+      ? { label: 'Remove goaded marker', action: () => actions.removeDice([goad.guid]) }
+      : { label: 'Mark as goaded', action: () => actions.addDie(card, { kind: 'marker', label: 'Goaded', glyph: 'goad' }, g) }
+  );
+  items.push({
+    label: 'Put a face-down ballot on this…',
+    action: () => {
+      const text = askBallot();
+      if (text != null) actions.addBallot(card, text, g);
+    },
+  });
   items.push({ label: pool?.isToken ? 'Copy token' : 'Copy as token', action: () => actions.copyCardAsToken(g, { x: card.x + 40, y: card.y + 20 }) });
   items.push({ label: 'To hand', action: () => actions.moveCard(g, { zone: 'hand' }) });
   items.push({ label: 'To graveyard', action: () => actions.moveCard(g, { zone: 'graveyard' }) });
@@ -95,7 +111,9 @@ function menuItemsFor(card: CardState, pool: PoolCard | undefined) {
  * falls back to just this card if the selection moved on without it.
  */
 function liveGroup(guid: string): string[] {
-  const sel = useGame.getState().selection;
+  const { selection, cards } = useGame.getState();
+  // Card verbs only: dice caught in the same marquee are left alone.
+  const sel = selection.filter((g) => !cards[g]?.die);
   return sel.includes(guid) && sel.length > 1 ? sel : [guid];
 }
 

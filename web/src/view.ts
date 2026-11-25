@@ -10,6 +10,11 @@ export const TABLE = 2400;
  * readable at fit-to-screen zoom (~9 cards across the whole table). */
 export const CARD_W = 260;
 export const CARD_H = 364;
+/** Side of a die/marker in world units — about a real die next to a real card. */
+export const DIE = 104;
+/** A ballot slip (world units). */
+export const BALLOT_W = 210;
+export const BALLOT_H = 136;
 
 /** Rotation (deg) of a seat's cards in world space: their "up" faces them. */
 export const SEAT_CARD_ANGLE = [0, 180, 270, 90];

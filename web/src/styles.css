@@ -355,6 +355,123 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); }
 }
 .owner-ring { position: absolute; inset: -3px; border-radius: 8px; pointer-events: none; border: 2px solid transparent; }
 
+/* Dice and markers (TableDie): world units like the cards, ~a real die
+   beside a real card. Position, turn and z-index arrive inline. */
+.tdie {
+  position: absolute;
+  transition: transform 140ms ease;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.tdie.dragging { transition: none; cursor: grabbing; }
+.tdie.remote-drag { transition: transform 150ms linear; opacity: 0.85; }
+.tdie .die-face {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 20px;
+  border: 3px solid rgba(0, 0, 0, 0.55);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.7), inset 0 -8px 12px rgba(0, 0, 0, 0.22), inset 0 6px 8px rgba(255, 255, 255, 0.28);
+}
+.tdie.selected .die-face { outline: 4px solid var(--accent); outline-offset: 3px; }
+.tdie:hover .die-face { filter: brightness(1.12); }
+.tdie .pips {
+  width: 74%;
+  height: 74%;
+  display: grid;
+  grid-template: repeat(3, 1fr) / repeat(3, 1fr);
+  place-items: center;
+}
+.tdie .pip { width: 72%; height: 72%; border-radius: 50%; background: currentColor; }
+.tdie .num { font-weight: 800; font-size: 68px; line-height: 1; letter-spacing: -2px; }
+.tdie .num.n2 { font-size: 60px; }
+.tdie .num.n3 { font-size: 44px; }
+.tdie .num.n4 { font-size: 34px; }
+/* Shape follows the number (TableDie.dieShape): the square above is the d6;
+   d10 and d20 are drawn silhouettes; past 20 it's a round counter. */
+.tdie.cube.round .die-face { border-radius: 50%; }
+.tdie.cube.d10 .die-face,
+.tdie.cube.d20 .die-face {
+  position: relative;
+  border: none;
+  box-shadow: none;
+  background: none;
+}
+.tdie .poly {
+  position: absolute;
+  inset: -6%;
+  width: 112%;
+  height: 112%;
+  filter: drop-shadow(0 4px 5px rgba(0, 0, 0, 0.7));
+}
+.tdie.selected .poly { filter: drop-shadow(0 0 5px var(--accent)) drop-shadow(0 0 2px var(--accent)); }
+.tdie.cube.d10 .num,
+.tdie.cube.d20 .num { position: relative; font-size: 42px; letter-spacing: -1px; }
+.tdie.cube.d10 .num { top: 2px; font-size: 40px; }
+.tdie.cube.d20 .num { top: 0; font-size: 30px; }
+/* Markers: a dark chip ringed in the player's color. */
+.tdie.marker .die-face {
+  border-radius: 50%;
+  border-width: 5px;
+  border-style: solid;
+  background: rgba(12, 12, 12, 0.92);
+  color: var(--ink);
+}
+.tdie.marker svg { width: 70%; height: 70%; }
+.tdie.marker.pill { width: auto !important; min-width: 104px; }
+.tdie.marker.pill .die-face { border-radius: 52px; padding: 0 22px; }
+.tdie .pill-text { font-size: 30px; font-weight: 700; white-space: nowrap; }
+.tdie .die-label {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-top: 6px;
+  background: rgba(12, 12, 12, 0.88);
+  border: 2px solid var(--accent-soft);
+  color: var(--ink);
+  border-radius: 16px;
+  font-size: 24px;
+  font-weight: 700;
+  padding: 0 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Ballots: a slip of paper, ringed in its author's color. Face down it's a
+   dark back; the author still reads their own, dimmed. */
+.tdie.ballot { cursor: grab; }
+.tdie.ballot .die-face {
+  border-radius: 12px;
+  border-width: 5px;
+  border-style: solid;
+  background: #f1ead8;
+  color: #1b1710;
+  padding: 8px 12px;
+  overflow: hidden;
+}
+.tdie.ballot.down .die-face {
+  background: repeating-linear-gradient(45deg, #24211b 0 14px, #2c2820 14px 28px);
+  color: var(--ink);
+}
+.tdie .ballot-text {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.12;
+  text-align: center;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tdie.ballot.down .ballot-text { opacity: 0.6; font-style: italic; }
+.tdie .ballot-q { font-size: 76px; font-weight: 800; line-height: 1; color: var(--accent); }
+
 /* Playmats: per-player control regions on the table (world coordinates).
    Border + glow colors arrive inline (the player's identity color). */
 .playmat {

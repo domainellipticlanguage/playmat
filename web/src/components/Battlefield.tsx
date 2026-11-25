@@ -7,6 +7,7 @@ import { sendEphemeral } from '../connection';
 import * as actions from '../actions';
 import { handInsert } from '../handDrop';
 import { TableCard } from './TableCard';
+import { MARKERS, TableDie, askBallot, dieMenuItems, voteMenuItem } from './TableDie';
 import { paletteColor, playmatImageUrl } from '../colors';
 import {
   CARD_H,
@@ -277,7 +278,7 @@ export function Battlefield() {
     const world = screenToWorld(view, local.x, local.y);
     const st = useGame.getState();
     const mine = Object.values(st.cards).filter(
-      (c) => c.zone === 'battlefield' && c.controllerId === session.playerId
+      (c) => c.zone === 'battlefield' && !c.die && c.controllerId === session.playerId
     );
     useUI.getState().openCtxMenu({
       x: clientX,
@@ -303,6 +304,39 @@ export function Battlefield() {
           label: 'Create token here…',
           action: () => useUI.getState().openModal({ kind: 'tokens', at: world }),
         },
+        { label: 'Add die here', action: () => actions.addDie(world) },
+        {
+          label: 'Add marker here',
+          children: [
+            ...MARKERS.map((m) => ({
+              label: m.label,
+              action: () => actions.addDie(world, { kind: 'marker', ...m }),
+            })),
+            {
+              label: 'Custom…',
+              action: () => {
+                const label = prompt('Marker text (e.g. Summoning sick, Day, Night):')?.trim();
+                if (label) actions.addDie(world, { kind: 'marker', label });
+              },
+            },
+          ],
+        },
+        {
+          label: 'Write a ballot here… (face down)',
+          action: () => {
+            const text = askBallot();
+            if (text != null) actions.addBallot(world, text);
+          },
+        },
+        voteMenuItem(),
+        ...(actions.hiddenBallotCount() > 0
+          ? [
+              {
+                label: `Reveal all face-down ballots (${actions.hiddenBallotCount()})`,
+                action: () => actions.revealBallots(),
+              },
+            ]
+          : []),
         { sep: true, label: '' },
         {
           label: `Select all my cards (${mine.length})`,
@@ -413,6 +447,13 @@ export function Battlefield() {
       const guid = cardEl.dataset.guid!;
       const st = useGame.getState();
       let guids: string[];
+      // Shift-click turns a die down one (plain click turns it up — see
+      // onPointerUp); dice join a selection by marquee instead.
+      if (e.shiftKey && st.cards[guid]?.die?.kind === 'die') {
+        actions.bumpDie(guid, -1);
+        e.preventDefault();
+        return;
+      }
       if (e.shiftKey) {
         const sel = new Set(st.selection);
         sel.has(guid) ? sel.delete(guid) : sel.add(guid);
@@ -421,6 +462,11 @@ export function Battlefield() {
       }
       guids = st.selection.includes(guid) ? st.selection : [guid];
       if (!st.selection.includes(guid)) st.setSelection([]);
+      // Dice sitting on a dragged card come along for the ride.
+      const riders = Object.values(st.cards).filter(
+        (c) => c.zone === 'battlefield' && c.die?.on && guids.includes(c.die.on) && !guids.includes(c.guid)
+      );
+      if (riders.length) guids = [...guids, ...riders.map((c) => c.guid)];
       const offsets: DragState['offsets'] = {};
       for (const g of guids) {
         const c = st.cards[g];
@@ -587,9 +633,16 @@ export function Battlefield() {
     if (drag) {
       const st = useGame.getState();
       if (!drag.moved) {
-        // Click = tap toggle (C-2), the Archidekt way.
+        // Click = tap toggle (C-2), the Archidekt way — or, on a die, +1.
         const c = st.cards[drag.guids[0]];
-        if (c) actions.tapCards([drag.guids[0]], !c.tapped);
+        if (c?.die?.kind === 'ballot') {
+          // Clicking my own face-down ballot is how I write on it.
+          if (c.die.hidden && c.ownerId === session?.playerId) {
+            const text = askBallot(c.die.label);
+            if (text != null) actions.writeBallot(c.guid, text);
+          }
+        } else if (c?.die) actions.bumpDie(c.guid, 1);
+        else if (c) actions.tapCards([drag.guids[0]], !c.tapped);
         setDragPositions({});
         return;
       }
@@ -607,6 +660,12 @@ export function Battlefield() {
         // incrementing keeps a group drop in its dragged order.
         let slot = zone === 'hand' ? handSlot : null;
         for (const g of drag.guids) {
+          // Dice stay on the table: one dropped on a pile snaps back, and
+          // one riding a card that left is removed along with it.
+          if (st.cards[g]?.die) {
+            refused.push(g);
+            continue;
+          }
           // Another player's pile rejects the drop (the card snaps back) rather
           // than quietly rerouting to your own zone of the same kind.
           if (actions.canPlaceIn(g, zone as ZoneName, zoneOwnerId || undefined)) {
@@ -707,7 +766,24 @@ export function Battlefield() {
   const surfaceInset = 60;
   const worldTransform = `translate(${view.cx}px, ${view.cy}px) rotate(${view.theta}deg) scale(${view.k}) translate(${-TABLE / 2}px, ${-TABLE / 2}px)`;
 
-  const renderCard = (c: CardState) => (
+  // Group menus count (and act on) cards only — never the dice among them.
+  const selectedCards = selection.filter((g) => cards[g] && !cards[g].die).length;
+
+  const renderCard = (c: CardState) =>
+    c.die ? (
+      <TableDie
+        key={c.guid}
+        card={c}
+        die={c.die}
+        dragPos={dragPositions[c.guid] ?? null}
+        remoteDrag={drags[c.guid] && !dragPositions[c.guid] ? drags[c.guid] : null}
+        selected={selection.includes(c.guid)}
+        color={colorOf(c.ownerId)}
+        upright={-view.theta}
+        mine={c.ownerId === session?.playerId}
+        ownerName={players.find((p) => p.playerId === c.ownerId)?.name ?? '?'}
+      />
+    ) : (
     <TableCard
       key={c.guid}
       card={c}
@@ -715,7 +791,7 @@ export function Battlefield() {
       seatOfController={seatOf.get(c.controllerId) ?? 0}
       dragPos={dragPositions[c.guid] ?? null}
       remoteDrag={drags[c.guid] && !dragPositions[c.guid] ? drags[c.guid] : null}
-      selCount={selection.includes(c.guid) ? selection.length : 0}
+      selCount={selection.includes(c.guid) ? selectedCards : 0}
       faceAngleOverride={faceAngleOverride}
       ownerColor={colorOf(c.ownerId)}
     />
@@ -745,6 +821,20 @@ export function Battlefield() {
         const touchDerived =
           !native.__synthetic &&
           (native.pointerType === 'touch' || (lastPointerTouchy.current && pointersRef.current.size > 0));
+        // A die has no crucible menu: every route to one (right-click, the
+        // long-press's synthetic event, Android's native one) opens ours.
+        const dieEl = (e.target as HTMLElement).closest('[data-die]') as HTMLElement | null;
+        if (dieEl) {
+          e.preventDefault();
+          if (touchDerived) nativeCtxRef.current = true;
+          dragRef.current = null;
+          useUI.getState().setDragging(null);
+          setDragPositions({});
+          if (session?.seat !== null) {
+            useUI.getState().openCtxMenu({ x: e.clientX, y: e.clientY, items: dieMenuItems(dieEl.dataset.guid!) });
+          }
+          return;
+        }
         if (touchDerived) {
           nativeCtxRef.current = true;
           if ((e.target as HTMLElement).closest('[data-guid]')) {

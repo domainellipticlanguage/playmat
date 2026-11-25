@@ -6,6 +6,7 @@
  */
 import {
   type CardState,
+  type DieState,
   type LogEntry,
   type PlayerState,
   type PoolCard,
@@ -18,7 +19,7 @@ import {
 } from '@playmat/shared';
 import { sendState as sendToNet } from './connection';
 import { nextSeq, useGame, cardName } from './store';
-import { CARD_H, CARD_W, matRect, matSeatAt, matSlots } from './view';
+import { BALLOT_H, BALLOT_W, CARD_H, CARD_W, DIE, TABLE, matRect, matSeatAt, matSlots, seatAngle } from './view';
 import { seatDefaultColor } from './colors';
 import { type ZonePos, handGuids, libraryGuids, orderAt, zoneCards } from './zones';
 
@@ -442,16 +443,19 @@ function occupiedSeats(): number[] {
  * any battlefield card sits near it, so manually dragging a card away frees
  * its slot — no synced state.
  */
-export function autoPlayPosition(guid: string): { x: number; y: number } {
+export function autoPlayPosition(guid: string, faceDown = false): { x: number; y: number } {
   const { s } = ctx();
   const owner = ownerOf(guid);
   const seats = occupiedSeats();
   const seat = s.players.find((p) => p.playerId === owner)?.seat ?? s.session?.seat ?? 0;
-  const row = isLand(s.pool[guid]) ? 0 : 1;
+  // Face down it's a spell as far as anyone can tell — the land row would
+  // give away what it is.
+  const row = !faceDown && isLand(s.pool[guid]) ? 0 : 1;
   const taken = (x: number, y: number) =>
     Object.values(s.cards).some(
       (c) =>
         c.zone === 'battlefield' &&
+        !c.die &&
         Math.abs(c.x - x) < CARD_W * 0.55 &&
         Math.abs(c.y - y) < CARD_H * 0.55
     );
@@ -467,7 +471,7 @@ export function autoPlayPosition(guid: string): { x: number; y: number } {
   // would call every layered spot occupied.
   const near = (x: number, y: number) =>
     Object.values(s.cards).some(
-      (c) => c.zone === 'battlefield' && Math.abs(c.x - x) < 20 && Math.abs(c.y - y) < 20
+      (c) => c.zone === 'battlefield' && !c.die && Math.abs(c.x - x) < 20 && Math.abs(c.y - y) < 20
     );
   for (let layer = 1; layer < 15; layer++) {
     for (const p of slots) {
@@ -516,6 +520,8 @@ export function reassertCards(guids: string[]): void {
 export const moveCard = undoable('move card', (guid: string, target: MoveTarget): void => {
   const { s } = ctx();
   const cur = currentCard(guid);
+  // Dice and markers live on the battlefield and nowhere else.
+  if (cur.die) return;
   // Not caller-supplied: the destination zone's owner IS the card's owner for
   // every non-battlefield zone, so a mis-aimed drop can't relocate a card into
   // someone else's deck. Callers should gate on canPlaceIn() to avoid a
@@ -527,6 +533,7 @@ export const moveCard = undoable('move card', (guid: string, target: MoveTarget)
   if (cur.zone === 'battlefield' && target.zone !== 'battlefield' && s.pool[guid]?.isToken) {
     sendState([
       cardEvent({ ...cur, del: true }),
+      ...sweepDice(guid),
       logEvent({ kind: 'zone', text: `${cardName(s.pool, guid, cur.faceDown)} ceased to exist (token)` }),
     ]);
     return;
@@ -577,6 +584,8 @@ export const moveCard = undoable('move card', (guid: string, target: MoveTarget)
   }
 
   const events: StateEvent[] = [cardEvent(next)];
+  // Whatever was sitting on the card goes when it leaves the table.
+  if (leavingBattlefield) events.push(...sweepDice(guid));
   const ctlLog = controlLog(guid, cur, next.controllerId);
   if (ctlLog) events.push(ctlLog);
   sendState(events);
@@ -616,25 +625,39 @@ export function reorderHand(guid: string, toIndex: number): void {
 }
 
 export const setCardPosition = undoable('move card', (guid: string, x: number, y: number): void => {
-  const cur = currentCard(guid);
-  const controllerId = cur.zone === 'battlefield' ? controllerAt(x, y, cur.controllerId) : cur.controllerId;
-  const z = cur.zone === 'battlefield' ? topZ() + 1 : cur.z;
-  const events: StateEvent[] = [cardEvent({ ...cur, x, y, z, controllerId })];
-  const log = controlLog(guid, cur, controllerId);
-  if (log) events.push(log);
-  sendState(events);
+  moveCardsGroup([{ guid, x, y }]);
 });
 
 export const moveCardsGroup = undoable('move cards', (moves: { guid: string; x: number; y: number }[]): void => {
+  const { s } = ctx();
   const events: StateEvent[] = [];
+  // Where everything in this move ends up. Dice sitting on a moved card ride
+  // along by the same amount, whether or not the caller listed them.
+  const at = new Map(moves.map((m) => [m.guid, { x: m.x, y: m.y }]));
+  for (const m of moves) {
+    const cur = s.cards[m.guid];
+    if (!cur || cur.die) continue;
+    for (const d of diceOn(m.guid)) {
+      if (!at.has(d.guid)) at.set(d.guid, { x: d.x + m.x - cur.x, y: d.y + m.y - cur.y });
+    }
+  }
   // The whole group rises above everything else, keeping its own internal
   // stacking (sort by current z, then reassign contiguously above topZ).
   const base = topZ();
-  const ordered = [...moves].sort((a, b) => (currentCard(a.guid).z ?? 0) - (currentCard(b.guid).z ?? 0));
+  const ordered = [...at]
+    .map(([guid, p]) => ({ guid, ...p }))
+    .sort((a, b) => (currentCard(a.guid).z ?? 0) - (currentCard(b.guid).z ?? 0));
   ordered.forEach(({ guid, x, y }, i) => {
     const cur = currentCard(guid);
-    const controllerId = cur.zone === 'battlefield' ? controllerAt(x, y, cur.controllerId) : cur.controllerId;
     const z = cur.zone === 'battlefield' ? base + 1 + i : cur.z;
+    if (cur.die) {
+      // A die stays with its card when both move; otherwise it sits on
+      // whatever card it was dropped onto (or on the felt).
+      const on = cur.die.on && at.has(cur.die.on) ? cur.die.on : dieHostAt(x, y, at);
+      events.push(cardEvent({ ...cur, x, y, z, die: { ...cur.die, on } }));
+      return;
+    }
+    const controllerId = cur.zone === 'battlefield' ? controllerAt(x, y, cur.controllerId) : cur.controllerId;
     events.push(cardEvent({ ...cur, x, y, z, controllerId }));
     const log = controlLog(guid, cur, controllerId);
     if (log) events.push(log);
@@ -645,10 +668,8 @@ export const moveCardsGroup = undoable('move cards', (moves: { guid: string; x: 
 export const tapCards = undoable(
   (_guids: string[], tapped: boolean) => (tapped ? 'tap' : 'untap'),
   (guids: string[], tapped: boolean): void => {
-    const events = guids
-      .map((g) => currentCard(g))
-      .filter((c) => c.tapped !== tapped)
-      .map((c) => cardEvent({ ...c, tapped }));
+    const turning = guids.map((g) => currentCard(g)).filter((c) => !c.die && c.tapped !== tapped);
+    const events = turning.flatMap((c) => [cardEvent({ ...c, tapped }), ...diceTurned(c, tapped)]);
     if (events.length) sendState(events);
   }
 );
@@ -659,7 +680,10 @@ export const untapAll = undoable('untap all', (): void => {
     (c) => c.zone === 'battlefield' && c.controllerId === me && c.tapped
   );
   if (!mine.length) return;
-  sendState([...mine.map((c) => cardEvent({ ...c, tapped: false })), logEvent({ kind: 'note', text: `${myName} untapped` })]);
+  sendState([
+    ...mine.flatMap((c) => [cardEvent({ ...c, tapped: false }), ...diceTurned(c, false)]),
+    logEvent({ kind: 'note', text: `${myName} untapped` }),
+  ]);
 });
 
 /**
@@ -984,7 +1008,231 @@ export const copyCardAsToken = undoable('copy as token', (guid: string, at: { x:
 
 export const removeToken = undoable('remove token', (guid: string): void => {
   const cur = currentCard(guid);
-  sendState([cardEvent({ ...cur, del: true })]);
+  sendState([cardEvent({ ...cur, del: true }), ...sweepDice(guid)]);
+});
+
+// --- Dice & markers (CardState.die) -----------------------------------------
+
+/** Dice/markers sitting on a battlefield card. */
+function diceOn(guid: string): CardState[] {
+  return Object.values(ctx().s.cards).filter((c) => c.zone === 'battlefield' && c.die?.on === guid);
+}
+
+/** Events removing everything that sits on a card which is leaving the table. */
+function sweepDice(guid: string): StateEvent[] {
+  return diceOn(guid).map((d) => cardEvent({ ...d, del: true }));
+}
+
+/**
+ * Events swinging a card's dice round with it as it taps (a quarter turn
+ * clockwise about its center) or untaps, so they stay on the card.
+ */
+function diceTurned(host: CardState, tapped: boolean): StateEvent[] {
+  return diceOn(host.guid).map((d) => {
+    const dx = d.x - host.x;
+    const dy = d.y - host.y;
+    return cardEvent({ ...d, x: host.x + (tapped ? -dy : dy), y: host.y + (tapped ? dx : -dx) });
+  });
+}
+
+/**
+ * The topmost battlefield card under a world point — what a die dropped there
+ * sits on. `at` overrides positions for cards moving in the same action.
+ * Cards are boxes in their controller's orientation, turned when tapped
+ * (a battle's sideways printing is ignored: close enough for "is it on it").
+ */
+function dieHostAt(x: number, y: number, at?: Map<string, { x: number; y: number }>): string | undefined {
+  const { s } = ctx();
+  let best: CardState | undefined;
+  for (const c of Object.values(s.cards)) {
+    if (c.zone !== 'battlefield' || c.die) continue;
+    const pos = at?.get(c.guid) ?? c;
+    const seat = s.players.find((p) => p.playerId === c.controllerId)?.seat ?? 0;
+    const sideways = (seatAngle(seat) + (c.tapped ? 90 : 0)) % 180 === 90;
+    const hw = (sideways ? CARD_H : CARD_W) / 2;
+    const hh = (sideways ? CARD_W : CARD_H) / 2;
+    if (Math.abs(x - pos.x) > hw || Math.abs(y - pos.y) > hh) continue;
+    if (!best || (c.z ?? 0) > (best.z ?? 0)) best = c;
+  }
+  return best?.guid;
+}
+
+const DIE_MAX = 9999;
+const clampDie = (n: number): number => Math.min(DIE_MAX, Math.max(0, Math.round(Number.isFinite(n) ? n : 0)));
+
+/**
+ * Put a die or marker on the table at a world point. It sits on whatever
+ * card is there — or pass `on` to put it on a specific card, fanned out
+ * beside anything already sitting on it.
+ */
+export const addDie = undoable(
+  'add die',
+  (at: { x: number; y: number }, die: Partial<Omit<DieState, 'on'>> = {}, on?: string): void => {
+    const { s, me } = ctx();
+    const host = on ? s.cards[on] : undefined;
+    const n = host ? diceOn(host.guid).length : 0;
+    const x = host ? host.x + (n % 3) * DIE * 0.55 - (n ? DIE * 0.3 : 0) : at.x;
+    const y = host ? host.y + Math.floor(n / 3) * DIE * 0.55 : at.y;
+    const guid = newGuid();
+    sendState([
+      cardEvent({
+        ...defaultCardState(guid),
+        ownerId: me,
+        controllerId: me,
+        zone: 'battlefield',
+        x,
+        y,
+        z: topZ() + 1,
+        die: {
+          kind: die.kind ?? 'die',
+          value: clampDie(die.value ?? 1),
+          label: die.label || undefined,
+          glyph: die.glyph,
+          hidden: die.hidden || undefined,
+          on: host?.guid ?? dieHostAt(x, y),
+        },
+      }),
+    ]);
+  }
+);
+
+/** Change a die/marker: its value, caption, anything in DieState. */
+export const setDie = undoable('die change', (guid: string, patch: Partial<DieState>): void => {
+  const cur = ctx().s.cards[guid];
+  if (!cur?.die) return;
+  const die = { ...cur.die, ...patch };
+  die.value = clampDie(die.value);
+  die.label = die.label?.trim() || undefined;
+  sendState([cardEvent({ ...cur, die })]);
+});
+
+/** Turn a die up or down by `delta` (never below zero). */
+export function bumpDie(guid: string, delta: number): void {
+  const die = ctx().s.cards[guid]?.die;
+  if (die?.kind === 'die') setDie(guid, { value: die.value + delta });
+}
+
+/** Roll a die on the table: it lands on a random face, and the log says so. */
+export const rollTableDie = undoable('roll die', (guid: string, sides: number): void => {
+  const { s, myName } = ctx();
+  const cur = s.cards[guid];
+  if (!cur?.die) return;
+  const result = 1 + secureRandomInt(sides);
+  sendState([
+    cardEvent({ ...cur, die: { ...cur.die, value: result, sides } }),
+    logEvent({ kind: 'roll', text: `${myName} rolled a d${sides}: ${result}`, die: sides, result }),
+  ]);
+});
+
+/** A second die/marker like this one, beside it. */
+export const copyDie = undoable('copy die', (guid: string): void => {
+  const cur = ctx().s.cards[guid];
+  if (!cur?.die) return;
+  const { on: _on, ...die } = cur.die;
+  addDie({ x: cur.x + DIE * 0.7, y: cur.y + DIE * 0.3 }, die);
+});
+
+// --- Ballots: secret choices, written down and placed face down --------------
+
+const ballotsDown = (): CardState[] =>
+  Object.values(ctx().s.cards).filter((c) => c.zone === 'battlefield' && c.die?.kind === 'ballot' && c.die.hidden);
+
+/** How many ballots are lying face down on the table. */
+export const hiddenBallotCount = (): number => ballotsDown().length;
+
+/** Write a ballot and put it face down (on card `on`, if given). */
+export const addBallot = undoable('ballot', (at: { x: number; y: number }, text: string, on?: string): void => {
+  const { myName } = ctx();
+  addDie(at, { kind: 'ballot', label: text, hidden: true }, on);
+  sendState([logEvent({ kind: 'note', text: `${myName} put a ballot face down` })]);
+});
+
+/**
+ * Rewrite a ballot. Changing one that's face down is announced (not what it
+ * says) — nobody can quietly switch their answer after the others show.
+ */
+export const writeBallot = undoable('ballot', (guid: string, text: string): void => {
+  const { s, myName } = ctx();
+  const cur = s.cards[guid];
+  if (cur?.die?.kind !== 'ballot') return;
+  setDie(guid, { label: text });
+  if (cur.die.hidden) {
+    const did = cur.die.label ? 'rewrote a face-down ballot' : 'filled in a ballot';
+    sendState([logEvent({ kind: 'note', text: `${myName} ${did}` })]);
+  }
+});
+
+/**
+ * Call a secret vote: a blank face-down ballot for each player ('all') or
+ * each of my opponents, on the corner of their mat nearest the middle of the
+ * table. Nobody is made to do anything — a ballot left blank stays blank, and
+ * anyone can reveal whenever the table is ready. Loose ballots from an
+ * earlier vote are cleared; one sitting on a card is somebody's standing
+ * secret and stays.
+ */
+export const holdVote = undoable('secret vote', (who: 'all' | 'opponents'): void => {
+  const { s, me, myName } = ctx();
+  const seats = occupiedSeats();
+  const voters = s.players.filter((p) => who === 'all' || p.playerId !== me);
+  if (!voters.length) return;
+  const events: StateEvent[] = Object.values(s.cards)
+    .filter((c) => c.die?.kind === 'ballot' && !c.die.on)
+    .map((c) => cardEvent({ ...c, del: true }));
+  const base = topZ();
+  const mid = TABLE / 2;
+  const within = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  voters.forEach((p, i) => {
+    const r = matRect(p.seat, (q) => seats.includes(q));
+    events.push(
+      cardEvent({
+        ...defaultCardState(newGuid()),
+        ownerId: p.playerId,
+        controllerId: p.playerId,
+        zone: 'battlefield',
+        x: within(mid, r.x0 + BALLOT_W * 0.7, r.x1 - BALLOT_W * 0.7),
+        y: within(mid, r.y0 + BALLOT_H * 0.9, r.y1 - BALLOT_H * 0.9),
+        z: base + 1 + i,
+        die: { kind: 'ballot', value: 0, hidden: true },
+      })
+    );
+  });
+  events.push(
+    logEvent({
+      kind: 'note',
+      text: `${myName} called a secret vote — ${who === 'all' ? 'everyone' : `${myName}'s opponents`}: write on your ballot`,
+    })
+  );
+  sendState(events);
+});
+
+/** Turn ballots face up — the given ones, or every face-down ballot. */
+export const revealBallots = undoable('reveal ballots', (guids?: string[]): void => {
+  const { myName } = ctx();
+  const down = ballotsDown().filter((c) => !guids || guids.includes(c.guid));
+  if (!down.length) return;
+  const events: StateEvent[] = down.map((c) => cardEvent({ ...c, die: { ...c.die!, hidden: undefined } }));
+  const said = down.map((c) => `${nameOf(c.ownerId)}: “${c.die!.label ?? ''}”`).join(', ');
+  events.push(
+    logEvent({ kind: 'reveal', text: `${myName} revealed ${down.length > 1 ? `${down.length} ballots` : 'a ballot'} — ${said}` })
+  );
+  sendState(events);
+});
+
+/** Turn a ballot back face down. */
+export const hideBallot = undoable('hide ballot', (guid: string): void => {
+  const cur = ctx().s.cards[guid];
+  if (cur?.die?.kind === 'ballot') sendState([cardEvent({ ...cur, die: { ...cur.die, hidden: true } })]);
+});
+
+/** Clear the table of ballots once the vote is done. */
+export const removeAllBallots = undoable('remove ballots', (): void => {
+  removeDice(Object.values(ctx().s.cards).filter((c) => c.die?.kind === 'ballot').map((c) => c.guid));
+});
+
+export const removeDice = undoable('remove die', (guids: string[]): void => {
+  const { s } = ctx();
+  const events = guids.filter((g) => s.cards[g]?.die).map((g) => cardEvent({ ...s.cards[g], del: true }));
+  if (events.length) sendState(events);
 });
 
 // --- Dice, turns, resets ----------------------------------------------------
@@ -1090,7 +1338,11 @@ export function importDeck(cards: PoolCard[], opts: { startingLife?: number } = 
   const events: StateEvent[] = [];
   if (swapping) {
     for (const c of Object.values(s.cards)) {
-      if (c.ownerId === me && !c.del && !s.pool[c.guid]?.isToken) events.push(cardEvent({ ...c, del: true }));
+      // My dice stay on the table — unless the card under them is going.
+      if (c.die) continue;
+      if (c.ownerId === me && !c.del && !s.pool[c.guid]?.isToken) {
+        events.push(cardEvent({ ...c, del: true }), ...sweepDice(c.guid));
+      }
     }
   }
 

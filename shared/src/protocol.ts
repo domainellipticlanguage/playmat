@@ -28,6 +28,43 @@ export type ZoneName =
 export const FACE_DOWN_ZONES: ZoneName[] = ['library', 'hand'];
 
 /**
+ * A die or marker sitting on the table (see CardState.die): a number you can
+ * put anywhere — on a token to say "five of these", on a card to track
+ * charges, on bare felt for a storm count — or a numberless marker (goaded,
+ * monarch). Deliberately rules-free: nothing reads it, proliferate skips it.
+ */
+export interface DieState {
+  /**
+   * 'ballot' is a slip of paper with `label` written on it, for secret
+   * choices ("each opponent secretly chooses a number"): it goes down
+   * `hidden` and is turned up later, one at a time or all together.
+   */
+  kind: 'die' | 'marker' | 'ballot';
+  /** The number showing (dice only; markers ignore it). */
+  value: number;
+  /**
+   * The die it was last rolled as (6, 10, 20…). Shape normally follows the
+   * value — a d6 up to 6, a d10 up to 10, a d20 up to 20 — but a d20 that
+   * rolled a 2 is still a d20, so this is the least it can look like.
+   */
+  sides?: number;
+  /** Short caption: "Treasure", "Storm", "Goaded". */
+  label?: string;
+  /** Marker artwork: 'goad' | 'crown'. Unset = the label is the marker. */
+  glyph?: string;
+  /**
+   * Ballot lying face down: clients show its text to nobody but its owner.
+   * Presentation only — like hands, it is synced and kept by the honor system.
+   */
+  hidden?: boolean;
+  /**
+   * Guid of the battlefield card this sits on. It rides along when that card
+   * moves or taps and is removed when the card leaves the battlefield.
+   */
+  on?: string;
+}
+
+/**
  * State of one card, keyed by guid. Every card in the game has one, whatever
  * zone it is in — hand and library included — so all zones work the same way:
  * a zone's contents are the cards whose `zone` (and owner) match, arranged by
@@ -70,6 +107,13 @@ export interface CardState {
   /** Index into the card's crucible rotations array. */
   rotIndex: number;
   counters: Record<string, number>;
+  /**
+   * Set when this isn't a card at all but a die/marker on the battlefield. It
+   * is a card subject so it drags, stacks, selects, syncs and undoes exactly
+   * like one; it has no pool entry, never leaves the battlefield, and its
+   * `ownerId` is whoever put it down (their color).
+   */
+  die?: DieState;
   /**
    * Position within every zone but the battlefield. Higher = closer to the
    * top of a pile (library, graveyard, exile, command) / further right in a
