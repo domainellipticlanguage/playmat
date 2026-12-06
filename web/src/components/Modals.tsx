@@ -7,7 +7,7 @@ import * as actions from '../actions';
 import { cardSearchText, deckColorIdentity, isCreatureNow, manaSymbolUrl, printedPT } from '../cards';
 import { PLAYER_PALETTE, paletteColor } from '../colors';
 import { resolveDeckByNames, resolveByIds, searchTokens, toPoolCard, type ScryfallCard } from '../scryfall';
-import { fetchArchidektDeck, parseArchidektUrl } from '../archidekt';
+import { customPoolCards, fetchArchidektDeck, parseArchidektUrl, type ArchidektCustom } from '../archidekt';
 import { persisted } from '../session';
 import { CardView } from './CardView';
 import { PlaymatImage } from './Battlefield';
@@ -929,6 +929,12 @@ function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: ()
 // Deck import (D-1..D-5)
 // ---------------------------------------------------------------------------
 
+/**
+ * How an Archidekt custom card shows in the mirrored decklist: a comment, so
+ * the parser never sends it to Scryfall; deleting the line drops the card.
+ */
+const customLine = (c: ArchidektCustom): string => `// Archidekt custom card: ${c.count}x ${c.name}`;
+
 function ImportModal({ onClose }: { onClose: () => void }) {
   const session = useGame((s) => s.session);
   const stored = persisted.get();
@@ -940,6 +946,10 @@ function ImportModal({ onClose }: { onClose: () => void }) {
   const [pending, setPending] = useState<PoolCard[] | null>(null);
   const [commanderPick, setCommanderPick] = useState<string | null>(null);
   const [deckName, setDeckName] = useState<string | null>(null);
+  // Custom cards from the last Archidekt fetch. Scryfall can't resolve them,
+  // so a re-Resolve of the mirrored list carries them over — each for as long
+  // as its marker line (customLine) is still in the text.
+  const [urlCustoms, setUrlCustoms] = useState<ArchidektCustom[]>([]);
   const [savedDecks, setSavedDecks] = useState(() => persisted.listDecks());
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -961,9 +971,15 @@ function ImportModal({ onClose }: { onClose: () => void }) {
     try {
       setDeckName(null); // pasted lists have no name; fall back to commander
       const parsed = parseDecklist(text);
-      if (parsed.entries.length === 0) throw new Error('No cards found in the list.');
+      const lines = new Set(text.split('\n').map((l) => l.trim()));
+      const customs = customPoolCards(urlCustoms.filter((c) => lines.has(customLine(c))), me);
+      if (parsed.entries.length === 0 && customs.length === 0) throw new Error('No cards found in the list.');
       setStatus(`Resolving ${parsed.entries.length} lines via Scryfall…`);
-      const { cards, notFound } = await resolveDeckByNames(parsed.entries, me);
+      const resolved = parsed.entries.length
+        ? await resolveDeckByNames(parsed.entries, me)
+        : { cards: [], notFound: [] };
+      const notFound = resolved.notFound;
+      const cards = [...customs.filter((c) => c.commander), ...resolved.cards, ...customs.filter((c) => !c.commander)];
       const probs = [
         ...parsed.problems.map((p) => `line ${p.line}: ${p.reason} — "${p.text.trim()}"`),
         ...notFound.map((n) => `not found on Scryfall: "${n}"`),
@@ -994,23 +1010,31 @@ function ImportModal({ onClose }: { onClose: () => void }) {
 
       // Mirror the fetched deck into the textarea: inspectable, editable, and
       // re-resolvable by name if tweaked.
+      // Custom cards ride along as comment lines (customLine).
       const commanders = deck.entries.filter((e) => e.commander);
       const rest = deck.entries.filter((e) => !e.commander);
+      const customCommanders = deck.customs.filter((c) => c.commander);
       const line = (e: (typeof deck.entries)[number]) =>
         `${e.count}x ${e.name}${e.set && e.cn ? ` (${e.set}) ${e.cn}` : ''}`;
       const lines: string[] = [];
-      if (commanders.length) {
+      if (commanders.length || customCommanders.length) {
         lines.push('// Commander');
+        for (const c of customCommanders) lines.push(customLine(c));
         for (const e of commanders) lines.push(line(e));
         lines.push('', '// Deck');
       }
       for (const e of rest) lines.push(line(e));
+      for (const c of deck.customs) if (!c.commander) lines.push(customLine(c));
+      setUrlCustoms(deck.customs);
       const listText = lines.join('\n');
       setText(listText);
 
       setDeckName(deck.name);
       setStatus(`Resolving ${deck.entries.length} cards via Scryfall…`);
-      const { cards, notFound } = await resolveByIds(deck.entries, me);
+      const resolved = await resolveByIds(deck.entries, me);
+      const notFound = resolved.notFound;
+      const customs = customPoolCards(deck.customs, me);
+      const cards = [...customs.filter((c) => c.commander), ...resolved.cards, ...customs.filter((c) => !c.commander)];
       persisted.patch({ archidektUrl: url, decklistText: listText });
       // A clean fetch IS choosing the deck — no extra confirm click. Only an
       // imperfect resolve, or an illegal deck size (the warning has to be seen
