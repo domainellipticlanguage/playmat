@@ -4,7 +4,8 @@ import { deckSizeWarning, newGuid, parseDecklist } from '@playmat/shared';
 import { useGame } from '../store';
 import { useUI, type ModalState } from '../uiStore';
 import * as actions from '../actions';
-import { cardSearchText, deckColorIdentity, isCreatureNow, manaSymbolUrl, printedPT } from '../cards';
+import { cardArtUrl, cardSearchText, deckColorIdentity, isCreatureNow, manaSymbolUrl, printedPT } from '../cards';
+import { cropBackground, parseArtCrop } from '../art';
 import { PLAYER_PALETTE, paletteColor } from '../colors';
 import { resolveDeckByNames, resolveByIds, searchTokens, toPoolCard, type ScryfallCard } from '../scryfall';
 import { customPoolCards, fetchArchidektDeck, parseArchidektUrl, type ArchidektCustom } from '../archidekt';
@@ -1103,10 +1104,18 @@ function ImportModal({ onClose }: { onClose: () => void }) {
             // Scryfall's CDN serves an art crop at the same path as the card image.
             const faceCard = d.cards.find((c) => c.commander) ?? d.cards[0];
             const cardImg = faceCard?.sf?.faces[0]?.img;
-            const artCrop = cardImg?.replace('/normal/', '/art_crop/');
+            // A custom card's art is a region of its one picture (art.ts).
+            const art = parseArtCrop(cardArtUrl(faceCard as PoolCard | undefined));
+            const artCrop = art.crop ? undefined : art.url || undefined;
             const sizeWarn = deckSizeWarning(d.count, d.commanders.length);
             return (
               <div key={d.id} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                {art.crop && (
+                  <div
+                    style={{ ...cropBackground(art.url, art.crop), width: 72, height: 52, borderRadius: 6, border: '1px solid var(--panel-border)', cursor: 'pointer', flexShrink: 0 }}
+                    onClick={() => importSaved(d.id)}
+                  />
+                )}
                 {artCrop && (
                   <img
                     src={artCrop}

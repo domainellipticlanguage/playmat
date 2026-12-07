@@ -493,12 +493,23 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); }
   background: #000;
   opacity: 0.9;
 }
+.playmat-art { container-type: size; }
 .playmat-img {
   position: absolute;
   inset: 0;
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
+}
+/* A region of a larger picture (art.ts): the box takes the region's shape and
+   covers the mat, centered; inline background-size/position pick the region. */
+.playmat-img.cropped {
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  width: max(100cqw, 100cqh * var(--crop-aspect));
+  aspect-ratio: var(--crop-aspect);
+  transform: translate(-50%, -50%);
 }
 /* A 60% black layer over every mat (pattern, commander art, custom image):
    cards — especially sleeves that match the mat — stand off it. */
@@ -719,6 +730,17 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
 /* Sleeves can be any image (a landscape playmat, a custom URL): crop to the
    card instead of squashing. Real card scans are already card-shaped. */
 .mtg-card-face { object-fit: cover; }
+/* A sleeve made of a region of a picture of a whole card (a custom
+   commander's art — art.ts sets the variables): clip the face image to the
+   card-shaped window on that region, then blow the window up to the card. */
+.art-cropped .mtg-card-front {
+  clip-path: inset(
+    var(--crop-top) var(--crop-right) var(--crop-bottom) var(--crop-left)
+    round calc(4.6% / var(--crop-scale)) / calc(3.3% / var(--crop-scale))
+  );
+  transform-origin: 0 0;
+  transform: scale(var(--crop-scale)) translate(calc(-1 * var(--crop-left)), calc(-1 * var(--crop-top)));
+}
 .pile .mtg-card-face { border-radius: 6px !important; }
 .pile .pile-label {
   position: absolute;

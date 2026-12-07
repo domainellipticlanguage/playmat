@@ -5,6 +5,7 @@ import {
   cardRotations,
   cardSearchText,
   displayDataFor,
+  backFaceProps,
   useSleeveUrl,
   effectivePT,
   isCreatureNow,
@@ -221,6 +222,8 @@ export const TableCard = memo(function TableCard({
         ? displayDataFor(pool, card.rotIndex, card.faceDown, back)
         : null;
 
+  const backFace = backFaceProps(display, undefined, { width: '100%', height: '100%' });
+
   return (
     <div
       className={`tcard${dragPos ? ' dragging' : ''}${remoteDrag ? ' remote-drag' : ''}${selCount > 0 ? ' selected' : ''}`}
@@ -242,9 +245,10 @@ export const TableCard = memo(function TableCard({
       <div className="cardframe" style={{ width: '100%', height: '100%' }}>
         {display ? (
           <MtgCard
-            card={display}
+            card={backFace.card ?? display}
             cardText={pool && !card.faceDown ? cardSearchText(pool, card.rotIndex) : undefined}
-            style={{ width: '100%', height: '100%' }}
+            className={backFace.className}
+            style={backFace.style}
             rotateWidgetStyle={{ display: 'none' }}
             hideMenuItems="all"
             // Spectators look, never touch: no card menu at all.

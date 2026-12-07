@@ -7,12 +7,13 @@
  * rotIndex covers both orientations (flip/battle/split) and faces
  * (transform/MDFC — the y:180 entries mean "show back face").
  */
-import { useEffect, useState } from 'react';
-import { computeRotations, normalizeCard, toScryfallText } from 'mtg-crucible/parser';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { computeRotations, getArtDimensions, normalizeCard, toScryfallText } from 'mtg-crucible/parser';
 import { renderCard, toDisplayCard } from 'mtg-crucible';
 import type { CardData, MtgCardDisplayData, Rotation } from 'mtg-crucible';
-import type { PoolCard, PoolFace } from '@playmat/shared';
-import { playmatImageUrl } from './colors';
+import type { PlayerState, PoolCard, PoolFace } from '@playmat/shared';
+import { cardFaceCropVars, parseArtCrop, withArtCrop, type ArtCrop } from './art';
+import { paletteColor } from './colors';
 import { useGame } from './store';
 
 /**
@@ -37,6 +38,100 @@ function crucibleData(pool: PoolCard): CardData {
   const data: CardData = front ? face(front) : { name: pool.sf!.name };
   if (back) data.linkedCard = face(back);
   return data;
+}
+
+// ---------------------------------------------------------------------------
+// Art: where the picture sits on a card image, and the mat/sleeve made of it
+// ---------------------------------------------------------------------------
+
+/** The art window of the standard frame — also the clear part of a full-art card. */
+const STANDARD_ART: ArtCrop = { x: 0.0766, y: 0.113, w: 0.8478, h: 0.4428 };
+/** Where a template's art box starts, when not at the standard height. */
+const ART_TOP: Record<string, number> = { planeswalker: 0.099, planeswalker_tall: 0.05, flip: 0.2962 };
+/**
+ * Templates whose art runs on behind the text box: the top of the type bar,
+ * where the unobstructed picture ends.
+ */
+const ART_FLOOR: Record<string, number> = { planeswalker: 0.5625, planeswalker_tall: 0.4967, mutate: 0.5664 };
+/** Art that crucible draws turned or split in two — no single upright box. */
+const NO_ART_BOX = new Set(['battle', 'split', 'fuse', 'aftermath', 'room']);
+const SIDE_MARGIN = 0.0753;
+
+/**
+ * Where the art sits on a picture of the whole card (a custom card's only
+ * image), assuming a regular frame. Crucible supplies the template and the
+ * art box's size (getArtDimensions); it doesn't export where the box sits, so
+ * the offsets above mirror its layouts. Best effort by design: a full-bleed
+ * card (colorless/devoid) and a planeswalker both have art running under the
+ * frame, and get the part of it nothing is printed over.
+ */
+export function cardArtCrop(pool: PoolCard): ArtCrop {
+  try {
+    const card = normalizeCard(crucibleData(pool));
+    const template = card.cardTemplate ?? 'standard';
+    if (NO_ART_BOX.has(template)) return STANDARD_ART;
+    // Art sizes are pixels on the template's canvas: 2010x2814 for the plain
+    // standard frame, 1500x2100 for every other upright one (incl. DFC faces).
+    const dfc = card.linkType === 'transform' || card.linkType === 'modal_dfc';
+    const [cw, ch] = template === 'standard' && !dfc ? [2010, 2814] : [1500, 2100];
+    const art = getArtDimensions(card).primaryArtDimensions;
+    const w = art.width / cw;
+    const y = ART_TOP[template] ?? STANDARD_ART.y;
+    const h = Math.min(art.height / ch, (ART_FLOOR[template] ?? 1) - y);
+    // Full bleed (only the standard frame has it): the "art box" is the
+    // whole card, which crucible reports as taller than any real window.
+    if (template === 'standard' && h > 0.6) return STANDARD_ART;
+    if (!(w > 0 && w < 1 && h > 0 && h < 1)) return STANDARD_ART;
+    // Sagas keep their art on the right, classes on the left.
+    const x = template === 'saga' ? 1 - SIDE_MARGIN - w : template === 'class' ? SIDE_MARGIN : (1 - w) / 2;
+    return { x, y, w, h };
+  } catch {
+    return STANDARD_ART;
+  }
+}
+
+/**
+ * A card's art as an image URL: Scryfall's art crop (its images share one
+ * path scheme, so it's a substring swap), or — for any other image, which is
+ * a picture of the whole card — that picture tagged with where the art is
+ * (see art.ts).
+ */
+export function cardArtUrl(pool: PoolCard | undefined): string | undefined {
+  const img = pool?.sf?.faces[0]?.img;
+  if (!pool || !img) return undefined;
+  if (img.includes('/normal/')) return img.replace('/normal/', '/art_crop/');
+  return withArtCrop(img, cardArtCrop(pool));
+}
+
+// Card backs ask for the playmat once per rendered card back, so memoize the
+// pool scan per pool object (the store replaces the object on any change).
+const commanderArtCache = new WeakMap<Record<string, PoolCard>, Map<string, string | undefined>>();
+function commanderArt(pool: Record<string, PoolCard>, ownerId: string): string | undefined {
+  let byOwner = commanderArtCache.get(pool);
+  if (!byOwner) commanderArtCache.set(pool, (byOwner = new Map()));
+  if (!byOwner.has(ownerId)) {
+    byOwner.set(ownerId, cardArtUrl(Object.values(pool).find((p) => p.ownerId === ownerId && p.commander)));
+  }
+  return byOwner.get(ownerId);
+}
+
+/**
+ * A player's mat background image, from their published choice: a custom URL,
+ * their commander's art, or the stock pattern for their color. May carry an
+ * art crop (art.ts) — draw it with PlaymatImage or parseArtCrop.
+ */
+export function playmatImageUrl(
+  ps: PlayerState | undefined,
+  seat: number,
+  pool: Record<string, PoolCard>
+): string {
+  const choice = ps?.playmat ?? 'color';
+  if (choice.startsWith('url:')) return choice.slice(4);
+  if (choice === 'commander' && ps) {
+    const art = commanderArt(pool, ps.playerId);
+    if (art) return art;
+  }
+  return `/playmats/${paletteColor(ps?.color, seat).name}.jpg`;
 }
 
 const rotationsCache = new Map<string, Rotation[]>();
@@ -148,7 +243,8 @@ export const CARD_BACK_URL =
 /**
  * The card-back image for cards `ownerId` owns — their published sleeve
  * choice. My own reads my local prefs so the settings preview is instant.
- * Returns a string, so subscribers only re-render when the URL changes.
+ * Returns a string, so subscribers only re-render when the URL changes. It
+ * may carry an art crop: put it through backFaceProps on the way to MtgCard.
  */
 export function useSleeveUrl(ownerId?: string): string {
   return useGame((s) => {
@@ -231,6 +327,25 @@ export function displayDataFor(
     scryfallJson: '',
     scryfallText: face?.oracle ?? '',
     crucibleText: '',
+  };
+}
+
+/**
+ * className/style for an MtgCard showing a card back: a sleeve made of a
+ * cropped picture (a custom commander's art) needs the crop applied to the
+ * face. Empty for every ordinary back, and for a face-up card.
+ */
+export function backFaceProps(
+  display: MtgCardDisplayData | null | undefined,
+  className?: string,
+  style?: CSSProperties
+): { card?: MtgCardDisplayData; className?: string; style?: CSSProperties } {
+  const { url, crop } = parseArtCrop(display?.frontFaceImageUrl);
+  if (!display || !crop) return { className, style };
+  return {
+    card: { ...display, frontFaceImageUrl: url },
+    className: className ? `${className} art-cropped` : 'art-cropped',
+    style: { ...style, ...cardFaceCropVars(crop) },
   };
 }
 

@@ -20,6 +20,7 @@ import {
   peekStateAt,
   peekStates,
   useCustomDisplay,
+  backFaceProps,
   useSleeveUrl,
 } from '../cards';
 import { useUI } from '../uiStore';
@@ -123,12 +124,13 @@ export const CardView = memo(function CardView({
         customDisplay ?? displayDataFor(p, rotIndex, true, back)
       : displayDataFor(p, rotIndex, faceDown, back);
   if (large) display = { ...display, frontFaceImageUrl: display.frontFaceImageUrl.replace('/normal/', '/large/') };
+  const backFace = backFaceProps(display, className, style);
   return (
     <MtgCard
-      card={display}
+      card={backFace.card ?? display}
       cardText={faceDown ? undefined : cardSearchText(p, rotIndex)}
-      className={className}
-      style={style}
+      className={backFace.className}
+      style={backFace.style}
       hideMenuItems="all"
       extraMenuItems={menu}
     />

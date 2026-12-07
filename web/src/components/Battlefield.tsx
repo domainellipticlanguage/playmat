@@ -8,7 +8,9 @@ import * as actions from '../actions';
 import { handInsert } from '../handDrop';
 import { TableCard } from './TableCard';
 import { MARKERS, TableDie, askBallot, dieMenuItems, voteMenuItem } from './TableDie';
-import { paletteColor, playmatImageUrl } from '../colors';
+import { paletteColor } from '../colors';
+import { playmatImageUrl } from '../cards';
+import { cropAspect, cropBackground, parseArtCrop } from '../art';
 import {
   CARD_H,
   CARD_W,
@@ -29,12 +31,23 @@ import {
  * lets cards stand off it. Shared with the framing editor in Preferences.
  */
 export function PlaymatImage({ art, frame }: { art: string; frame?: PlaymatFrame }) {
+  const { url, crop } = parseArtCrop(art);
+  if (crop) {
+    // Art cut out of a picture of a whole card (a custom commander): a box
+    // of the crop's shape, sized to cover the mat, showing just that region.
+    return (
+      <>
+        <div className="playmat-img cropped" style={{ ...cropBackground(url, crop), ['--crop-aspect' as string]: cropAspect(crop) }} />
+        <div className="playmat-wash" />
+      </>
+    );
+  }
   return (
     <>
       <div
         className="playmat-img"
         style={{
-          backgroundImage: `url(${art})`,
+          backgroundImage: `url(${url})`,
           // Framed: start from the whole image (contain), then move/zoom it —
           // zooming a cover-cropped layer could never reveal what cover cut.
           ...(frame && {
