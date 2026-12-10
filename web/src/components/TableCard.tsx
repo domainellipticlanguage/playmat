@@ -270,7 +270,7 @@ export const TableCard = memo(function TableCard({
             <span
               key={label}
               className={`counter-badge${spectator ? '' : ' clickable'}`}
-              title={spectator ? undefined : `Click +1 · shift-click −1 ${label}`}
+              title={spectator ? undefined : `Click +1 · right-click −1 ${label}`}
               // The badge is a stepper, not a handle: no drag, pan or select.
               onPointerDown={spectator ? undefined : (e) => e.stopPropagation()}
               onClick={
@@ -279,6 +279,16 @@ export const TableCard = memo(function TableCard({
                   : (e) => {
                       e.stopPropagation();
                       actions.setCounter(card.guid, label, n + (e.shiftKey ? -1 : 1));
+                    }
+              }
+              // Right-click steps down instead of opening a menu.
+              onContextMenu={
+                spectator
+                  ? undefined
+                  : (e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      actions.setCounter(card.guid, label, n - 1);
                     }
               }
             >
