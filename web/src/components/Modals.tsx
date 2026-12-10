@@ -93,7 +93,7 @@ function PeekModal({ count, ownerId, onClose }: { count: number; ownerId?: strin
   const ownerName = useGame((s) => (isMine ? 'your' : `${s.players.find((p) => p.playerId === owner)?.name ?? '?'}'s`));
   // What was on top when the modal opened: the window doesn't slide as cards leave.
   const [seen] = useState(() => libraryTop(owner, count));
-  const [dests, setDests] = useState<Record<string, 'top' | 'bottom' | 'hand' | 'graveyard' | 'exile'>>(
+  const [dests, setDests] = useState<Record<string, 'top' | 'bottom' | 'hand' | 'battlefield' | 'graveyard' | 'exile'>>(
     Object.fromEntries(seen.map((g) => [g, 'top']))
   );
   const [order, setOrder] = useState(seen);
@@ -112,8 +112,11 @@ function PeekModal({ count, ownerId, onClose }: { count: number; ownerId?: strin
   const commit = () => {
     for (const guid of order) {
       const dest = dests[guid];
-      if (dest === 'hand' || dest === 'graveyard' || dest === 'exile') {
-        actions.moveCard(guid, { zone: dest === 'hand' ? 'hand' : dest });
+      if (dest === 'battlefield') {
+        // The P-key slots, in the owner's rows; each card takes the next free one.
+        actions.moveCard(guid, { zone: 'battlefield', ...actions.autoPlayPosition(guid) });
+      } else if (dest === 'hand' || dest === 'graveyard' || dest === 'exile') {
+        actions.moveCard(guid, { zone: dest });
       }
     }
     const remaining = order.filter((g) => dests[g] === 'top' || dests[g] === 'bottom');
@@ -140,7 +143,7 @@ function PeekModal({ count, ownerId, onClose }: { count: number; ownerId?: strin
               <div className="gactions">
                 <button className="small" onClick={() => move(guid, -1)}>◀ earlier</button>
                 <button className="small" onClick={() => move(guid, 1)}>later ▶</button>
-                {(['top', 'bottom', 'hand', 'graveyard', 'exile'] as const).map((d) => (
+                {(['top', 'bottom', 'hand', 'battlefield', 'graveyard', 'exile'] as const).map((d) => (
                   <button
                     key={d}
                     className={`small${dests[guid] === d ? ' primary' : ''}`}
