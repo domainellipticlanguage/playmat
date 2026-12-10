@@ -32,6 +32,18 @@ import {
  */
 export function PlaymatImage({ art, frame }: { art: string; frame?: PlaymatFrame }) {
   const { url, crop } = parseArtCrop(art);
+  if (crop && frame) {
+    // Framed crop: like a framed image below, starting from the whole crop
+    // (contained, centered) and moved/zoomed from there.
+    return (
+      <>
+        <div className="playmat-img" style={{ transform: `translate(${frame.x}%, ${frame.y}%) scale(${frame.zoom})` }}>
+          <div className="playmat-img cropped contain" style={{ ...cropBackground(url, crop), ['--crop-aspect' as string]: cropAspect(crop) }} />
+        </div>
+        <div className="playmat-wash" />
+      </>
+    );
+  }
   if (crop) {
     // Art cut out of a picture of a whole card (a custom commander): a box
     // of the crop's shape, sized to cover the mat, showing just that region.
@@ -106,7 +118,7 @@ function Playmat({
           transform: `translate(-50%, -50%) rotate(${angle}deg)`,
         }}
       >
-        <PlaymatImage art={art} frame={ps?.playmat?.startsWith('url:') ? ps.playmatFrame : undefined} />
+        <PlaymatImage art={art} frame={ps?.playmat?.startsWith('url:') || ps?.playmat === 'commander' ? ps.playmatFrame : undefined} />
         <span className="playmat-name" style={{ color: `${color.hex}cc` }}>
           {name}
         </span>

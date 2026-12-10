@@ -21,6 +21,7 @@ import { sendState as sendToNet } from './connection';
 import { nextSeq, useGame, cardName } from './store';
 import { BALLOT_H, BALLOT_W, CARD_H, CARD_W, DIE, TABLE, matRect, matSeatAt, matSlots, seatAngle } from './view';
 import { seatDefaultColor } from './colors';
+import { commanderArt } from './cards';
 import { type ZonePos, handGuids, libraryGuids, orderAt, zoneCards } from './zones';
 
 // ---------------------------------------------------------------------------
@@ -90,8 +91,14 @@ function myPlayerState(patch: Partial<PlayerState> = {}): PlayerState {
   // resolves (seat default) so peers never have to guess.
   merged.color = s.prefs.playerColor ?? merged.color ?? seatDefaultColor(merged.seat).name;
   merged.playmat = s.prefs.playmatStyle ?? merged.playmat;
-  // Framing only means something for a custom image.
-  merged.playmatFrame = merged.playmat?.startsWith('url:') ? s.prefs.playmatFrame : undefined;
+  // Framing only means something for a custom image or my commander's art
+  // (the framing that was made for this commander).
+  const cf = s.prefs.commanderFrame;
+  merged.playmatFrame = merged.playmat?.startsWith('url:')
+    ? s.prefs.playmatFrame
+    : merged.playmat === 'commander' && cf && cf.art === commanderArt(s.pool, merged.playerId)
+      ? cf.frame
+      : undefined;
   merged.sleeve = s.prefs.sleeveStyle ?? merged.sleeve;
   return merged;
 }

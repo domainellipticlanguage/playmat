@@ -163,7 +163,7 @@ export interface PlayerState {
    * 'commander' (this player's commander art crop), or 'url:<https image url>'.
    */
   playmat?: string;
-  /** How a custom ('url:') playmat image is framed on the mat. */
+  /** How a custom ('url:') or commander playmat image is framed on the mat. */
   playmatFrame?: PlaymatFrame;
   /**
    * Card-back ("sleeve") choice for cards this player owns: 'mtg' (the

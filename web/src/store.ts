@@ -47,6 +47,11 @@ export interface Prefs {
   playmatUrl?: string;
   /** Framing for the custom playmat URL (reset when the URL changes). */
   playmatFrame?: PlaymatFrame;
+  /**
+   * Framing for my commander-art playmat, tied to the art it was made for
+   * (a different commander starts unframed).
+   */
+  commanderFrame?: { art: string; frame: PlaymatFrame };
   /** My card backs: 'mtg' | 'playmat' | 'url:…'. Unset = 'mtg'. */
   sleeveStyle?: string;
   /** Last custom sleeve URL — kept even while another style is active. */

@@ -511,11 +511,14 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); }
   aspect-ratio: var(--crop-aspect);
   transform: translate(-50%, -50%);
 }
+/* Framed: the whole region fits the mat (contain) before the frame's zoom. */
+.playmat-img.cropped.contain { width: min(100cqw, 100cqh * var(--crop-aspect)); }
 /* A 60% black layer over every mat (pattern, commander art, custom image):
    cards — especially sleeves that match the mat — stand off it. */
 /* Preferences: live, draggable preview of my mat's framing. */
 .playmat-framer {
   position: relative;
+  container-type: size;
   overflow: hidden;
   background: #000;
   border: 2px solid var(--panel-border);

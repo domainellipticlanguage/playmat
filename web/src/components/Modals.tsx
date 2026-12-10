@@ -4,7 +4,7 @@ import { deckSizeWarning, newGuid, parseDecklist } from '@playmat/shared';
 import { useGame } from '../store';
 import { useUI, type ModalState } from '../uiStore';
 import * as actions from '../actions';
-import { cardArtUrl, cardSearchText, deckColorIdentity, isCreatureNow, manaSymbolUrl, printedPT } from '../cards';
+import { cardArtUrl, cardSearchText, commanderArt, deckColorIdentity, isCreatureNow, manaSymbolUrl, printedPT } from '../cards';
 import { cropBackground, parseArtCrop } from '../art';
 import { PLAYER_PALETTE, paletteColor } from '../colors';
 import { resolveDeckByNames, resolveByIds, searchTokens, toPoolCard, type ScryfallCard } from '../scryfall';
@@ -459,13 +459,17 @@ function PlaymatFramer({
   const [fillZoom, setFillZoom] = useState<number | null>(null);
   useEffect(() => {
     setFillZoom(null);
+    // A cropped image (custom commander art) is framed as just its crop.
+    const { url: src, crop } = parseArtCrop(url);
     const img = new Image();
     img.onload = () => {
-      const cover = Math.max(matW / img.naturalWidth, matH / img.naturalHeight);
-      const contain = Math.min(matW / img.naturalWidth, matH / img.naturalHeight);
+      const iw = img.naturalWidth * (crop?.w ?? 1);
+      const ih = img.naturalHeight * (crop?.h ?? 1);
+      const cover = Math.max(matW / iw, matH / ih);
+      const contain = Math.min(matW / iw, matH / ih);
       setFillZoom(cover / contain);
     };
-    img.src = url;
+    img.src = src;
   }, [url, matW, matH]);
   // Editing an unframed mat starts from exactly what it shows now.
   const current: PlaymatFrame | undefined = frame ?? (fillZoom ? { x: 0, y: 0, zoom: fillZoom } : undefined);
@@ -1363,6 +1367,7 @@ function PrefsModal({ onClose }: { onClose: () => void }) {
   const hasCommander = Object.values(pool).some(
     (p) => p.ownerId === session?.playerId && p.commander
   );
+  const myCommanderArt = session ? commanderArt(pool, session.playerId) : undefined;
   const matChoice = prefs.playmatStyle?.startsWith('url:')
     ? 'url'
     : prefs.playmatStyle ?? 'color';
@@ -1433,6 +1438,14 @@ function PrefsModal({ onClose }: { onClose: () => void }) {
           url={prefs.playmatStyle.slice(4)}
           frame={prefs.playmatFrame}
           onChange={(f) => setPrefs({ playmatFrame: f })}
+          onCommit={publishIdentity}
+        />
+      )}
+      {matChoice === 'commander' && myCommanderArt && (
+        <PlaymatFramer
+          url={myCommanderArt}
+          frame={prefs.commanderFrame?.art === myCommanderArt ? prefs.commanderFrame.frame : undefined}
+          onChange={(frame) => setPrefs({ commanderFrame: { art: myCommanderArt, frame } })}
           onCommit={publishIdentity}
         />
       )}

@@ -106,7 +106,7 @@ export function cardArtUrl(pool: PoolCard | undefined): string | undefined {
 // Card backs ask for the playmat once per rendered card back, so memoize the
 // pool scan per pool object (the store replaces the object on any change).
 const commanderArtCache = new WeakMap<Record<string, PoolCard>, Map<string, string | undefined>>();
-function commanderArt(pool: Record<string, PoolCard>, ownerId: string): string | undefined {
+export function commanderArt(pool: Record<string, PoolCard>, ownerId: string): string | undefined {
   let byOwner = commanderArtCache.get(pool);
   if (!byOwner) commanderArtCache.set(pool, (byOwner = new Map()));
   if (!byOwner.has(ownerId)) {
