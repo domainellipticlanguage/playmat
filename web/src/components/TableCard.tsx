@@ -267,7 +267,21 @@ export const TableCard = memo(function TableCard({
         <div className="counter-badges">
           {/* Commander tax rides along on the card but isn't a counter on the permanent. */}
           {Object.entries(card.counters).filter(([label]) => label !== 'tax').map(([label, n]) => (
-            <span key={label} className="counter-badge">
+            <span
+              key={label}
+              className={`counter-badge${spectator ? '' : ' clickable'}`}
+              title={spectator ? undefined : `Click +1 · shift-click −1 ${label}`}
+              // The badge is a stepper, not a handle: no drag, pan or select.
+              onPointerDown={spectator ? undefined : (e) => e.stopPropagation()}
+              onClick={
+                spectator
+                  ? undefined
+                  : (e) => {
+                      e.stopPropagation();
+                      actions.setCounter(card.guid, label, n + (e.shiftKey ? -1 : 1));
+                    }
+              }
+            >
               {label === '+1/+1' || label === '-1/-1' ? `${n > 0 ? '' : ''}${label} ×${n}` : `${label}: ${n}`}
             </span>
           ))}

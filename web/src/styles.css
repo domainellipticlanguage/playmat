@@ -332,6 +332,8 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); }
   padding: 2px 12px;
   white-space: nowrap;
 }
+.counter-badge.clickable { pointer-events: auto; cursor: pointer; user-select: none; }
+.counter-badge.clickable:hover { border-color: var(--accent); }
 .pt-badge {
   position: absolute;
   right: 6px;
