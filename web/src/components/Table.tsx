@@ -96,6 +96,19 @@ export function Table() {
           const at = actions.autoPlayPosition(guid, e.shiftKey);
           actions.playFromHand(guid, at.x, at.y, e.shiftKey);
         }
+      } else if (e.key === 'g' || e.key === 'G') {
+        // Hovered card to its owner's graveyard — the whole selection if the
+        // hovered card is part of it.
+        const guid = under('[data-guid]')?.dataset.guid;
+        const st = useGame.getState();
+        const c = guid ? st.cards[guid] : undefined;
+        if (!guid || !c || c.die || c.zone === 'graveyard') return;
+        const guids = st.selection.includes(guid) ? st.selection : [guid];
+        const moving = guids.filter((g) => st.cards[g] && !st.cards[g].die && st.cards[g].zone !== 'graveyard');
+        actions.withUndo(moving.length > 1 ? `move ${moving.length} cards` : 'to graveyard', () => {
+          for (const g of moving) actions.moveCard(g, { zone: 'graveyard' });
+        });
+        if (moving.length > 1) st.setSelection([]);
       } else if (e.key === 'u' || e.key === 'U') actions.untapAll();
       else if (e.key === 't' || e.key === 'T') {
         const sel = useGame.getState().selection;
