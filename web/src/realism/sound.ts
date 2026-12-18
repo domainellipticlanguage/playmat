@@ -7,7 +7,7 @@
  */
 import { useGame } from '../store';
 
-export type Noise = 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic' | 'scratch';
+export type Noise = 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic' | 'scratch' | 'pong';
 
 interface Ring {
   /** Pitch of the lowest partial, and the rest as multiples of it. */
@@ -24,6 +24,7 @@ interface Ring {
 const STRUCK: Partial<Record<Noise, Ring>> = {
   die: { hz: 1500, partials: [1, 1.83, 2.71], ring: 0.028, knock: 0.9, knockHz: 3200, gain: 0.5 },
   coin: { hz: 3900, partials: [1, 1.52, 2.36], ring: 0.2, knock: 0.2, knockHz: 6000, gain: 0.26 },
+  pong: { hz: 1150, partials: [1, 2.1, 3.4], ring: 0.022, knock: 0.35, knockHz: 1700, gain: 0.5 },
   plastic: { hz: 820, partials: [1, 1.7, 2.9], ring: 0.035, knock: 0.7, knockHz: 1900, gain: 0.4 },
   glass: { hz: 1750, partials: [1, 2.32, 4.25], ring: 0.22, knock: 0.3, knockHz: 5200, gain: 0.34 },
   wineglass: { hz: 1180, partials: [1, 2.41, 4.4, 6.7], ring: 0.95, knock: 0.15, knockHz: 5500, gain: 0.28 },

@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import type { CardState } from '@playmat/shared';
 import { useGame } from '../store';
 import { CARD_H, CARD_W, TABLE, type ViewTransform } from '../view';
-import { CARVE_PX, drawCuts, pathOf, setCarveCanvas } from './carve';
+import { CARVE_PX, CUT_LAYERS, drawCuts, joined, setCarveCanvas, slit } from './carve';
 import type { Engine } from './engine';
 import { drawRings } from './rings';
 import { engineHooks, onFloor, useRealism, dryingSince } from './sync';
@@ -125,13 +125,17 @@ export function CarvedTable() {
 export function CardCuts({ guid, side }: { guid: string; side: string }) {
   const running = useRunning();
   const all = useRealism((s) => s.cuts);
-  if (!running) return null;
   const mine = all.filter((c) => c.on === guid);
-  if (!mine.length) return null;
-  const d = mine.filter((c) => c.side === side).map((c) => pathOf(c.pts)).join('');
+  // Drawing a slit takes some working out; a card is rendered often.
+  const key = mine.map((c) => c.id).join();
+  const layers = useMemo(() => {
+    const lines = joined(mine.filter((c) => c.side === side));
+    return CUT_LAYERS.map(([name, wide, rough]) => [name, lines.map((pts) => slit(pts, wide, rough)).join('')]);
+  }, [key, side]);
+  if (!running || !mine.length) return null;
   return (
     <svg className="card-cuts" viewBox={`0 0 ${CARD_W} ${CARD_H}`}>
-      {['lip', 'core', 'slit'].map((k) => (
+      {layers.map(([k, d]) => (
         <g key={k} className={k}>
           <path d={d} />
           <path className="live" />

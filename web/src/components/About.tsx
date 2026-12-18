@@ -69,6 +69,17 @@ export function About() {
           Coast. Playmat is not produced by or endorsed by Wizards of the Coast or Scryfall.
         </p>
         <p>
+          Some of the cats in realistic mode are{' '}
+          <a href="https://commons.wikimedia.org/wiki/File:Weibliche_Britisch_Kurzhaar_will_Futter_C1277_MIAUEN.wav" target="_blank" rel="noreferrer">
+            a British Shorthair recorded by PantheraLeo1359531
+          </a>
+          , cut up under{' '}
+          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">
+            CC BY 4.0
+          </a>
+          .
+        </p>
+        <p>
           The code lives at{' '}
           <a href="https://github.com/domainellipticlanguage/playmat" target="_blank" rel="noreferrer">
             github.com/domainellipticlanguage/playmat

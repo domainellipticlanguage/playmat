@@ -63,7 +63,7 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
     { label: 'Put a soft drink here', children: put('drink', at, true) },
     { label: 'Put a smokeable here', children: put('smoke', at) },
     { label: 'Put a snack here', children: [...put('food', at), ...put('tool', at)] },
-    ...put('gear', at).map((i) => ({ ...i, label: 'Put a pocket knife here' })),
+    ...put('gear', at).map((i) => ({ ...i, label: `Put ${i.label.includes('🏓') ? 'a ping pong ball' : 'a pocket knife'} here` })),
     { label: 'Put a cat here', keepOpen: true, action: () => spawn('cat', inside(at)) },
   ];
 }

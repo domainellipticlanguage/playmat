@@ -1,7 +1,7 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
-export type Shape = 'bottle' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
-  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'grinder' | 'bud' | 'cat';
+export type Shape = 'bottle' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'bud' | 'cat';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -73,6 +73,7 @@ export const PROPS: Record<string, PropKind> = {
   rum: { label: '🥃 Tumbler of rum', noun: 'a tumbler of rum', shape: 'tumbler', liquid: 'rum', group: 'drink', proof: 0.5, burns: 30, spirit: 0.6 },
   everclear: { label: '🔥 Shot of Everclear', noun: 'a shot of Everclear', shape: 'shot', liquid: 'everclear', group: 'drink', proof: 0.9, burns: 22, spirit: 1 },
   wine: { label: '🍷 Glass of red wine', noun: 'a glass of red wine', shape: 'wine', liquid: 'wine', group: 'drink', proof: 0.35 },
+  solo: { label: '🥤 Red Solo cup', noun: 'a red Solo cup', shape: 'solo', liquid: 'lager', group: 'drink', proof: 0.2 },
   cola: { label: '🥤 Can of cola', noun: 'a cola', shape: 'can', liquid: 'cola', brand: ['Mox', 'COLA'], paint: ['#b3121d', '#ffffff'], group: 'drink', soft: true },
   orange: { label: '🍊 Bottle of orange soda', noun: 'an orange soda', shape: 'soda', liquid: 'orange', brand: ['Fireball', 'ORANGE'], paint: ['#ee7410', '#fff6d8'], group: 'drink', soft: true },
   lime: { label: '🍋 Can of lemon-lime', noun: 'a lemon-lime', shape: 'can', liquid: 'lime', brand: ['Giant', 'LEMON-LIME'], paint: ['#1f8a3c', '#f4f06a'], group: 'drink', soft: true },
@@ -95,6 +96,7 @@ export const PROPS: Record<string, PropKind> = {
   d20: { label: '🎲 d20', noun: 'a d20', shape: 'd20', group: 'dice' },
   cat: { label: '🐈 Cat', noun: 'a cat', shape: 'cat', group: 'pet', puff: 'Pet it' },
   knife: { label: '🔪 Pocket knife', noun: 'a pocket knife', shape: 'knife', group: 'gear' },
+  pong: { label: '🏓 Ping pong ball', noun: 'a ping pong ball', shape: 'pong', group: 'gear', burns: 4 },
   napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool', burns: 6 },
 };
 

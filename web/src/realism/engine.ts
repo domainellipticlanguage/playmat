@@ -107,7 +107,29 @@ interface Whim {
 }
 
 /** Where something was spilled, in table units, and how strong it was. */
-interface Puddle { x: number; y: number; proof: number }
+interface Puddle {
+  x: number;
+  y: number;
+  proof: number;
+  /** How much has gone in, and how much of it would burn (and how blue). */
+  much: number;
+  spirit: number;
+  /** Which fire it's part of, and since when. */
+  fire?: string;
+  lit: number;
+  /** Where it's still wet, for flames to stand on. */
+  spots: [number, number][];
+}
+
+/** A puddle that's alight goes by the place it was lit. Everyone works out the
+ * rest of it from there. */
+const spillFire = (x: number, y: number): string => `spill:${Math.round(x)}:${Math.round(y)}`;
+const spillAt = (id: string): { x: number; y: number } | null => {
+  const [, x, y] = /^spill:(-?\d+):(-?\d+)$/.exec(id) ?? [];
+  return x ? { x: Number(x), y: Number(y) } : null;
+};
+/** Thinned with much else, it won't. */
+const BURNABLE = 0.4;
 
 interface Die {
   kind: string;
@@ -118,6 +140,10 @@ interface Die {
   q: THREE.Quaternion;
   /** How it lies showing `value`. */
   flat: THREE.Quaternion;
+  /** The glass it's in. */
+  cup: Prop | null;
+  /** How high up it was when it came to rest, if I saw. */
+  from: number;
   /** Just landed: give the game's own record until then to catch up. */
   until: number;
   lifted: boolean;
@@ -129,6 +155,8 @@ interface Die {
 }
 
 interface Hold {
+  /** A ball: how far up it's held. */
+  raise: number;
   prop: Prop;
   pointerId: number;
   /** Where the pointer is, viewport-local. */
@@ -201,7 +229,7 @@ const FULL_RING_MS = 90_000;
 /** What it sounds like when it hits something. Snacks don't. */
 const SOUNDS: Partial<Record<Shape, Noise>> = {
   bottle: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', shot: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
-  lighter: 'plastic', knife: 'metal', soda: 'plastic', bowl: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin',
+  lighter: 'plastic', knife: 'metal', pong: 'pong', soda: 'plastic', solo: 'plastic', bowl: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin',
 };
 /** Goes to pieces on the floor. */
 const BREAKS = new Set<Shape>(['bottle', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl']);
@@ -236,7 +264,10 @@ export class Engine {
   /** How long the lighter has been held to each thing. */
   private heating = new Map<string, number>();
   private puddles: Puddle[] = [];
+  /** Things in drinks. */
+  private readonly wading = new WeakSet<Prop>();
   private flares: Flare[] = [];
+  private lastBlaze = 0;
   /** My cards that have just been put somewhere new, and when. */
   private setDown = new Set<string>();
   private setDownAt = 0;
@@ -514,7 +545,17 @@ export class Engine {
         const c = RAPIER.ColliderDesc.convexHull(hull);
         // Cats slip past each other: none would ever give way.
         if (model.cat) c?.setCollisionGroups(0x0002fffd);
-        if (c) this.world.createCollider(c.setDensity(model.density).setFriction(model.friction).setRestitution(model.bounce).setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), body);
+        if (model.mass) c?.setMass(model.mass / model.hulls.length);
+        else c?.setDensity(model.density);
+        if (c) this.world.createCollider(c.setFriction(model.friction).setRestitution(model.bounce).setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), body);
+      }
+      if (model.ball) {
+        // Or it would roll for ever.
+        body.setLinearDamping(0.25);
+        body.setAngularDamping(1.2);
+        this.world.createCollider(
+          RAPIER.ColliderDesc.ball(model.ball).setDensity(model.density).setFriction(model.friction).setRestitution(model.bounce)
+            .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Max).setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), body);
       }
       if (model.ballast) {
         const { z, r } = model.ballast;
@@ -663,6 +704,7 @@ export class Engine {
       }
       // Past 20 it's a counter, not a die.
       if (kind === 'round' || c.die.value < 1) continue;
+      const fresh = !d;
       if (!d) d = this.layDie(guid, kind, c.die.value, new THREE.Vector3(c.x / 100, -c.y / 100, 0));
       if (landing) continue;
       if (d.value !== c.die.value) {
@@ -683,6 +725,13 @@ export class Engine {
         }
       }
       d.goal.set(x / 100, -y / 100, d.model.half);
+      if (d.lifted) {
+        d.from = Infinity;
+        d.cup = null;
+      } else this.perch(d);
+      if (fresh) d.p.copy(d.goal);
+      // Lying in a glass, it goes by the glass, and doesn't push at it.
+      for (let i = 0; i < d.body.numColliders(); i++) if (d.body.collider(i).isEnabled() === !!d.cup) d.body.collider(i).setEnabled(!d.cup);
       shown.push(guid);
     }
 
@@ -721,6 +770,72 @@ export class Engine {
       d.model.object.quaternion.copy(d.q);
     });
     for (const guid of loose) this.setRolling(guid, undefined, undefined, LIFT);
+  }
+
+  /** Over a glass, a die lies in it, or failing that on it; not in the table
+   * underneath. (Unless it was there first, and the glass came down on it.) */
+  private perch(d: Die): void {
+    if (d.cup && this.entities.get(d.cup.rec.id) !== d.cup) d.cup = null;
+    const all = [...this.entities.values()];
+    if (d.cup) all.unshift(d.cup);
+    for (const e of all) {
+      const v = e.model.vessel;
+      if (!v) continue;
+      const { x, y, z } = e.shownP;
+      const off = Math.hypot(d.goal.x - x, d.goal.y - y);
+      // Already in it: it takes more than a knock to get it out.
+      const still = d.cup === e && off < v.cup!.r + 1.5;
+      if (!still && 1 - 2 * (e.shownQ.x ** 2 + e.shownQ.y ** 2) < 0.95) continue;
+      const inside = still || (!!v.cup && d.model.radius * 0.9 < v.cup.r && off < v.cup.r);
+      if (!still && (off > (inside ? v.cup!.r : v.lipR) || d.from < z + v.zBase + 0.15)) continue;
+      d.goal.z = z + v.zLip + d.model.half + 0.02;
+      d.cup = inside ? e : null;
+      if (!inside) return;
+      // As far down as it's wide enough.
+      const { wall } = v.cup!;
+      const [low, low1] = wall;
+      const t = THREE.MathUtils.clamp((d.model.radius - low[0]) / (low1[0] - low[0]), 0, 1);
+      d.goal.z = z + low[1] + t * (low1[1] - low[1]) + d.model.half + 0.02;
+      const room = Math.max(0, low[0] - d.model.radius);
+      if (off > room) d.goal.set(x + ((d.goal.x - x) * room) / off, y + ((d.goal.y - y) * room) / off, d.goal.z);
+      return;
+    }
+    d.cup = null;
+  }
+
+  /** The glass something is in, if it's in one. */
+  private glassAround(p: { x: number; y: number; z: number }, self: Prop): Prop | null {
+    for (const o of this.entities.values()) {
+      const v = o.model.vessel;
+      if (!v?.cup || o === self || Math.hypot(p.x - o.shownP.x, p.y - o.shownP.y, p.z - o.shownP.z) > o.model.radius) continue;
+      const q = tmpV.set(p.x, p.y, p.z).sub(o.shownP).applyQuaternion(tmpQ.copy(o.shownQ).invert());
+      if (Math.hypot(q.x, q.y) < v.cup.r + 0.1 && q.z > v.cup.z - 0.1 && q.z < v.zLip) return o;
+    }
+    return null;
+  }
+
+  /** What's in a drink sinks, or bobs. */
+  private steep(e: Prop, dt: number): void {
+    const p = e.body.translation();
+    const glass = this.glassAround(p, e);
+    const { vessel } = glass?.model ?? {};
+    const was = this.wading.has(e);
+    const r = e.model.ball ?? e.model.half;
+    const under = glass && vessel && glass.rec.fill > 0.02 ? glass.shownP.z + vessel.zEmpty + glass.rec.fill * (vessel.zFull - vessel.zEmpty) - (p.z - r) : 0;
+    if (under <= 0) {
+      if (under < -0.5 || !glass) this.wading.delete(e);
+      return;
+    }
+    const v = e.body.linvel();
+    if (!was) {
+      this.wading.add(e);
+      if (v.z < -4) play('bubble', Math.min(1, -v.z / 25), this.pan(p.x, p.y));
+    }
+    const deep = Math.min(1, under / (2 * r));
+    const drag = Math.exp(-dt * 7 * deep);
+    // A ball full of air floats with a third of it in the beer.
+    const up = e.model.ball ? GRAVITY * 3 * deep : GRAVITY * 0.35;
+    e.body.setLinvel({ x: v.x * drag, y: v.y * drag, z: (v.z + up * dt) * drag }, true);
   }
 
   /** Set a die on top of any it's squarely over. True if it's stuck in one. */
@@ -772,7 +887,7 @@ export class Engine {
       if (c) this.world.createCollider(c.setFriction(model.friction), body);
     }
     const d: Die = {
-      kind, value, model, body, p, q: flat.clone(), flat, until: 0, lifted: false, goal: p.clone(), clashAt: 0, mineAt: -Infinity,
+      kind, value, model, body, p, q: flat.clone(), flat, until: 0, lifted: false, cup: null, from: Infinity, goal: p.clone(), clashAt: 0, mineAt: -Infinity,
     };
     this.dice.set(guid, d);
     this.scene.add(model.object);
@@ -847,6 +962,7 @@ export class Engine {
       const f = e.model.faces!.find((x) => x.value === value)!;
       const flat = new THREE.Quaternion().setFromUnitVectors(f.normal.clone().applyQuaternion(e.shownQ), UP).multiply(e.shownQ);
       const d = this.layDie(die, e.rec.kind, value, e.shownP, flat);
+      d.from = e.shownP.z;
       d.until = performance.now() + 1500;
       this.wake(1600);
     }
@@ -890,10 +1006,12 @@ export class Engine {
     }
     // Dice only once they're about to be hit: a near miss shouldn't wake them.
     const near = (self ? this.footprint(self) : 1.6) + 0.95;
+    if (this.flippedUntil) return;
     for (const [guid, d] of this.dice) {
-      if (d.lifted || p.z - (self ? self.model.half : 0) > 1.4) continue;
+      if (d.lifted || (p.z - (self ? self.model.half : 0) > 1.4 && d.cup !== self)) continue;
       // A coin sits through a nudge, or a handful of them keep each other awake for good.
-      if (d.kind === 'coin' && speed < 3) continue;
+      // Nor anything in a glass that only shivers.
+      if ((d.kind === 'coin' || (d.cup && d.cup === self)) && speed < 3) continue;
       if (Math.hypot(p.x - d.p.x, p.y - d.p.y) < near) this.setRolling(guid);
     }
   }
@@ -908,6 +1026,9 @@ export class Engine {
       const v = e.body.linvel();
       return e.whim.mode === 'idle' && performance.now() - e.whim.since > 500 && Math.hypot(v.x, v.y, v.z) < 1;
     }
+    // In a glass that's going somewhere, it's going too.
+    const glass = e.model.vessel ? null : this.glassAround(e.body.translation(), e);
+    if (glass && glass.rec.state !== RESTING) return false;
     if (e.rec.state !== RESTING) return e.body.isSleeping() || e.stillFor >= 0.35 || ((!e.model.faces || e.rec.kind === 'coin') && e.post.for > (e.model.faces ? 0.6 : 1.2));
     // Once announced, it's at rest until it has visibly gone somewhere.
     const p = e.body.translation();
@@ -930,6 +1051,7 @@ export class Engine {
     for (const e of this.entities.values()) {
       if (this.mine(e)) {
         if (e.body.isSleeping()) continue;
+        if (!e.model.vessel && !e.whim && this.hold?.prop !== e) this.steep(e, dt);
         const v = e.body.linvel();
         const speed = Math.hypot(v.x, v.y, v.z);
         if (speed > 0.4 || this.hold?.prop === e) this.claimAround(e.body.translation(), e.model.radius + speed * 0.05 + 0.1, e, this.hold?.prop === e ? Infinity : speed);
@@ -1037,7 +1159,7 @@ export class Engine {
         const state = this.hold?.prop === e ? HELD : this.still(e) ? RESTING : MOVING;
         if (state === RESTING && e.rec.state !== RESTING) {
           const die = dieOf(e.rec.id);
-          if (die && e.nudges < 4 && this.reading(e.model, e.shownQ).up < 0.985) {
+          if (die && e.nudges < 4 && !this.glassAround(e.shownP, e) && this.reading(e.model, e.shownQ).up < 0.985) {
             // Cocked: leaning on something. Give it a tap.
             e.nudges++;
             e.stillFor = 0;
@@ -1063,6 +1185,7 @@ export class Engine {
       }
     }
     if (fell.length) {
+      const put: THREE.Vector3[] = [];
       for (const e of fell) {
         const it = PROPS[e.rec.kind].noun;
         const die = dieOf(e.rec.id);
@@ -1071,6 +1194,8 @@ export class Engine {
         else if (die) {
           if (e.rolling) actions.logNote(`threw ${it} clean off the table`);
           e.rolling = false;
+          e.shownP.copy(this.pickUp(e, put));
+          put.push(e.shownP);
           this.landed(e, die, useGame.getState().cards[die]?.die?.value ?? 1);
         }
       }
@@ -1238,8 +1363,11 @@ export class Engine {
       const c = THREE.MathUtils.clamp;
       this.fluid?.splat({ x, y, amount: d.amount, vx: c(d.v.x / 25, -1, 1), vy: c(-d.v.y / 25, -1, 1), absorb: d.absorb });
       const old = this.puddles.find((s) => Math.hypot(s.x - x, s.y - y) < 120);
-      if (old) old.proof = Math.max(old.proof, d.proof);
-      else if (this.puddles.push({ x, y, proof: d.proof }) > 60) this.puddles.shift();
+      if (old) {
+        old.proof = Math.max(old.proof, d.proof);
+        old.spirit = (old.spirit * old.much + d.spirit * d.amount) / (old.much + d.amount);
+        old.much += d.amount;
+      } else if (this.puddles.push({ x, y, proof: d.proof, much: d.amount, spirit: d.spirit, lit: 0, spots: [] }) > 60) this.puddles.shift();
       if (!this.fluid && d.mine) {
         const color = d.absorb.map((a) => Math.exp(-a));
         this.soak((a, b) => (Math.hypot(a - x, b - y) < 60 ? color : null));
@@ -1247,6 +1375,111 @@ export class Engine {
       return false;
     });
     this.busyUntil = Math.max(this.busyUntil, now + 300);
+  }
+
+  /** The nearest puddle that would burn. It runs some way from where it fell. */
+  private burnable(x: number, y: number): Puddle | null {
+    let best: Puddle | null = null;
+    let near = 350;
+    for (const s of this.puddles) {
+      const d = Math.hypot(s.x - x, s.y - y);
+      if (!s.fire && s.spirit > BURNABLE && d < near) [best, near] = [s, d];
+    }
+    return best;
+  }
+
+  /** Flame, meet puddle. True if it took. */
+  private touchOff(x: number, y: number): boolean {
+    const p = this.burnable(x, y);
+    if (!p) return false;
+    this.light([spillFire(p.x, p.y)]);
+    return true;
+  }
+
+  /** Burning puddles: it runs from one patch to the next, stands wherever it's
+   * still wet, and burns the liquid off. False once it's all gone. */
+  private burnSpill(id: string, from: { x: number; y: number }, now: number, out: Source[]): boolean {
+    const mine = this.puddles.filter((s) => s.fire === id);
+    for (const s of this.puddles) {
+      if (s.fire || s.spirit <= BURNABLE) continue;
+      const near = (o: { x: number; y: number }, d: number) => Math.hypot(o.x - s.x, o.y - s.y) < d;
+      if (!(mine.length ? mine.some((o) => now - o.lit > 220 && near(o, 260)) : near(from, 160))) continue;
+      s.fire = id;
+      s.lit = now;
+      s.spots = [];
+      for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) if (Math.hypot(i, j) < 4.5) s.spots.push([s.x + i * 50, s.y + j * 50]);
+      mine.push(s);
+    }
+    const wet = mine.flatMap((s) => {
+      const up = Math.min(1, (now - s.lit) / 500);
+      return s.spots.map(([x, y]) => ({ x, y, up, blue: s.spirit }));
+    });
+    // A different few each time: the flames wander over it.
+    for (let i = 0; i < Math.min(14, wet.length); i++) {
+      const s = wet[Math.floor(Math.random() * wet.length)];
+      out.push({ x: s.x + (Math.random() - 0.5) * 50, y: s.y + (Math.random() - 0.5) * 50, r: 34, heat: (0.45 + Math.random() * 0.35) * s.up, smoke: 0, blue: s.blue });
+    }
+    return wet.length > 0;
+  }
+
+  /** Somebody picks it up off the floor: where they put it. Well in from the
+   * edge and clear of everything, or a heap of them pushes itself off again. */
+  private pickUp(e: Prop, others: THREE.Vector3[]): THREE.Vector3 {
+    const edge = TABLE / 100 - 2.5;
+    const c = THREE.MathUtils.clamp;
+    const x = c(e.shownP.x, 2.5, edge);
+    const y = c(e.shownP.y, -edge, -2.5);
+    const taken = [
+      ...others.map((p) => ({ p, r: 1.1 })),
+      ...[...this.dice.values()].map((d) => ({ p: d.goal, r: d.model.radius })),
+      ...[...this.entities.values()].filter((o) => o !== e && o.shownP.z > -1).map((o) => ({ p: o.shownP, r: o.model.radius })),
+    ];
+    for (let ring = 0; ring < 14; ring++) {
+      const n = Math.max(1, ring * 6);
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const at = new THREE.Vector3(x + Math.cos(a) * ring * 0.9, y + Math.sin(a) * ring * 0.9, e.model.half);
+        if (at.x < 2.5 || at.x > edge || at.y > -2.5 || at.y < -edge) continue;
+        if (taken.every(({ p, r }) => Math.hypot(p.x - at.x, p.y - at.y) > r + e.model.radius + 0.5)) return at;
+      }
+    }
+    return new THREE.Vector3(x, y, e.model.half);
+  }
+
+  /** Now and then: what's left of it, and what it has got hold of. */
+  private tendSpills(now: number): void {
+    const lit = this.puddles.filter((s) => s.fire);
+    const { fires } = useRealism.getState();
+    for (const s of lit) if (!fires[s.fire!]) s.fire = undefined;
+    if (this.fluid) this.fluid.blaze = lit.filter((s) => s.fire).map((s) => [s.x, s.y, 250]);
+    if (!lit.length || now - this.lastBlaze < 250) return;
+    this.lastBlaze = now;
+    const look = (at: ((x: number, y: number) => unknown) | null) => {
+      if (this.dead) return;
+      for (const s of lit) s.spots = s.spots.filter(([x, y]) => (at ? at(x, y) : now - s.lit < 5000));
+      this.puddles = this.puddles.filter((s) => !s.fire || s.spots.length);
+      const caught: string[] = [];
+      const soaked: string[] = [];
+      const { fires: going, stains } = useRealism.getState();
+      for (const s of lit) {
+        if (!s.fire || !this.myFires.has(s.fire) || now - s.lit < 700) continue;
+        for (const o of this.entities.values()) {
+          if (PROPS[o.rec.kind].burns && !going[o.rec.id] && !o.model.vessel && o.shownP.z < 1 && s.spots.some(([x, y]) => Math.hypot(o.shownP.x * 100 - x, -o.shownP.y * 100 - y) < o.model.radius * 80)) caught.push(o.rec.id);
+        }
+        for (const c of Object.values(useGame.getState().cards)) {
+          if (c.zone !== 'battlefield' || c.die || going[c.guid] || stains[c.guid]?.burnt) continue;
+          const { w, h } = this.cardSize(c.guid);
+          if (!s.spots.some(([x, y]) => Math.abs(c.x - x) < w / 2 && Math.abs(c.y - y) < h / 2)) continue;
+          caught.push(c.guid);
+          // Soaked, yes, but in this.
+          if (stains[c.guid]?.wet) soaked.push(c.guid);
+        }
+      }
+      if (soaked.length) stain('clean', [...new Set(soaked)]);
+      if (caught.length) this.light([...new Set(caught)]);
+    };
+    if (this.fluid?.present) void this.fluid.sample().then(look).catch(() => undefined);
+    else look(this.fluid ? () => false : null);
   }
 
   /** Is there a flame right here? */
@@ -1263,6 +1496,7 @@ export class Engine {
     if (old) old.until = until;
     else if (this.flares.push({ x, y, blue: d.spirit, until }) > 40) this.flares.shift();
     if (!d.mine) return;
+    this.touchOff(x, y);
     const { fires, stains } = useRealism.getState();
     const caught: string[] = [];
     for (const o of this.entities.values()) {
@@ -1439,7 +1673,13 @@ export class Engine {
     let flame: { x: number; y: number } | null = null;
     const done: string[] = [];
     const charred: string[] = [];
+    this.tendSpills(now);
     for (const id in fires) {
+      const spill = spillAt(id);
+      if (spill) {
+        if (!this.burnSpill(id, spill, now, out)) done.push(id);
+        continue;
+      }
       const e = this.entities.get(id);
       const c = cards[id];
       if (!e && c?.zone !== 'battlefield') {
@@ -1635,6 +1875,18 @@ export class Engine {
         };
       }
     }
+    const { x, y } = tip;
+    if (!target && this.burnable(x, y)) {
+      target = {
+        id: 'spill', need: 0.35,
+        go: () => {
+          const ok = () => !this.dead && this.touchOff(x, y) && actions.logNote('set the spill on fire');
+          // Near it isn't in it.
+          if (this.fluid) void this.fluid.sample().then((at) => at(x, y) && ok()).catch(() => undefined);
+          else ok();
+        },
+      };
+    }
     const was = target ? this.heating.get(target.id) ?? 0 : 0;
     this.heating.clear();
     if (!target) return;
@@ -1664,11 +1916,13 @@ export class Engine {
       const e = this.entities.get(id);
       // A glass keeps it to itself, until it's tipped over.
       if (e?.model.vessel) continue;
+      if (spillAt(id)) continue;
       const at = e || !cards[id] ? null : this.cardAt(id);
       const x = e ? e.shownP.x * 100 : at?.x;
       const y = e ? -e.shownP.y * 100 : at?.y;
       if (x == null || y == null) continue;
       const r = e ? { w: e.model.radius * 120, h: e.model.radius * 120 } : this.cardSize(id);
+      for (const s of this.puddles) if (!s.fire && Math.abs(s.x - x) < r.w / 2 + 90 && Math.abs(s.y - y) < r.h / 2 + 90 && this.touchOff(s.x, s.y)) break;
       for (const o of this.entities.values()) {
         if (!PROPS[o.rec.kind].burns || fires[o.rec.id] || (o.model.vessel && o.rec.fill < 0.05) || Math.random() > 0.3) continue;
         const reach = o.model.radius * 60;
@@ -1694,7 +1948,8 @@ export class Engine {
       const c = e || !cards[id] ? null : this.cardAt(id);
       const x = e ? e.shownP.x : c ? c.x / 100 : Infinity;
       const y = e ? e.shownP.y : c ? -c.y / 100 : Infinity;
-      if (Math.hypot(p.x - x, p.y - y) < (e ? e.model.radius + 0.4 : 1.7)) wet.push(id);
+      const spill = this.puddles.some((s) => s.fire === id && Math.hypot(s.x / 100 - p.x, -s.y / 100 - p.y) < 1);
+      if (spill || Math.hypot(p.x - x, p.y - y) < (e ? e.model.radius + 0.4 : 1.7)) wet.push(id);
     }
     douse(wet);
   }
@@ -1829,7 +2084,7 @@ export class Engine {
       low: e.model.vessel ? 1 - THREE.MathUtils.smoothstep(grip.z / e.model.half, -0.5, -0.2) : 0,
       offset: hand.clone().sub(this.onPlane(this.rayFrom(at), hand.z)).setZ(0),
       v: new THREE.Vector3(), a: new THREE.Vector3(),
-      tilt: 0, tipping: 0, moved: false, menuTimer: null,
+      tilt: 0, raise: 5, tipping: 0, moved: false, menuTimer: null,
     };
     if (ev.pointerType !== 'mouse') {
       this.hold.menuTimer = setTimeout(() => {
@@ -1856,6 +2111,7 @@ export class Engine {
   private steerHeld(h: Hold, dt: number): void {
     const { body, model } = h.prop;
     if (PROPS[h.prop.rec.kind].shape === 'knife') return this.steerKnife(h, dt);
+    if (model.ball) return this.steerBall(h);
     h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
     const low = h.tilt ? 0 : h.low;
     const free = h.moved ? low : 0;
@@ -1927,6 +2183,31 @@ export class Engine {
     body.setAngvel(angle < 1e-3 ? { x: 0, y: 0, z: 0 } : { x: spin.x, y: spin.y, z: spin.z }, true);
   }
 
+  /** A ball is for dropping and throwing: it's held up over the very spot the
+   * pointer is on, be that the table or the mouth of a glass. */
+  private steerBall(h: Hold): void {
+    const { body } = h.prop;
+    const ray = this.rayFrom(h.at);
+    let spot = this.onPlane(ray, 0);
+    let top = 0;
+    for (const e of this.entities.values()) {
+      const v = e.model.vessel;
+      if (!v || e === h.prop) continue;
+      const rim = e.shownP.z + v.zLip;
+      const at = this.onPlane(ray, rim);
+      if (rim < top || Math.hypot(at.x - e.shownP.x, at.y - e.shownP.y) > v.lipR) continue;
+      top = rim;
+      // Clear of the rim, if it fits: nobody means to balance it there.
+      const room = v.cup ? Math.max(0, v.cup.r - h.prop.model.radius) * 0.6 : 0;
+      spot = at.sub(e.shownP).setZ(0).clampLength(0, room).add(e.shownP);
+    }
+    const p = body.translation();
+    // Until it's been moved, it only comes up off the table.
+    const to = tmpV.set(h.moved ? spot.x : p.x, h.moved ? spot.y : p.y, top + h.raise).sub(p as THREE.Vector3);
+    h.v.copy(to.multiplyScalar(16).clampLength(0, 90));
+    body.setLinvel(h.v, true);
+  }
+
   private letGo(release: boolean): void {
     const h = this.hold;
     if (!h) return;
@@ -1938,6 +2219,13 @@ export class Engine {
     if (!release) return;
     const v = body.linvel();
     const speed = Math.hypot(v.x, v.y);
+    if (model.ball) {
+      // Dropped, it bounces; thrown, it goes up and over.
+      const c = speed < 7 ? 0 : Math.min(1, 38 / speed);
+      body.setLinvel({ x: v.x * c, y: v.y * c, z: c && 20 }, true);
+      body.setAngvel({ x: -v.y * c, y: v.x * c, z: 0 }, true);
+      return;
+    }
     if (speed < 7) {
       // Set down, not dropped. (Already falling over? Then it's too late.)
       const q = body.rotation();
@@ -1977,6 +2265,7 @@ export class Engine {
     useUI.getState().openCtxMenu({
       x, y,
       items: [
+        ...(e.model.ball ? [{ label: 'Bounce it', keepOpen: true, action: change(() => e.body.setLinvel({ x: 0, y: 0, z: 48 }, true)) }] : []),
         ...(puff ? [{ label: puff, keepOpen: true, action: () => this.takeHit(e) }] : []),
         ...(group === 'smoke' && e.rec.wear > 0 && !vessel && PROPS[e.rec.kind].shape === 'bowl' ? [{ label: 'Pack it again', action: worn(0) }] : []),
         ...(e.model.paperwork && e.rec.fill < 0.5 ? [{ label: 'Stub it out', action: refill(1) }] : []),
@@ -2067,7 +2356,8 @@ export class Engine {
     on('wheel', (e) => {
       if (!this.hold) return;
       mine(e);
-      this.hold.tilt = THREE.MathUtils.clamp(this.hold.tilt + e.deltaY * 0.004, -2.6, 2.6);
+      if (this.hold.prop.model.ball) this.hold.raise = THREE.MathUtils.clamp(this.hold.raise - e.deltaY * 0.02, 1, 14);
+      else this.hold.tilt = THREE.MathUtils.clamp(this.hold.tilt + e.deltaY * 0.004, -2.6, 2.6);
       this.wake();
     });
     on('contextmenu', (e) => {
@@ -2367,10 +2657,11 @@ export class Engine {
     };
     for (const id in useRealism.getState().fires) {
       const o = this.entities.get(id);
-      const c = o ? null : this.cardAt(id);
+      const c = o || spillAt(id) ? null : this.cardAt(id);
       if (o) consider({ x: o.shownP.x, y: o.shownP.y });
       else if (c) consider({ x: c.x / 100, y: -c.y / 100 });
     }
+    for (const s of this.puddles) if (s.fire) consider({ x: s.x / 100, y: -s.y / 100 });
     // A lighter counts for as long as it's lit, whoever is holding it.
     for (const o of this.entities.values()) {
       if (!o.lit) continue;

@@ -28,6 +28,7 @@ export interface Splat {
 
 const MAX_SPLATS = 512;
 const MAX_DISCS = 16;
+const MAX_BLAZE = 16;
 const TABLE = 2400;
 /** The wooden part (see Battlefield's surfaceInset). */
 const EDGE = 60 / TABLE;
@@ -90,6 +91,7 @@ const FLOW = `
 
 const MOVE = `
   precision highp float; varying vec2 uv_; uniform sampler2D flow; uniform float dry;
+  uniform vec4 blaze[${MAX_BLAZE}]; uniform int nBlaze;
   ${GROUND}
   vec4 from(vec2 q, int side) {
     vec4 f = texture2D(flow, q);
@@ -106,7 +108,13 @@ const MOVE = `
     s *= 1.0 - min(gone, 1.0);
     s += from(uv_ - vec2(px.x, 0.0), 0) + from(uv_ + vec2(px.x, 0.0), 1)
        + from(uv_ - vec2(0.0, px.y), 2) + from(uv_ + vec2(0.0, px.y), 3);
-    float keep = s.r > 0.0 ? max(0.0, s.r - dry) / s.r : 0.0;
+    // Burning off.
+    float off = dry;
+    for (int i = 0; i < ${MAX_BLAZE}; i++) {
+      if (i >= nBlaze) break;
+      if (distance(uv_, blaze[i].xy) < blaze[i].z) off = max(off, dry + blaze[i].w);
+    }
+    float keep = s.r > 0.0 ? max(0.0, s.r - off) / s.r : 0.0;
     keep *= 1.0 - 0.035 * napkin(uv_);
     s *= keep;
     gl_FragColor = s.r < 0.002 ? vec4(0.0) : min(s, vec4(60.0));
@@ -201,7 +209,7 @@ export class Fluid {
         depthTest: false, depthWrite: false, blending: THREE.NoBlending,
       });
     this.flowMat = pass(FLOW);
-    this.moveMat = pass(MOVE, { dry: { value: 0 } });
+    this.moveMat = pass(MOVE, { dry: { value: 0 }, blaze: { value: Array.from({ length: MAX_BLAZE }, () => new THREE.Vector4()) }, nBlaze: { value: 0 } });
     this.probeMat = pass(`varying vec2 uv_; uniform sampler2D depth; void main() { vec4 s = texture2D(depth, uv_); gl_FragColor = vec4(s.r * 0.5, exp(-s.gba / max(s.r, 0.001))); }`);
     this.leftMat = pass(`varying vec2 uv_; uniform sampler2D depth; void main() {
       float most = 0.0;
@@ -288,6 +296,9 @@ export class Fluid {
     return this.mesh.visible;
   }
 
+  /** Where it's on fire: [x, y, radius] in table units. */
+  blaze: [number, number, number][] = [];
+
   /** Milliseconds between steps once a puddle has settled. */
   static readonly IDLE_MS = 500;
   private drying = 0;
@@ -300,7 +311,7 @@ export class Fluid {
    */
   step(now: number, walls: [number, number, number][], mops: [number, number, number][], busy: boolean): void {
     if (!this.mesh.visible && !this.queue.length) return;
-    const lively = this.lively(now) || busy;
+    const lively = this.lively(now) || busy || this.blaze.length > 0;
     if (!lively && now - this.lastStep < Fluid.IDLE_MS) return;
     const elapsed = Math.min(1, (now - this.lastStep) / 1000);
     this.lastStep = now;
@@ -320,6 +331,10 @@ export class Fluid {
     // A film takes about five minutes to dry. The textures can't hold a
     // frame's worth of that, so it's saved up and taken off in one go.
     this.drying += elapsed * 0.0028;
+    const { blaze, nBlaze } = this.moveMat.uniforms;
+    nBlaze.value = Math.min(MAX_BLAZE, this.blaze.length);
+    // A glassful, spread out, is gone in five seconds or so.
+    for (let i = 0; i < nBlaze.value; i++) blaze.value[i].set(...(this.blaze[i].map((v) => v / TABLE) as [number, number, number]), Math.min(0.02, (elapsed * 0.16) / steps));
     for (let i = 0; i < steps; i++) {
       const due = i === 0 && this.drying > 0.004;
       this.moveMat.uniforms.dry.value = due ? this.drying : 0;

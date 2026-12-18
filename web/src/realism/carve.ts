@@ -103,14 +103,60 @@ export const sideName = (shown: string): string => {
   return (h >>> 0).toString(36);
 };
 
-export const pathOf = (pts: number[]): string => {
-  let d = '';
-  for (let i = 0; i < pts.length; i += 2) d += `${i ? 'L' : 'M'}${pts[i]} ${pts[i + 1]}`;
-  return d;
-};
+type Pt = [number, number];
 
-/** The same, when it's a card that's being cut. */
+/** Pieces that were sent as they were cut, back in one. */
+export function joined(cuts: { pts: number[] }[]): number[][] {
+  const out: number[][] = [];
+  for (const { pts } of cuts) {
+    const last = out[out.length - 1];
+    if (last && last[last.length - 2] === pts[0] && last[last.length - 1] === pts[1]) last.push(...pts.slice(2));
+    else out.push([...pts]);
+  }
+  return out;
+}
+
+/** The opening a blade leaves, as an outline: `wide` at most, never quite even,
+ * and closing to nothing where the point went in and came out. */
+export function slit(pts: number[], wide: number, rough: number, openEnd = false): string {
+  let line: Pt[] = [];
+  for (let i = 0; i < pts.length; i += 2) line.push([pts[i], pts[i + 1]]);
+  if (line.length < 2) return '';
+  // Take the corners off: a hand doesn't turn on the spot.
+  line = line.flatMap((p, i): Pt[] => {
+    const q = line[i + 1];
+    if (!q) return [p];
+    const at = (t: number): Pt => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+    return [...(i ? [] : [p]), at(0.25), at(0.75)];
+  });
+  const even: Pt[] = [line[0]];
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    const n = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 3));
+    for (let k = 1; k <= n; k++) even.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n]);
+  }
+  const hash = (x: number, y: number, s: number) => Math.abs(Math.sin(x * 1.7 + y * 2.9 + s) * 4375.85) % 1;
+  const n = even.length - 1;
+  const [left, right]: [string[], string[]] = [[], []];
+  even.forEach(([x, y], i) => {
+    const [a, b] = [even[Math.max(0, i - 1)], even[Math.min(n, i + 1)]];
+    const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const [nx, ny] = [-(b[1] - a[1]) / long, (b[0] - a[0]) / long];
+    const end = Math.min(1, i / 9, openEnd ? 1 : (n - i) / 9) ** 0.7;
+    const swell = 0.78 + 0.22 * Math.sin(x * 0.07 + y * 0.05);
+    const w = (side: number) => (wide / 2) * end * (swell - rough * hash(x, y, side));
+    left.push(`${(x + nx * w(1)).toFixed(1)} ${(y + ny * w(1)).toFixed(1)}`);
+    right.push(`${(x - nx * w(5)).toFixed(1)} ${(y - ny * w(5)).toFixed(1)}`);
+  });
+  return `M${left.join('L')}L${right.reverse().join('L')}Z`;
+}
+
+/** From the back: the curl's shadow, the lit curl, the torn core, the gap. */
+export const CUT_LAYERS: [name: string, wide: number, rough: number][] = [['shade', 15, 0.1], ['curl', 10, 0.1], ['core', 7.5, 0.62], ['gap', 2.9, 0.4]];
+
+/** What I'm cutting right now, when it's a card. */
 export function carveCardLive(guid: string, pts: number[]): void {
-  const d = pathOf(pts);
-  document.querySelectorAll(`.tcard[data-guid="${CSS.escape(guid)}"] .card-cuts .live`).forEach((p) => p.setAttribute('d', d));
+  document.querySelectorAll(`.tcard[data-guid="${CSS.escape(guid)}"] .card-cuts`).forEach((svg) => {
+    for (const [name, wide, rough] of CUT_LAYERS) svg.querySelector(`.${name} .live`)?.setAttribute('d', slit(pts, wide, rough, true));
+  });
 }

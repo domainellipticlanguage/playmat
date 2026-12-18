@@ -198,7 +198,7 @@ const knifeTo = async (path) => {
   }
   await ann.mouse.up();
 };
-await R(ann, (s) => s.spawn('knife', { x: 400, y: 1000 }));
+await R(ann, (s) => s.spawn('knife', { x: 420, y: 350 }));
 await ann.waitForTimeout(1500);
 await knifeTo([[400, 900], [400, 700], [550, 800], [650, 700], [650, 900]]);
 check('a knife carves the table, and the other player sees it', await until(async () => (await cutsOf(bob)).some((c) => !c.on)), (await cutsOf(ann)).length);
@@ -460,6 +460,87 @@ check('…until it has burned off, and the glass is still there', await until(as
   const glass = (await propsOf(bob))[0];
   return glass?.fill <= 0.01 && !(await state(bob)).fires.length && !(await state(ann)).fires.length;
 }, 45_000), await propsOf(bob));
+// A coin flipped over a glass stays in it; a heap of dice off the edge stays put.
+{
+  await R(ann, (s) => { s.clearTable(); s.spawn('solo', { x: 1200, y: 1200 }); });
+  await ann.waitForTimeout(2000);
+  const at = (await propsOf(ann))[0].p;
+  const toss = (page, spots, v, sides) => page.evaluate(async ([spots, v, sides]) => {
+    const s = await import('/src/realism/sync.ts');
+    const a = await import('/src/actions.ts');
+    return spots.map(([x, y]) => {
+      const guid = crypto.randomUUID();
+      a.addDie({ x, y }, { value: sides, sides }, undefined, guid);
+      s.engineHooks.throwDie(guid, v, 0, sides);
+      return guid;
+    });
+  }, [spots, v, sides]);
+  const rolling = async () => (await propsOf(ann)).filter((p) => p.id.startsWith('die:') || ['coin', 'd6'].includes(p.kind)).length;
+  const where = (guids) => ann.evaluate((ids) => ids.map((g) => window.__game.getState().cards[g]).map((c) => [c.x, c.y]), guids);
+  const wipe = (guids) => ann.evaluate(async (ids) => (await import('/src/actions.ts')).removeDice(ids), guids);
+  const coin = await toss(ann, [[at[0] * 100, -at[1] * 100]], 0, 2);
+  await ann.waitForTimeout(4000);
+  const cup = (await propsOf(ann)).find((p) => p.kind === 'solo');
+  const [cx, cy] = (await where(coin))[0];
+  check('a coin flipped over a cup settles, and the cup with it', !(await rolling()) && cup.state === 1 && cup.p[2] < 2.5, [cup, cx, cy]);
+  await wipe(coin);
+  await R(ann, (s) => { s.clearTable(); s.spawn('pong', { x: 1200, y: 1500 }); s.spawn('solo', { x: 1000, y: 1200 }); });
+  await ann.waitForTimeout(3000);
+  const b = (await propsOf(ann)).find((p) => p.kind === 'pong').p;
+  const c = (await propsOf(ann)).find((p) => p.kind === 'solo').p;
+  let q = await toScreen(ann, b[0] * 100, -b[1] * 100);
+  await ann.mouse.move(q.x, q.y);
+  await ann.mouse.down();
+  // Point at the mouth of the cup, as it looks from up here.
+  q = await toScreen(ann, c[0] * 100, -c[1] * 100);
+  await ann.mouse.move(q.x, q.y - 14, { steps: 12 });
+  await ann.waitForTimeout(800);
+  await shot(ann, 'pong-held');
+  await ann.mouse.up();
+  await ann.waitForTimeout(3500);
+  const [b2, c2] = [(await propsOf(ann)).find((p) => p.kind === 'pong'), (await propsOf(ann)).find((p) => p.kind === 'solo')];
+  check('a ping pong ball dropped over a cup goes in', b2 && Math.hypot(b2.p[0] - c2.p[0], b2.p[1] - c2.p[1]) < 1 && b2.p[2] < 4.5, [b2, c2]);
+  await shot(ann, 'pong');
+  await R(ann, (s) => s.clearTable());
+  const heap = await toss(ann, Array.from({ length: 6 }, (_, i) => [2330, 1300 + i * 10]), 3000, 6);
+  await ann.waitForTimeout(5000);
+  const first = await where(heap);
+  await ann.waitForTimeout(2500);
+  check('dice that fall off are put back where they stay', !(await rolling()) && JSON.stringify(first) === JSON.stringify(await where(heap)) && first.every(([x]) => x < 2200), [first, await where(heap)]);
+  await wipe(heap);
+}
+// Spill some, then light the spill.
+await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('rum', { x: 1200, y: 1200 }); });
+await ann.waitForTimeout(1500);
+{
+  const p = (await propsOf(ann))[0].p;
+  const at = await toScreen(ann, p[0] * 100, -p[1] * 100);
+  await ann.mouse.click(at.x, at.y, { button: 'right' });
+  await ann.getByText('Knock it over').click();
+  await ann.waitForTimeout(3000);
+  await R(ann, (s) => { s.removeProps([...s.props.keys()]); s.spawn('lighter', { x: 500, y: 1900 }); });
+  await ann.waitForTimeout(1200);
+  const l = (await propsOf(ann)).find((q) => q.kind === 'lighter').p;
+  let q = await toScreen(ann, l[0] * 100, -l[1] * 100);
+  await ann.mouse.move(q.x, q.y);
+  await ann.mouse.down();
+  // All over, until it takes.
+  const lit = async () => (await state(bob)).fires.some((id) => id.startsWith('spill:'));
+  let took = false;
+  for (let i = 0; i < 25 && !took; i++) {
+    q = await toScreen(ann, 1050 + (i % 5) * 150, 1150 + Math.floor(i / 5) * 130);
+    await ann.mouse.move(q.x, q.y, { steps: 5 });
+    await ann.waitForTimeout(650);
+    took = await lit();
+  }
+  check('a puddle of rum can be set alight, on both screens', took, (await state(ann)).fires);
+  await ann.waitForTimeout(900);
+  await shot(ann, 'blaze');
+  await shot(bob, 'blaze-bob');
+  await ann.mouse.up();
+  await R(ann, (s) => s.removeProps([...s.props.keys()]));
+  check('…and burns itself out', await until(async () => !(await state(ann)).fires.length && !(await state(bob)).fires.length, 30_000), [(await state(ann)).fires, (await state(bob)).fires]);
+}
 const gameNow = (page) => page.evaluate(() => JSON.stringify(Object.values(window.__game.getState().cards).map((c) => [c.guid, c.zone, c.x, c.y, c.tapped])));
 const gameWas = await gameNow(ann);
 await R(ann, (s) => s.spawn('pils', { x: 1800, y: 1000 }));

@@ -29,6 +29,9 @@ export interface Vessel {
   base: number;
   /** Where it meets the table, if that's wider than `r`. */
   foot?: number;
+  /** Open at the top, so things can be in it: the floor inside, and how wide
+   * it is down there and at its widest. */
+  cup?: { z: number; r: number; wall: Profile };
 }
 
 export interface Model {
@@ -40,6 +43,10 @@ export interface Model {
   /** Extra weight in the base, so glasses stand up. */
   ballast?: { z: number; r: number };
   density: number;
+  /** Spread over the hulls, when they don't add up to the right amount. */
+  mass?: number;
+  /** Rolls: a true sphere, not a hull. */
+  ball?: number;
   bounce: number;
   friction: number;
   vessel?: Vessel;
@@ -190,7 +197,7 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
   });
 }
 
-const PROFILES: Record<'bottle' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
+const PROFILES: Record<'bottle' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
   bottle: {
     out: [[0, 0.12], [1.05, 0], [1.12, 0.06], [1.15, 0.25], [1.15, 4.3], [1.05, 4.9], [0.72, 5.5], [0.5, 6.1], [0.44, 7.2], [0.52, 7.24], [0.52, 7.5], [0.46, 7.6], [0.38, 7.6]],
     hulls: [[0, 6], [5, 13]],
@@ -232,6 +239,12 @@ const PROFILES: Record<'bottle' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | '
     hulls: [[0, 3], [3, 7], [6, 12]],
     inner: [[0, 2.95], [0.4, 3.08], [1.1, 3.66], [1.39, 4.5], [1.29, 5.6], [1.06, 6.6], [0, 6.6]],
   },
+  // Stepped in twice on the way down, to grip.
+  solo: {
+    out: [[0, 0.14], [1.06, 0.14], [1.1, 0], [1.18, 0.06], [1.3, 1.5], [1.36, 1.56], [1.46, 2.9], [1.52, 2.96], [1.66, 4.7], [1.76, 4.74], [1.76, 4.86], [1.66, 4.88]],
+    hulls: [[0, 12]],
+    inner: [[0, 0.2], [1.04, 0.2], [1.2, 1.5], [1.36, 2.9], [1.56, 4.8], [0, 4.8]],
+  },
   bong: {
     out: [[0, 0.05], [1.5, 0], [1.62, 0.14], [1.56, 0.6], [0.86, 3.0], [0.6, 3.7], [0.6, 8.0], [0.74, 8.12], [0.74, 8.3], [0.6, 8.35]],
     hulls: [[0, 6], [5, 10]],
@@ -260,6 +273,42 @@ function label(brand: [string, string], paper: string, ink: string): THREE.Canva
   });
 }
 
+/** The insides of the open ones, roughly: what things rattle around in. */
+const CUPS: Partial<Record<Shape, Profile>> = {
+  pint: [[1.08, 0.32], [1.48, 3.9], [1.47, 5.5]],
+  stein: [[1.4, 0.45], [1.42, 4.8]],
+  solo: [[1.03, 0.2], [1.56, 4.86]],
+  tumbler: [[1.24, 0.5], [1.37, 2.98]],
+  shot: [[0.57, 0.5], [0.77, 1.94]],
+  wine: [[0.4, 3.08], [1.36, 4.5], [1.05, 6.6]],
+};
+
+/** A glass isn't a lump: walls, in staves like a barrel's, and a solid base. */
+function hollow(out: Profile, cup: Profile, half: number): Float32Array[] {
+  const outer = (z: number): number => {
+    const rim = out.filter(([r]) => r > 0.3);
+    for (let i = 1; i < rim.length; i++) {
+      const [[r0, z0], [r1, z1]] = [rim[i - 1], rim[i]];
+      if (z >= z0 && z <= z1 && z1 > z0) return r0 + ((r1 - r0) * (z - z0)) / (z1 - z0);
+    }
+    return rim[rim.length - 1][0];
+  };
+  const staves = 14;
+  const hulls: Float32Array[] = [];
+  for (let k = 1; k < cup.length; k++) {
+    for (let i = 0; i < staves; i++) {
+      const pts: number[] = [];
+      for (const a of [i, i + 1].map((n) => (n / staves) * Math.PI * 2)) {
+        for (const [r, z] of [cup[k - 1], cup[k]]) {
+          for (const at of [r, Math.max(r + 0.06, outer(z))]) pts.push(Math.cos(a) * at, Math.sin(a) * at, z - half);
+        }
+      }
+      hulls.push(new Float32Array(pts));
+    }
+  }
+  return hulls;
+}
+
 function vessel(shape: keyof typeof PROFILES, kind: string): Model {
   const spec = PROPS[kind];
   const { out, hulls, inner } = PROFILES[shape];
@@ -286,6 +335,10 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     object.add(mesh(lathe(out, half), solid('#8d9195', 0.55, { metalness: 0.75, envMapIntensity: 0.45 })));
     object.add(mesh(new THREE.CylinderGeometry(1.262, 1.262, 3.9, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.33 - half), solid('#ffffff', 0.35, { map: art, metalness: 0.35 })));
     object.add(mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.03, 20).rotateX(Math.PI / 2).scale(1, 1.35, 1).translate(0, 0.48, 4.63 - half), solid('#0b0b0b', 1)));
+  } else if (shape === 'solo') {
+    const inside: Profile = [[0, 0.17], ...inner.slice(1, -1).map(([r, z]): [number, number] => [r + 0.03, z])];
+    object.add(mesh(lathe(out, half, 48), solid('#b3111a', 0.38, { side: THREE.DoubleSide })));
+    object.add(mesh(lathe(inside, half, 48), solid('#efede8', 0.5, { side: THREE.DoubleSide })));
   } else {
     const glass = glassMaterial(spec.glass ?? '#e8f2f5', spec.glass ? 0.62 : shape === 'tumbler' ? 0.08 : 0.2);
     const body = mesh(lathe(out, half, 48), glass);
@@ -339,12 +392,18 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
   }
 
   const [lipR, lipZ] = shape === 'can' ? [0.75, 4.6] : out[out.length - 1];
-  const zTop = { bottle: 6.2, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
+  const cup = CUPS[shape];
+  const zTop = { bottle: 6.2, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, solo: 3.1, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
   return {
     ...extra,
     object, half, radius: Math.hypot(half, out.reduce((m, p) => Math.max(m, p[0]), 0)),
+    ...(cup && { mass: Math.PI * 1.1 * h * Math.max(...cup.map(([r]) => r)) ** 2 }),
     hulls: [
-      ...hulls.map(([a, b]) => ringHull(out.slice(a, b), half)),
+      ...(!cup ? hulls.map(([a, b]) => ringHull(out.slice(a, b), half))
+        : [
+            ...(shape === 'wine' ? [ringHull(out.slice(0, 3), half), ringHull([...out.slice(3, 7), [0.4, 3.06]], half)] : [ringHull([...out.filter(([, z]) => z < cup[0][1] - 0.02), [cup[0][0] + 0.08, cup[0][1]]], half)]),
+            ...hollow(out, cup, half),
+          ]),
       ...(shape === 'stein' ? [boxHull(0.5, 0.2, 1.5).map((v, i) => (i % 3 === 0 ? v + 2.4 : i % 3 === 2 ? v + 2.6 - half : v)) as Float32Array] : []),
       ...(shape === 'bong' ? [shifted(boxHull(0.5, 0.45, 0.4), 2.1, 0, 3.85 - half)] : []),
     ],
@@ -355,9 +414,10 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       base: out.find(([, z]) => z === 0)![0], zBase: -half, zLip: lipZ - half, lipR,
       r: shape === 'wine' ? 1.2 : inner[inner.length >> 1][0],
       zEmpty: inner[0][1] - half, zFull: zTop - half,
-      volume: { bottle: 330_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
-      flow: { bottle: 0.28, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
+      volume: { bottle: 330_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, solo: 330_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
+      flow: { bottle: 0.28, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, solo: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
       foot: shape === 'bong' ? 1.55 : undefined,
+      cup: cup && { z: cup[0][1] - half, wall: cup.map(([r, z]) => [r, z - half]), r: Math.max(...cup.map(([r]) => r)) },
     },
   };
 }
@@ -915,6 +975,15 @@ function bowl(): Model {
   };
 }
 
+function pong(): Model {
+  const r = 0.8;
+  const object = new THREE.Group();
+  object.add(mesh(new THREE.SphereGeometry(r, 40, 28), solid('#f6f3ea', 0.5)));
+  // The seam, just.
+  object.add(mesh(new THREE.TorusGeometry(r, 0.007, 6, 64), solid('#d9d4c6', 0.7), false));
+  return { object, half: r, radius: r, hulls: [], ball: r, density: 0.1, bounce: 0.86, friction: 0.35 };
+}
+
 function knife(): Model {
   const object = new THREE.Group();
   const steel = (c: string, r: number) => solid(c, r, { metalness: 0.95 });
@@ -1014,7 +1083,7 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, coin, joint, bowl, lighter, knife, grinder, bud };
+const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, grinder, bud };
 
 /** `id`: which cat. */
 export function buildModel(kind: string, id = ''): Model {
