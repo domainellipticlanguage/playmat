@@ -21,8 +21,9 @@ import {
 import { sendState as sendToNet } from './connection';
 import { nextSeq, useGame, cardName } from './store';
 import { BALLOT_H, BALLOT_W, CARD_H, CARD_W, DIE, TABLE, matRect, matSeatAt, matSlots, seatAngle } from './view';
+import { useUI } from './uiStore';
 import { seatDefaultColor } from './colors';
-import { commanderArt, tapRotation } from './cards';
+import { commanderArt, faceAt, peekStateAt, playsEitherFace, tapRotation } from './cards';
 import { type ZonePos, handGuids, libraryGuids, orderAt, zoneCards } from './zones';
 
 // ---------------------------------------------------------------------------
@@ -438,9 +439,21 @@ export function canPlaceIn(guid: string, zone: ZoneName, zoneOwnerId?: string): 
   return ownerOf(guid) === zoneOwnerId;
 }
 
-/** True when the card's front face is a land. */
-function isLand(pool: PoolCard | undefined): boolean {
-  return /\bLand\b/.test(pool?.sf?.faces[0]?.type ?? '');
+/** True when the card shows a land at this rotation state. */
+function isLand(pool: PoolCard | undefined, rotIndex: number): boolean {
+  return /\bLand\b/.test((pool && faceAt(pool, rotIndex)?.type) ?? '');
+}
+
+/**
+ * The rotation state a card enters the battlefield in: an MDFC I've turned
+ * over in my hand (or a zone viewer) is played as the side I'm looking at.
+ */
+export function enteringRot(guid: string): number {
+  const { s } = ctx();
+  const pool = s.pool[guid];
+  const rotIndex = s.cards[guid]?.rotIndex ?? 0;
+  const peek = useUI.getState().peek[guid];
+  return peek && pool && playsEitherFace(pool) ? peekStateAt(pool, rotIndex, peek).rotIndex : rotIndex;
 }
 
 /** The seat numbers currently occupied (mats exist only for these). */
@@ -463,7 +476,7 @@ export function autoPlayPosition(guid: string, faceDown = false): { x: number; y
   const seat = s.players.find((p) => p.playerId === owner)?.seat ?? s.session?.seat ?? 0;
   // Face down it's a spell as far as anyone can tell — the land row would
   // give away what it is.
-  const row = !faceDown && isLand(s.pool[guid]) ? 0 : 1;
+  const row = !faceDown && isLand(s.pool[guid], enteringRot(guid)) ? 0 : 1;
   const taken = (x: number, y: number) =>
     Object.values(s.cards).some(
       (c) =>
@@ -553,6 +566,8 @@ export const moveCard = undoable('move card', (guid: string, target: MoveTarget)
   }
 
   const leavingBattlefield = cur.zone === 'battlefield' && target.zone !== 'battlefield';
+  const entering = cur.zone !== 'battlefield' && target.zone === 'battlefield';
+  const faceDown = target.faceDown ?? (leavingBattlefield ? false : cur.faceDown);
   const targetX = target.x ?? cur.x;
   const targetY = target.y ?? cur.y;
   // On the battlefield the mat under the card decides control; everywhere
@@ -569,8 +584,8 @@ export const moveCard = undoable('move card', (guid: string, target: MoveTarget)
     // Anything placed on the battlefield lands on top of the stack.
     z: target.zone === 'battlefield' ? topZ() + 1 : 0,
     tapped: leavingBattlefield ? false : cur.tapped,
-    faceDown: target.faceDown ?? (leavingBattlefield ? false : cur.faceDown),
-    rotIndex: leavingBattlefield ? 0 : cur.rotIndex,
+    faceDown,
+    rotIndex: leavingBattlefield ? 0 : entering && !faceDown ? enteringRot(guid) : cur.rotIndex,
     // Counters fall off a permanent that leaves — except commander tax, which
     // belongs to the commander across every trip back to the command zone.
     counters: leavingBattlefield ? (cur.counters.tax ? { tax: cur.counters.tax } : {}) : cur.counters,
@@ -591,8 +606,8 @@ export const moveCard = undoable('move card', (guid: string, target: MoveTarget)
 
   // A planeswalker entering face up arrives with its printed loyalty (unless
   // something already put loyalty on it).
-  if (cur.zone !== 'battlefield' && next.zone === 'battlefield' && !next.faceDown && next.counters.loyalty == null) {
-    const loyalty = startingLoyalty(s.pool[guid]);
+  if (entering && !next.faceDown && next.counters.loyalty == null) {
+    const loyalty = startingLoyalty(s.pool[guid], next.rotIndex);
     if (loyalty > 0) next.counters = { ...next.counters, loyalty };
   }
 
@@ -604,9 +619,9 @@ export const moveCard = undoable('move card', (guid: string, target: MoveTarget)
   sendState(events);
 });
 
-/** Printed loyalty of the face a card enters on (its front); 0 if none/X. */
-function startingLoyalty(pool: PoolCard | undefined): number {
-  const raw = pool?.sf?.faces[0]?.loyalty ?? (pool?.custom?.loyalty as string | number | undefined);
+/** Printed loyalty of the face a card enters on; 0 if none/X. */
+function startingLoyalty(pool: PoolCard | undefined, rotIndex = 0): number {
+  const raw = (pool && faceAt(pool, rotIndex)?.loyalty) ?? (pool?.custom?.loyalty as string | number | undefined);
   const n = Number(raw);
   return Number.isFinite(n) ? n : 0;
 }

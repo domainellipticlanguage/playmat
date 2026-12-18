@@ -263,6 +263,7 @@ export function Hand() {
       {ghost && (
         <DragGhost
           pool={pool[ghost.guid]}
+          rotIndex={actions.enteringRot(ghost.guid)}
           x={ghost.x}
           y={ghost.y}
           // Over the hand the ghost takes hand-card size, so returning a card

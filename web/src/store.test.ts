@@ -3,7 +3,7 @@
  * guards, epochs) and the action layer — where a hand and a library are
  * ordinary zones of synced cards — with the network mocked out.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CardState, PoolCard, StateEvent } from '@playmat/shared';
 
 // Capture published events; apply them optimistically exactly like the real
@@ -19,6 +19,7 @@ vi.mock('./connection', () => ({
 
 const { useGame } = await import('./store');
 const actions = await import('./actions');
+const { useUI } = await import('./uiStore');
 const { matRect, matSeatAt, matSlots } = await import('./view');
 const { handGuids, libraryGuids } = await import('./zones');
 
@@ -722,6 +723,55 @@ describe('undo/redo', () => {
     actions.runNewGameSetup(useGame.getState().room!.gameId);
     expect(useGame.getState().cards['wish']).toBeUndefined();
     expect(lib().length + hand().length).toBe(20);
+  });
+
+  describe('a card turned over in hand', () => {
+    const face = (name: string, type: string, mana: string, oracle = '', loyalty?: string) => ({ name, type, mana, oracle, loyalty, img: `${name}.jpg` });
+    const put = (guid: string, front: object, back: object) => {
+      const faces = [front, back] as any;
+      const g = useGame.getState().room!.gameId;
+      const card = { guid, ownerId: ME, sf: { id: guid, name: guid, layout: 'whatever', faces } };
+      useGame.getState().applyStateEvent({ t: 'pool', g, by: ME, seq: 1, chunk: 900, nChunks: 1, cards: [card] });
+      useGame.getState().applyStateEvent({ t: 'card', g, by: ME, seq: 50, card: { guid, zone: 'hand', ownerId: ME, controllerId: ME, x: 0, y: 0, z: 0, tapped: false, faceDown: false, faceIndex: 0, rotIndex: 0, counters: {}, order: 0 } });
+      useUI.getState().setPeek(guid, 1);
+    };
+    const play = (guid: string, faceDown = false) => {
+      const at = actions.autoPlayPosition(guid, faceDown);
+      actions.moveCard(guid, { zone: 'battlefield', faceDown, ...at });
+      return useGame.getState().cards[guid];
+    };
+    const mimic = [face('Glasspool Mimic', 'Creature — Shapeshifter Rogue', '{2}{U}', 'You may have this creature enter as a copy of a creature you control.'), face('Glasspool Shore', 'Land', '', 'This land enters tapped.\n{T}: Add {U}.')] as const;
+
+    beforeEach(() => actions.importDeck(mkPool(5)));
+    afterEach(() => useUI.setState({ peek: {} }));
+
+    it('an MDFC is played as the side I see, land in the land row', () => {
+      put('mimic', ...mimic);
+      const landRow = actions.autoPlayPosition('mimic').y;
+      expect(play('mimic').rotIndex).toBe(1);
+      useUI.setState({ peek: {} });
+      put('mimic2', ...mimic);
+      useUI.setState({ peek: {} });
+      expect(actions.autoPlayPosition('mimic2').y).not.toBe(landRow);
+      expect(play('mimic2').rotIndex).toBe(0);
+    });
+
+    it('…but face down it is just a face-down card', () => {
+      put('mimic', ...mimic);
+      expect(play('mimic', true).rotIndex).toBe(0);
+    });
+
+    it('a planeswalker back arrives with its own loyalty', () => {
+      put('valki', face('Valki, God of Lies', 'Legendary Creature — God', '{1}{B}'), face('Tibalt, Cosmic Impostor', 'Legendary Planeswalker — Tibalt', '{5}{B}{R}', '+2: Exile the top card.', '5'));
+      expect(play('valki').counters.loyalty).toBe(5);
+    });
+
+    it('a card that transforms always enters on its front', () => {
+      put('huntmaster', face('Huntmaster of the Fells', 'Creature — Human Werewolf', '{2}{R}{G}', 'At the beginning of each upkeep, if no spells were cast last turn, transform this creature.'), face('Ravager of the Fells', 'Creature — Werewolf', ''));
+      put('ojer', face('Ojer Axonil', 'Legendary Creature — God', '{2}{R}{R}', 'When Ojer Axonil dies, return it to the battlefield tapped and transformed.'), face('Temple of Power', 'Land', '', '(Transforms from Ojer Axonil.)\n{T}: Add {R}.'));
+      expect(play('huntmaster').rotIndex).toBe(0);
+      expect(play('ojer').rotIndex).toBe(0);
+    });
   });
 
   it('a token of a real card is a token: it ceases to exist off the battlefield', () => {

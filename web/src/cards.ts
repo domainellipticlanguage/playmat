@@ -197,6 +197,26 @@ export function peekStateAt(pool: PoolCard, baseRot: number, peek: number): Peek
   return states[(peekStart(pool, baseRot) + peek) % states.length];
 }
 
+const modalCache = new Map<string, boolean>();
+/**
+ * Can this card be played as either face (an MDFC)? Anything else with a back
+ * only gets there by transforming, so it always enters on its front. Crucible
+ * works out which is which from the card itself.
+ */
+export function playsEitherFace(pool: PoolCard): boolean {
+  if (!pool.sf || pool.sf.faces.length < 2) return false;
+  let modal = modalCache.get(pool.sf.id);
+  if (modal === undefined) {
+    try {
+      modal = normalizeCard(crucibleData(pool)).linkType === 'modal_dfc';
+    } catch {
+      modal = false;
+    }
+    modalCache.set(pool.sf.id, modal);
+  }
+  return modal;
+}
+
 /**
  * Display data for a card its holder may flip and turn in place (hand, zone
  * viewers): both faces and every peek state, so crucible's own rotate widget
