@@ -6,12 +6,26 @@
 import * as THREE from 'three';
 import { canvasTexture, mesh, shifted, boxHull, solid, type Model } from './models';
 
-/** How it's holding itself. Sent as a prop's `wear`, in thirds. */
+/** How it's holding itself. Sent as a prop's `wear`, in eighths. */
 export const STAND = 0;
 export const SIT = 1;
 export const LOAF = 2;
 export const BAT = 3;
-export const poseOf = (wear: number): number => Math.round(wear * 3);
+/** Head down: eating, or lapping something up. */
+export const EAT = 4;
+/** Washing: a paw (and an ear with it), a hind leg, its back. */
+export const PAW = 5;
+export const LEG_UP = 6;
+export const BACK = 7;
+export const poseOf = (wear: number): number => Math.round(wear * 8);
+export const wearOf = (pose: number): number => pose / 8;
+/** A cat's `fill` is its mood: 0 legless, 0.5 itself, 1 wired. */
+export const SOBER = 0.5;
+export const drunkOf = (fill: number): number => Math.max(0, 1 - fill * 2);
+export const wiredOf = (fill: number): number => Math.max(0, fill * 2 - 1);
+export const washing = (pose: number): boolean => pose >= PAW;
+/** From its middle to its mouth, with its head down. */
+export const REACH = 2.1;
 
 const HALF = 1.5;
 const LEG = 1.55;
@@ -27,7 +41,7 @@ const COATS = [
 
 export interface CatRig {
   /** Move the body to suit. Speeds in units/s. */
-  update(dt: number, s: { speed: number; pose: number; held: boolean; content: boolean }): void;
+  update(dt: number, s: { speed: number; pose: number; held: boolean; content: boolean; drunk: number; wired: number }): void;
 }
 
 export function buildCat(id: string): Model {
@@ -131,28 +145,50 @@ export function buildCat(id: string): Model {
   let sit = 0;
   let loaf = 0;
   let bat = 0;
+  let eat = 0;
+  let chew = 0;
+  let paw = 0;
+  let legUp = 0;
+  let back = 0;
   let dangle = 0;
   let stride = 0;
   let wag = seed % 7;
   let swipe = 0;
   const rig: CatRig = {
-    update(dt, { speed, pose, held, content }) {
+    update(dt, { speed, pose, held, content, drunk, wired }) {
       const ease = 1 - Math.exp(-dt * 7);
-      sit += ((!held && (pose === SIT || pose === BAT) ? 1 : 0) - sit) * ease;
+      sit += ((!held && (pose === SIT || pose === BAT || washing(pose)) ? 1 : 0) - sit) * ease;
       loaf += ((!held && pose === LOAF ? 1 : 0) - loaf) * ease;
       bat += ((!held && pose === BAT ? 1 : 0) - bat) * ease;
+      eat += ((!held && pose === EAT ? 1 : 0) - eat) * ease;
+      paw += ((!held && pose === PAW ? 1 : 0) - paw) * ease;
+      legUp += ((!held && pose === LEG_UP ? 1 : 0) - legUp) * ease;
+      back += ((!held && pose === BACK ? 1 : 0) - back) * ease;
+      chew += dt * 13;
       dangle += ((held ? 1 : 0) - dangle) * ease;
       stride += dt * Math.min(22, speed * 2.4);
-      wag += dt * (held ? 9 : 2.2);
+      wag += dt * (held ? 9 : 2.2 + wired * 9);
       swipe += dt * 9;
 
-      const pitch = sit * 0.78;
+      const pitch = sit * 0.78 - eat * 0.22 - legUp * 0.4 - back * 0.2;
+      // Long strokes; and now and then the wet paw goes over an ear.
+      const lick = Math.sin(chew * 0.62);
+      const wipe = paw * THREE.MathUtils.smoothstep(Math.sin(chew * 0.11), 0.1, 0.5);
       const drop = sit * 0.72 + loaf * 0.8;
       body.position.set(-1.1, 0, 0.1 - drop + Math.abs(Math.sin(stride)) * 0.06 * Math.min(1, speed));
+      // It can feel its own whiskers.
+      body.position.y = Math.sin(wag * 5.3) * 0.035 * wired;
       body.rotation.y = -pitch;
-      head.position.set(2.62 - sit * 0.25 - loaf * 0.15, 0, 0.62 - loaf * 0.12);
-      head.rotation.y = pitch * 0.85 + (content ? 0.15 : 0);
-      for (const l of lids) l.visible = content;
+      body.rotation.x = Math.sin(wag * 1.1) * 0.16 * drunk * (1 - loaf);
+      head.position.set(2.62 - sit * 0.25 - loaf * 0.15 + eat * 0.1, 0, 0.62 - loaf * 0.12 - eat * 0.7 - legUp * 0.35);
+      head.position.x -= back * 0.35 + legUp * 0.2;
+      head.position.y = back * 0.5 + legUp * 0.25;
+      head.rotation.y = pitch * 0.85 + (content ? 0.15 : 0) + eat * (0.75 + Math.sin(chew) * 0.12)
+        + paw * (0.4 + lick * 0.16 * (1 - wipe)) + legUp * (0.85 + lick * 0.2) + back * (0.6 + lick * 0.16);
+      head.rotation.z = paw * (0.28 + wipe * 0.25) + legUp * 0.55 + back * (2.15 + lick * 0.14);
+      head.rotation.x = Math.sin(wag * 0.8) * 0.35 * drunk - wipe * 0.3;
+      // Happy, or out cold.
+      for (const l of lids) l.visible = content || washing(pose) || (pose === LOAF && drunk > 0.6);
 
       const swing = Math.min(1, speed / 3) * 0.6;
       front.forEach((g, i) => {
@@ -160,12 +196,21 @@ export function buildCat(id: string): Model {
         // Straight down whatever the body's doing, and long enough to reach.
         const z = body.position.z + g.position.x * Math.sin(pitch) + g.position.z * Math.cos(pitch);
         g.scale.z = THREE.MathUtils.lerp((z + HALF) / LEG, 0.8, Math.max(up, dangle));
-        g.rotation.y = pitch + Math.sin(stride + i * Math.PI) * swing * (1 - dangle) - up * (1.25 + Math.sin(swipe) * 0.5) - dangle * 0.35;
+        const wash = i === 1 ? paw : 0;
+        g.scale.z = THREE.MathUtils.lerp(g.scale.z, 0.5 + wipe * 0.28, wash);
+        g.rotation.y = pitch + Math.sin(stride + i * Math.PI) * swing * (1 - dangle) - up * (1.25 + Math.sin(swipe) * 0.5) - dangle * 0.35
+          - wash * (pitch + 1.25 + lick * 0.1 + wipe * (0.55 + Math.sin(chew * 0.5) * 0.25));
+        g.rotation.x = wash * wipe * 0.25;
       });
       hind.forEach((g, i) => {
         g.position.z = 0.05 - drop * 0.9;
         g.scale.z = Math.max(0.15, (g.position.z + HALF) / LEG);
         g.rotation.y = Math.sin(stride + (1 - i) * Math.PI) * swing * (1 - dangle) + dangle * 0.5 - sit * 0.3;
+        // One of them stuck straight up, as only a cat can.
+        const high = i === 1 ? legUp : 0;
+        g.scale.z = THREE.MathUtils.lerp(g.scale.z, 1, high);
+        g.rotation.y -= high * (1.75 + lick * 0.05);
+        g.rotation.x = high * 0.45;
       });
       const curl = sit * 0.28 + loaf * 0.36;
       tail.forEach((g, i) => {
@@ -176,7 +221,7 @@ export function buildCat(id: string): Model {
       });
     },
   };
-  rig.update(1, { speed: 0, pose: STAND, held: false, content: false });
+  rig.update(1, { speed: 0, pose: STAND, held: false, content: false, drunk: 0, wired: 0 });
   return {
     object, half: HALF, radius: 2.9, cat: rig,
     hulls: [shifted(boxHull(1.9, 0.5, 1.4), 0.1, 0, -0.1)], density: 1.6, bounce: 0, friction: 0.3,

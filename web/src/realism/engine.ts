@@ -23,7 +23,7 @@ import { Fire, type Source } from './fire';
 import { Fluid } from './fluid';
 import { NAPKIN_CELLS, buildModel, disposeModel, type Model } from './models';
 import { carveLive } from './carve';
-import { BAT, LOAF, SIT, STAND, poseOf } from './cat';
+import { BACK, BAT, EAT, LEG_UP, LOAF, PAW, REACH, SIT, SOBER, STAND, drunkOf, poseOf, washing, wearOf, wiredOf } from './cat';
 import { GONE_MS } from './flip';
 import { GROUND, Shards } from './shards';
 import { play, wakeSound, type Noise } from './sound';
@@ -86,7 +86,7 @@ interface Prop {
  */
 /** What a cat has in mind. Only whoever is simulating it knows. */
 interface Whim {
-  mode: 'idle' | 'walk' | 'bat' | 'leave' | 'left';
+  mode: 'idle' | 'walk' | 'bat' | 'eat' | 'lap' | 'leave' | 'left';
   /** When it'll have had enough of this. */
   until: number;
   since: number;
@@ -98,7 +98,16 @@ interface Whim {
   prey: string | null;
   bats: number;
   batAt: number;
+  /** Running from a fire until then. */
+  calmAt: number;
+  /** The puddle it's after. */
+  puddle: Puddle | null;
+  /** When it last sobered up a bit. */
+  soberAt: number;
 }
+
+/** Where something was spilled, in table units, and how strong it was. */
+interface Puddle { x: number; y: number; proof: number }
 
 interface Die {
   kind: string;
@@ -148,7 +157,14 @@ interface Drop {
   amount: number;
   absorb: readonly [number, number, number];
   mine: boolean;
+  proof: number;
+  /** If it burns, how blue; and whether it's burning already. */
+  spirit: number;
+  lit: boolean;
 }
+
+/** Spirits burning on the tabletop, in table units. */
+interface Flare { x: number; y: number; blue: number; until: number }
 
 /** Crucible closes an open card menu on a document-level pointerdown, which the
  * presses we swallow would never become. */
@@ -162,6 +178,19 @@ const BLACK = new THREE.Color('#0d0a08');
 const GREY = new THREE.Color('#6b6864');
 /** One hit, in and out. */
 const HIT_MS = 4200;
+/** How much of that is breathing in. */
+const DRAW = 0.45;
+/** How long a lit joint lasts if nobody touches it. */
+const SMOULDER_MS = 300_000;
+/** A bong takes its time: three times as long to draw on, bubbling all the while. */
+const slowDraw = (e: { rec: PropRec }): number => (PROPS[e.rec.kind].shape === 'bong' ? 3 : 1);
+const hitLasts = (e: { rec: PropRec }): number => HIT_MS * (1 + DRAW * (slowDraw(e) - 1));
+/** How far through a hit it is: 0 to DRAW breathing in, to 1 breathing out. */
+function hitPhase(e: { rec: PropRec; hitAt: number }, now: number): number {
+  const since = (now - e.hitAt) / HIT_MS;
+  const draw = DRAW * slowDraw(e);
+  return since < draw ? (since / draw) * DRAW : since - draw + DRAW;
+}
 /** How high a die is carried: clear of the others. */
 const LIFT = 1.6;
 
@@ -171,11 +200,11 @@ const FULL_RING_MS = 90_000;
 
 /** What it sounds like when it hits something. Snacks don't. */
 const SOUNDS: Partial<Record<Shape, Noise>> = {
-  bottle: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
-  lighter: 'plastic', bowl: 'glass', d6: 'die', d10: 'die', d20: 'die',
+  bottle: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', shot: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
+  lighter: 'plastic', soda: 'plastic', bowl: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin',
 };
 /** Goes to pieces on the floor. */
-const BREAKS = new Set<Shape>(['bottle', 'pint', 'stein', 'tumbler', 'wine', 'bong', 'bowl']);
+const BREAKS = new Set<Shape>(['bottle', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl']);
 
 /** A soft white blob, for smoke. */
 function softDot(): THREE.CanvasTexture {
@@ -206,6 +235,13 @@ export class Engine {
   private readonly firelight = new THREE.PointLight('#ffab5c', 0, 14, 1.4);
   /** How long the lighter has been held to each thing. */
   private heating = new Map<string, number>();
+  private puddles: Puddle[] = [];
+  private flares: Flare[] = [];
+  /** My cards that have just been put somewhere new, and when. */
+  private setDown = new Set<string>();
+  private setDownAt = 0;
+  /** Lit joints, and when each last burned down a bit. */
+  private smouldering = new WeakMap<Prop, number>();
   /** Fires I started, or that spread from them: mine to spread and put out. */
   private readonly myFires = new Set<string>();
   private lastSpread = 0;
@@ -360,6 +396,16 @@ export class Engine {
     for (const id of props.keys()) this.take(id);
     // The dice follow the game.
     this.cleanup.push(useGame.subscribe((s, was) => {
+      if (s.cards !== was.cards && this.fluid?.present) {
+        for (const g in s.cards) {
+          const [c, old] = [s.cards[g], was.cards[g]];
+          if (c === old || c.die || c.zone !== 'battlefield' || c.controllerId !== s.session?.playerId) continue;
+          if (old?.zone === c.zone && old.x === c.x && old.y === c.y) continue;
+          this.setDown.add(g);
+          this.setDownAt = performance.now();
+        }
+        if (this.setDown.size) this.wake(800);
+      }
       if (s.cards !== was.cards || s.drags !== was.drags || s.playerStates !== was.playerStates) this.wake(250);
     }));
     const dragging = () => {
@@ -476,7 +522,7 @@ export class Engine {
         rolling: false, nudges: 0, spun: Math.hypot(...rec.v) > 5,
         slosh: { x: 0, y: 0, vx: 0, vy: 0, lastV: new THREE.Vector3() },
         pourDebt: 0, hitAt: -Infinity, lit: false, soundAt: 0, stood: null, battedAt: -Infinity,
-        whim: model.cat ? { mode: 'idle', until: performance.now() + 1500, since: performance.now(), yaw: 0, x: 0, y: 0, then: SIT, prey: null, bats: 0, batAt: 0 } : null,
+        whim: model.cat ? { mode: 'idle', until: performance.now() + 1500, since: performance.now(), yaw: 0, x: 0, y: 0, then: SIT, prey: null, bats: 0, batAt: 0, calmAt: 0, puddle: null, soberAt: performance.now() } : null,
         shownP: new THREE.Vector3(...rec.p), shownQ: new THREE.Quaternion(...rec.q),
       };
       // Things are set down, not dropped.
@@ -484,7 +530,7 @@ export class Engine {
       this.entities.set(id, e);
       this.scene.add(model.object);
       if (e.whim) this.face(e, 2 * Math.atan2(rec.q[2], rec.q[3]));
-      if (e.whim && rec.state === MOVING) play('meow', 0.8, this.pan(rec.p[0], rec.p[1]));
+      if (e.whim && rec.state === MOVING) play('meow', 0.8, this.pan(rec.p[0], rec.p[1]), rec.id);
     } else {
       const was = e.rec;
       e.rec = rec;
@@ -500,7 +546,7 @@ export class Engine {
         if (this.hold?.prop === e) this.letGo(false);
         e.rolling = false;
         if (Math.hypot(...rec.v) > 5) e.spun = true;
-        if (e.whim && rec.state === HELD && was.state !== HELD) play('meow', 1, this.pan(rec.p[0], rec.p[1]));
+        if (e.whim && rec.state === HELD && was.state !== HELD) play('meow', 1, this.pan(rec.p[0], rec.p[1]), rec.id);
         if (e.body.isDynamic()) e.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
         if (e.model.faces && was.state !== RESTING && rec.state === RESTING && e.spun) this.showRoll(e, new THREE.Quaternion(...rec.q), rec.p);
       }
@@ -683,7 +729,8 @@ export class Engine {
       if (o.lifted || apart > d.model.radius + o.model.radius) continue;
       const hit = shape.contactShape(d.goal, d.flat, o.body.collider(0).shape, o.goal, o.flat, 0);
       if (!hit || hit.distance > -0.03) continue;
-      if (apart < 0.45) d.goal.z = o.goal.z + o.model.half + d.model.half;
+      // Coins are flat: one lies on another however far off center it is.
+      if (apart < 0.45 || (d.kind === 'coin' && o.kind === 'coin')) d.goal.z = o.goal.z + o.model.half + d.model.half;
       else clash = true;
     }
     if (clash || performance.now() - d.mineAt > 300) return clash;
@@ -734,7 +781,7 @@ export class Engine {
     const c = useGame.getState().cards[guid];
     if (c?.die?.kind !== 'die' || useGame.getState().session?.seat == null) return;
     for (const e of this.entities.values()) if (dieOf(e.rec.id) === guid) return;
-    const shape = sides ? `d${sides}` : dieShape(c.die);
+    const shape = sides === 2 ? 'coin' : sides ? `d${sides}` : dieShape(c.die);
     const kind = shape === 'round' ? 'd20' : shape;
     const d = this.dice.get(guid);
     const p = d?.p ?? new THREE.Vector3(c.x / 100, -c.y / 100, 1);
@@ -742,17 +789,32 @@ export class Engine {
     const id = dieProp(guid);
     const speed = v ? Math.hypot(v.x, v.y) : 0;
     const k = speed > 60 ? 60 / speed : 1;
+    // Thrown from over the top of whatever's there: one that starts inside a
+    // glass is shot clean off the table.
+    let over = p.z + 0.8;
+    if (v) {
+      for (const e of this.entities.values()) {
+        if (Math.hypot(e.shownP.x - p.x, e.shownP.y - p.y) < e.model.radius + 1.2) over = Math.max(over, e.shownP.z + Math.max(e.model.half, e.model.radius) + 1.2);
+      }
+    }
     props.set(id, {
       id, kind, claim: 1, n: 2, by: TAB, state: MOVING, fill: 1, wear: 0,
-      p: [p.x, p.y, above ? Math.max(p.z, above + 0.7) : p.z + (v ? 0.8 : 0.01)], q: [q.x, q.y, q.z, q.w], v: v ? [v.x * k, v.y * k, 9] : [0, 0, 0],
+      p: [p.x, p.y, above ? Math.max(p.z, above + 0.7) : v ? over : p.z + 0.01], q: [q.x, q.y, q.z, q.w], v: v ? [v.x * k, v.y * k, 9] : [0, 0, 0],
     });
     this.dropDie(guid);
     this.take(id);
     const e = this.entities.get(id)!;
     if (v) {
       e.rolling = true;
-      e.body.setLinvel({ x: v.x * k, y: v.y * k, z: 9 }, true);
+      e.body.setLinvel({ x: v.x * k, y: v.y * k, z: kind === 'coin' ? 46 : 9 }, true);
       this.tumble(e, 1);
+      if (kind === 'coin') {
+        // Off the thumb: end over end, from either side.
+        const a = Math.random() * Math.PI * 2;
+        const spin = 34 + Math.random() * 22;
+        e.body.setRotation(new THREE.Quaternion().setFromAxisAngle(tmpV.set(1, 0, 0), Math.random() < 0.5 ? 0 : Math.PI), true);
+        e.body.setAngvel({ x: Math.cos(a) * spin, y: Math.sin(a) * spin, z: 4 }, true);
+      }
     }
     this.publish(e, MOVING, performance.now());
   }
@@ -810,13 +872,13 @@ export class Engine {
     e.sent = 0;
     if (e.whim) {
       this.face(e, 2 * Math.atan2(e.shownQ.z, e.shownQ.w));
-      e.whim = { ...e.whim, mode: 'idle', until: performance.now() + 1000, since: performance.now(), prey: null };
+      e.whim = { ...e.whim, mode: 'idle', until: performance.now() + 1000, since: performance.now(), prey: null, puddle: null, soberAt: performance.now() };
     }
   }
 
   /** Anything at rest near something of mine on the move becomes mine too,
    * so a pile-up is simulated in one place. */
-  private claimAround(p: RAPIER.Vector, reach: number, self?: Prop): void {
+  private claimAround(p: RAPIER.Vector, reach: number, self?: Prop, speed = Infinity): void {
     for (const e of this.entities.values()) {
       if (e === self || this.mine(e) || e.rec.state !== RESTING) continue;
       const q = e.body.translation();
@@ -826,6 +888,8 @@ export class Engine {
     const near = (self ? this.footprint(self) : 1.6) + 0.95;
     for (const [guid, d] of this.dice) {
       if (d.lifted || p.z - (self ? self.model.half : 0) > 1.4) continue;
+      // A coin sits through a nudge, or a handful of them keep each other awake for good.
+      if (d.kind === 'coin' && speed < 3) continue;
       if (Math.hypot(p.x - d.p.x, p.y - d.p.y) < near) this.setRolling(guid);
     }
   }
@@ -840,7 +904,7 @@ export class Engine {
       const v = e.body.linvel();
       return e.whim.mode === 'idle' && performance.now() - e.whim.since > 500 && Math.hypot(v.x, v.y, v.z) < 1;
     }
-    if (e.rec.state !== RESTING) return e.body.isSleeping() || e.stillFor >= 0.35 || (!e.model.faces && e.post.for > 1.2);
+    if (e.rec.state !== RESTING) return e.body.isSleeping() || e.stillFor >= 0.35 || ((!e.model.faces || e.rec.kind === 'coin') && e.post.for > (e.model.faces ? 0.6 : 1.2));
     // Once announced, it's at rest until it has visibly gone somewhere.
     const p = e.body.translation();
     return Math.hypot(p.x - e.rec.p[0], p.y - e.rec.p[1], p.z - e.rec.p[2]) < 0.15;
@@ -864,7 +928,7 @@ export class Engine {
         if (e.body.isSleeping()) continue;
         const v = e.body.linvel();
         const speed = Math.hypot(v.x, v.y, v.z);
-        if (speed > 0.4 || this.hold?.prop === e) this.claimAround(e.body.translation(), e.model.radius + speed * 0.05 + 0.1, e);
+        if (speed > 0.4 || this.hold?.prop === e) this.claimAround(e.body.translation(), e.model.radius + speed * 0.05 + 0.1, e, this.hold?.prop === e ? Infinity : speed);
         const w = e.body.angvel();
         e.stillFor = speed < 0.6 && Math.hypot(w.x, w.y, w.z) < 0.5 && this.hold?.prop !== e ? e.stillFor + dt : 0;
         // The bottom of a heap can quiver forever without going anywhere.
@@ -952,8 +1016,9 @@ export class Engine {
       }
       e.model.cat?.update(dt, {
         speed: this.mine(e) ? Math.hypot(...this.velocity(e).slice(0, 2)) : Math.hypot(e.rec.v[0], e.rec.v[1]),
-        pose: poseOf(e.rec.wear), held: e.rec.state === HELD, content: now - e.hitAt < HIT_MS,
+        pose: poseOf(e.rec.wear), held: e.rec.state === HELD, content: now - e.hitAt < HIT_MS, drunk: drunkOf(e.rec.fill), wired: wiredOf(e.rec.fill),
       });
+      if (e.whim && poseOf(e.rec.wear) >= EAT) this.munch(e, now);
       if (e.model.paper && e.rec.state !== RESTING && useRealism.getState().rings.length && p.z < 1.2) wipeRings(p.x * 100, -p.y * 100, 130);
 
       if (this.mine(e)) {
@@ -1059,13 +1124,14 @@ export class Engine {
     const c = document.createElement('canvas');
     c.width = c.height = 128;
     const g = c.getContext('2d')!;
-    g.font = '700 84px Georgia, serif';
+    const coin = e.rec.kind === 'coin';
+    g.font = `700 ${coin ? 42 : 84}px Georgia, serif`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.lineWidth = 12;
     g.strokeStyle = 'rgba(0,0,0,.85)';
     g.fillStyle = '#f0c95c';
-    const text = String(value);
+    const text = coin ? (value === 1 ? 'Heads' : 'Tails') : String(value);
     g.strokeText(text, 64, 68);
     g.fillText(text, 64, 68);
     const map = new THREE.CanvasTexture(c);
@@ -1145,7 +1211,8 @@ export class Engine {
       this.drops.push({
         p: lip.clone().add(tmpV.set(j(), j(), j())),
         v: v.clone().multiplyScalar(0.8).addScaledVector(axis, 2 + over * 2.5 * Math.max(0.2, lying)).add(tmpV.set(j() * 5, j() * 5, j() * 3)),
-        amount: each, absorb, mine: this.mine(e),
+        amount: each, absorb, mine: this.mine(e), proof: PROPS[e.rec.kind].proof ?? 0,
+        spirit: PROPS[e.rec.kind].spirit ?? 0, lit: !!useRealism.getState().fires[e.rec.id],
       });
     }
   }
@@ -1159,20 +1226,57 @@ export class Engine {
       if (d.p.z > 0.02 || (!on && d.p.z > FLOOR)) return true;
       // Already past the table's edge and under it? Then it missed.
       if (!on || d.p.z < -2) return false;
-      if (d.mine) this.splashFires(d.p);
+      if (d.spirit && (d.lit || this.alight(d.p.x, d.p.y))) {
+        this.flare(d, x, y, now);
+        return false;
+      }
+      if (d.mine && !d.spirit) this.splashFires(d.p);
       const c = THREE.MathUtils.clamp;
       this.fluid?.splat({ x, y, amount: d.amount, vx: c(d.v.x / 25, -1, 1), vy: c(-d.v.y / 25, -1, 1), absorb: d.absorb });
+      const old = this.puddles.find((s) => Math.hypot(s.x - x, s.y - y) < 120);
+      if (old) old.proof = Math.max(old.proof, d.proof);
+      else if (this.puddles.push({ x, y, proof: d.proof }) > 60) this.puddles.shift();
       if (!this.fluid && d.mine) this.soak((a, b) => Math.hypot(a - x, b - y) < 60);
       return false;
     });
     this.busyUntil = Math.max(this.busyUntil, now + 300);
   }
 
-  private soak(wet: (x: number, y: number) => boolean): void {
+  /** Is there a flame right here? */
+  private alight(x: number, y: number): boolean {
+    const near = (at: { x: number; y: number }, d: number) => Math.hypot(at.x - x, at.y - y) < d;
+    const fire = this.fireNear(x, y);
+    return (!!fire && near(fire, 1.8)) || this.flares.some((f) => near({ x: f.x / 100, y: -f.y / 100 }, 0.8));
+  }
+
+  /** Burning drink lands: it burns off where it fell, with whatever's there. */
+  private flare(d: Drop, x: number, y: number, now: number): void {
+    const until = now + 2500 + Math.random() * 2000;
+    const old = this.flares.find((f) => Math.hypot(f.x - x, f.y - y) < 35);
+    if (old) old.until = until;
+    else if (this.flares.push({ x, y, blue: d.spirit, until }) > 40) this.flares.shift();
+    if (!d.mine) return;
+    const { fires, stains } = useRealism.getState();
+    const caught: string[] = [];
+    for (const o of this.entities.values()) {
+      const { burns } = PROPS[o.rec.kind];
+      if (burns && !fires[o.rec.id] && !o.model.vessel && Math.hypot(o.shownP.x - d.p.x, o.shownP.y - d.p.y) < o.model.radius * 0.8) caught.push(o.rec.id);
+    }
+    for (const c of Object.values(useGame.getState().cards)) {
+      if (c.zone !== 'battlefield' || c.die || fires[c.guid] || stains[c.guid]?.wet || stains[c.guid]?.burnt) continue;
+      const { w, h } = this.cardSize(c.guid);
+      if (Math.abs(c.x - x) < w / 2 && Math.abs(c.y - y) < h / 2) caught.push(c.guid);
+    }
+    if (caught.length) this.light(caught);
+  }
+
+  private soak(wet: (x: number, y: number) => boolean, only?: Set<string>): void {
     const hit: string[] = [];
     for (const c of Object.values(useGame.getState().cards)) {
-      if (c.zone !== 'battlefield' || c.die) continue;
-      const spots = [[0, 0], [-60, -60], [60, -60], [-60, 60], [60, 60]];
+      if (c.zone !== 'battlefield' || c.die || (only && !only.has(c.guid))) continue;
+      // All over it, and near the edges: a corner in a puddle is enough.
+      const { w, h } = this.cardSize(c.guid);
+      const spots = [-0.4, 0, 0.4].flatMap((i) => [-0.4, 0, 0.4].map((j) => [i * w, j * h]));
       if (spots.some(([dx, dy]) => wet(c.x + dx, c.y + dy))) hit.push(c.guid);
     }
     if (hit.length) stain('wet', hit);
@@ -1183,6 +1287,12 @@ export class Engine {
     if (this.fluid?.present && now < this.spilledUntil && now - this.lastWetCheck > 600) {
       this.lastWetCheck = now;
       void this.fluid.sample().then((at) => !this.dead && this.soak((x, y) => !!at(x, y))).catch(() => undefined);
+    }
+    // Put down in an old one? That's for whoever has the card to say.
+    if (this.fluid?.present && this.setDown.size && now > this.setDownAt + 200) {
+      const cards = new Set(this.setDown);
+      this.setDown.clear();
+      void this.fluid.sample().then((at) => !this.dead && this.soak((x, y) => !!at(x, y), cards)).catch(() => undefined);
     }
     if (now - this.lastMop > 250) {
       this.lastMop = now;
@@ -1244,18 +1354,18 @@ export class Engine {
       play('purr', 1, this.pan(e.shownP.x, e.shownP.y));
       if (this.mine(e)) this.settleCat(e, Math.random() < 0.5 ? SIT : LOAF, 7000);
     }
-    this.wake();
+    this.wake(e.whim ? undefined : hitLasts(e));
   }
 
   /** Light it, or have somebody light it: my hit, so my count. */
   private takeHit(e: Prop): void {
     const { hits } = PROPS[e.rec.kind];
-    if (performance.now() - e.hitAt < HIT_MS) return;
+    if (hitPhase(e, performance.now()) < 1) return;
     if (hits && PROPS[e.rec.kind].shape === 'bowl' && e.rec.wear >= 1) return;
     sendPuff(e.rec.id);
     if (!hits) return;
     this.claim(e);
-    e.rec = { ...e.rec, wear: Math.min(1, e.rec.wear + 1 / hits) };
+    e.rec = { ...e.rec, wear: Math.min(1, e.rec.wear + 1 / hits), ...(e.model.paperwork && { fill: 0 }) };
     props.set(e.rec.id, e.rec);
     this.publish(e, e.rec.state === HELD ? HELD : MOVING, performance.now());
   }
@@ -1263,7 +1373,7 @@ export class Engine {
   /** Where a point on a prop is. */
   private spot(e: Prop, local: THREE.Vector3): THREE.Vector3 {
     const p = local.clone();
-    if (e.model.paperwork) p.x = -0.95 + (p.x + 0.95) * e.model.paperwork.scale.x;
+    if (e.model.paperwork) p.x = e.model.paperwork.end;
     return p.applyQuaternion(e.shownQ).add(e.shownP);
   }
 
@@ -1300,7 +1410,7 @@ export class Engine {
     for (const e of this.entities.values()) {
       const { shape, puff } = PROPS[e.rec.kind];
       if (!puff || e.whim) continue;
-      const t = (now - e.hitAt) / HIT_MS;
+      const t = hitPhase(e, now);
       const at = this.against(this.spot(e, e.model.tip!));
       if (shape === 'lighter') {
         const lit = e.rec.state === HELD || now - e.hitAt < 1500;
@@ -1327,6 +1437,11 @@ export class Engine {
       }
       if (c && stains[id]?.wet) {
         done.push(id);
+        continue;
+      }
+      if (e?.model.vessel) {
+        // It's the drink that burns, not the glass.
+        if (!this.burnDrink(e, dt, now, out)) done.push(id);
         continue;
       }
       const secs = e ? PROPS[e.rec.kind].burns ?? 1 : CARD_BURNS;
@@ -1359,6 +1474,10 @@ export class Engine {
         flame = at;
       }
     }
+    this.flares = this.flares.filter((f) => now < f.until);
+    for (const f of this.flares.slice(-14)) {
+      out.push({ x: f.x + (Math.random() - 0.5) * 30, y: f.y + (Math.random() - 0.5) * 30, r: 26, heat: 0.75 * Math.min(1, (f.until - now) / 1500), smoke: 0, blue: f.blue });
+    }
     if (done.length) {
       done.forEach((id) => this.myFires.delete(id));
       burnedOut(done, charred);
@@ -1383,13 +1502,31 @@ export class Engine {
   private smoulder(e: Prop, t: number, at: { x: number; y: number }, out: Source[], now: number): void {
     const { model, rec } = e;
     const hit = t < 1;
-    const drawing = hit && t < 0.45;
+    const drawing = hit && t < DRAW;
     const { shape } = PROPS[rec.kind];
     if (model.ember) {
       model.ember.emissiveIntensity = drawing ? 2.2 + Math.random() : hit ? 0.8 * (1 - t) : 0;
       if (shape !== 'joint') model.ember.color.set('#5d7a2c').lerp(GREY, shape === 'bowl' ? rec.wear : drawing ? 0.5 : 0);
     }
-    if (model.paperwork) model.paperwork.scale.x += (1 - rec.wear * 0.86 - model.paperwork.scale.x) * 0.06;
+    // A joint stays lit (`fill` 0) between hits, and burns down by itself.
+    const lit = !!model.paperwork && rec.fill < 0.5;
+    if (model.paperwork && rec.wear > 0) {
+      const { end } = model.paperwork;
+      model.paperwork.burn(end + (THREE.MathUtils.lerp(1.4, -1.1, rec.wear) - end) * 0.06, rec.wear);
+    }
+    if (lit) {
+      if (!drawing) {
+        model.ember!.emissiveIntensity = 0.9 + 0.25 * Math.sin(now / 310) + Math.random() * 0.15;
+        out.push({ ...at, r: 13, heat: 0, smoke: 0.6 });
+      }
+      const since = now - (this.smouldering.get(e) ?? now);
+      if (!this.smouldering.has(e) || since > 4000) this.smouldering.set(e, now);
+      if (since > 4000 && this.mine(e)) {
+        e.rec = { ...rec, wear: Math.min(1, rec.wear + since / SMOULDER_MS) };
+        props.set(rec.id, e.rec);
+        this.publish(e, rec.state, now);
+      }
+    } else this.smouldering.delete(e);
     if (model.liquid) {
       const u = model.liquid.uniforms;
       u.body.value.set(LIQUIDS.bongwater.body).lerp(tmpC.set(DIRTY.body), Math.sqrt(rec.wear));
@@ -1399,10 +1536,10 @@ export class Engine {
       if (u.boil.value && Math.random() < 0.4) play('bubble', 0.5 + Math.random() * 0.5, this.pan(e.shownP.x, e.shownP.y));
       u.time.value = (now / 1000) % 100;
     }
-    if (model.chamber) model.chamber.opacity = !hit ? 0 : drawing ? (t / 0.45) * 0.72 : Math.max(0, 0.72 * (1 - (t - 0.45) / 0.2));
+    if (model.chamber) model.chamber.opacity = !hit ? 0 : drawing ? (t / DRAW) * 0.72 : Math.max(0, 0.72 * (1 - (t - DRAW) / 0.2));
     if (!hit) {
       // Smoked right down.
-      if (model.paperwork && rec.wear >= 1 && this.mine(e) && Number.isFinite(e.hitAt)) removeProps([rec.id]);
+      if (lit && rec.wear >= 1 && this.mine(e)) removeProps([rec.id]);
       return;
     }
     if (drawing) out.push({ ...at, r: 14, heat: 0.12, smoke: 0.25 });
@@ -1413,6 +1550,29 @@ export class Engine {
     }
   }
 
+  /** A flaming shot: false once there's nothing left of it. */
+  private burnDrink(e: Prop, dt: number, now: number, out: Source[]): boolean {
+    const { vessel } = e.model;
+    const { burns, spirit } = PROPS[e.rec.kind];
+    if (!vessel || !spirit || e.rec.fill <= 0.01) return false;
+    if (this.mine(e)) {
+      e.rec = { ...e.rec, fill: Math.max(0, e.rec.fill - dt / burns!) };
+      props.set(e.rec.id, e.rec);
+      const last = this.smouldering.get(e) ?? 0;
+      if (now - last > 2000 || e.rec.fill <= 0.01) {
+        this.smouldering.set(e, now);
+        this.publish(e, e.rec.state, now);
+      }
+    }
+    const top = new THREE.Vector3(0, 0, vessel.zEmpty + e.rec.fill * (vessel.zFull - vessel.zEmpty));
+    const at = this.against(top.applyQuaternion(e.shownQ).add(e.shownP));
+    const wide = vessel.r * 100;
+    for (let i = 0; i < 2; i++) {
+      out.push({ x: at.x + (Math.random() - 0.5) * wide, y: at.y + (Math.random() - 0.5) * wide * 0.6, r: wide * 0.42, heat: 0.45 + 0.35 * Math.min(1, e.rec.fill * 3), smoke: 0, blue: spirit });
+    }
+    return true;
+  }
+
   /** The lighter's flame is at `tip`: whatever it's held to heats up. */
   private holdFlame(tip: { x: number; y: number }, dt: number): void {
     const { fires, stains } = useRealism.getState();
@@ -1420,7 +1580,7 @@ export class Engine {
     let near = Infinity;
     for (const e of this.entities.values()) {
       const { burns, hits, noun } = PROPS[e.rec.kind];
-      if ((!burns && !hits) || fires[e.rec.id]) continue;
+      if ((!burns && !hits) || fires[e.rec.id] || (burns && e.model.vessel && e.rec.fill < 0.05)) continue;
       const at = this.against(hits ? this.spot(e, e.model.tip!) : e.shownP);
       const d = Math.hypot(at.x - tip.x, at.y - tip.y) - (hits ? 70 : e.model.radius * 75 + 30);
       if (d > 0 || d > near) continue;
@@ -1480,13 +1640,15 @@ export class Engine {
       // Only once it's going properly.
       if (Date.now() - fires[id] < 2500) continue;
       const e = this.entities.get(id);
+      // A glass keeps it to itself, until it's tipped over.
+      if (e?.model.vessel) continue;
       const at = e || !cards[id] ? null : this.cardAt(id);
       const x = e ? e.shownP.x * 100 : at?.x;
       const y = e ? -e.shownP.y * 100 : at?.y;
       if (x == null || y == null) continue;
       const r = e ? { w: e.model.radius * 120, h: e.model.radius * 120 } : this.cardSize(id);
       for (const o of this.entities.values()) {
-        if (!PROPS[o.rec.kind].burns || fires[o.rec.id] || Math.random() > 0.3) continue;
+        if (!PROPS[o.rec.kind].burns || fires[o.rec.id] || (o.model.vessel && o.rec.fill < 0.05) || Math.random() > 0.3) continue;
         const reach = o.model.radius * 60;
         if (Math.abs(o.shownP.x * 100 - x) < r.w / 2 + reach && Math.abs(-o.shownP.y * 100 - y) < r.h / 2 + reach) caught.push(o.rec.id);
       }
@@ -1531,7 +1693,7 @@ export class Engine {
     if (this.puffs.length > 150) return;
     const flame = s.heat > 0.3;
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.haze, color: flame ? (Math.random() < 0.6 ? '#ff9a2e' : '#ffe27a') : '#cfd3d2', transparent: true, depthWrite: false, depthTest: false, opacity: 0,
+      map: this.haze, color: flame ? s.blue ? '#4f86ff' : (Math.random() < 0.6 ? '#ff9a2e' : '#ffe27a') : '#cfd3d2', transparent: true, depthWrite: false, depthTest: false, opacity: 0,
       blending: flame ? THREE.AdditiveBlending : THREE.NormalBlending,
     }));
     sprite.position.set(s.x / 100, -s.y / 100, 0.5);
@@ -1656,7 +1818,7 @@ export class Engine {
     }
     e.body.setGravityScale(0, true);
     e.body.wakeUp();
-    if (e.whim) play('meow', 1, this.pan(e.shownP.x, e.shownP.y));
+    if (e.whim) play('meow', 1, this.pan(e.shownP.x, e.shownP.y), e.rec.id);
     const shape = PROPS[e.rec.kind].shape;
     if (shape === 'cheeto') this.dustyUntil = performance.now() + 60_000;
     if (shape === 'napkin') this.dustyUntil = 0;
@@ -1776,6 +1938,7 @@ export class Engine {
       items: [
         ...(puff ? [{ label: puff, keepOpen: true, action: () => this.takeHit(e) }] : []),
         ...(group === 'smoke' && e.rec.wear > 0 && !vessel && PROPS[e.rec.kind].shape === 'bowl' ? [{ label: 'Pack it again', action: worn(0) }] : []),
+        ...(e.model.paperwork && e.rec.fill < 0.5 ? [{ label: 'Stub it out', action: refill(1) }] : []),
         ...(PROPS[e.rec.kind].burns && useRealism.getState().fires[id] ? [{ label: 'Put it out', action: () => douse([id]) }] : []),
         ...(vessel
           ? [
@@ -1988,9 +2151,11 @@ export class Engine {
 
       if (this.busy(now)) {
         this.running = true;
-        this.raf = requestAnimationFrame(this.frame);
+        // Something in this very frame may have called wake(): a second request
+        // would double the loop, and the next would double it again.
+        this.raf ||= requestAnimationFrame(this.frame);
       }
-      else if (this.fluid?.present) this.idleTimer = setTimeout(this.frame, Fluid.IDLE_MS);
+      else if (!this.raf && this.fluid?.present) this.idleTimer = setTimeout(this.frame, Fluid.IDLE_MS);
     } catch (err) {
       // A toy must never take the game down with it.
       console.error('[realism]', err);
@@ -2026,7 +2191,7 @@ export class Engine {
   /** Cold glasses sweat. When one moves on, what's left is a ring. */
   private sweat(e: Prop, now: number, leaving = false): void {
     const { vessel, half } = e.model;
-    if (!vessel || PROPS[e.rec.kind].group !== 'drink' || e.rec.kind === 'wine') return;
+    if (!vessel || PROPS[e.rec.kind].group !== 'drink' || ['wine', 'everclear'].includes(e.rec.kind)) return;
     const [x, y, z] = e.rec.p;
     const at = e.stood;
     if (at && (leaving || e.rec.state !== RESTING) && (leaving || Math.hypot(e.shownP.x - at.x, e.shownP.y - at.y) > 0.25 || e.shownP.z - half > 0.4)) {
@@ -2086,13 +2251,19 @@ export class Engine {
 
   private pose(e: Prop, pose: number): void {
     if (poseOf(e.rec.wear) === pose) return;
-    e.rec = { ...e.rec, wear: pose / 3 };
+    e.rec = { ...e.rec, wear: wearOf(pose) };
     props.set(e.rec.id, e.rec);
   }
 
   private settleCat(e: Prop, pose: number, ms: number): void {
     const now = performance.now();
-    Object.assign(e.whim!, { mode: 'idle', since: now, until: now + ms, prey: null });
+    const wired = wiredOf(e.rec.fill);
+    if (wired > 0.3) {
+      // Sleep? Wash? There's no time.
+      if (pose === LOAF || washing(pose)) pose = SIT;
+      ms = 400 + ms * (1 - wired) * 0.4;
+    }
+    Object.assign(e.whim!, { mode: 'idle', since: now, until: now + ms, prey: null, puddle: null });
     this.pose(e, pose);
     // Said again even if it was already sitting there.
     if (e.rec.state === RESTING) e.rec = { ...e.rec, state: MOVING };
@@ -2109,33 +2280,136 @@ export class Engine {
       x: side ? c + Math.sign(dx || 1) * 16 : e.shownP.x, y: side ? e.shownP.y : -c + Math.sign(dy || 1) * 16,
     });
     this.pose(e, STAND);
-    play('meow', 0.7, this.pan(e.shownP.x, e.shownP.y));
+    play('meow', 0.7, this.pan(e.shownP.x, e.shownP.y), e.rec.id);
   }
 
-  /** Fires, as far as a cat is concerned. */
-  private hot(x: number, y: number): boolean {
+  /** The nearest fire too close for a cat's liking. */
+  private fireNear(x: number, y: number): { x: number; y: number } | null {
+    let near = 5;
+    let found: { x: number; y: number } | null = null;
+    const consider = (at: { x: number; y: number }) => {
+      const d = Math.hypot(at.x - x, at.y - y);
+      if (d >= near) return;
+      near = d;
+      found = at;
+    };
     for (const id in useRealism.getState().fires) {
       const o = this.entities.get(id);
       const c = o ? null : this.cardAt(id);
-      if (Math.hypot((o ? o.shownP.x : c ? c.x / 100 : Infinity) - x, (o ? o.shownP.y : c ? -c.y / 100 : Infinity) - y) < 4.5) return true;
+      if (o) consider({ x: o.shownP.x, y: o.shownP.y });
+      else if (c) consider({ x: c.x / 100, y: -c.y / 100 });
     }
-    return false;
+    // A lighter counts for as long as it's lit, whoever is holding it.
+    for (const o of this.entities.values()) {
+      if (!o.lit) continue;
+      const tip = this.spot(o, o.model.tip!);
+      consider({ x: tip.x, y: tip.y });
+    }
+    return found;
+  }
+
+  private hot(x: number, y: number): boolean {
+    return !!this.fireNear(x, y);
+  }
+
+  /** Whatever it was doing can wait: directly away, or failing that anywhere. */
+  private bolt(e: Prop, w: Whim, fire: { x: number; y: number }, now: number): void {
+    const p = e.body.translation();
+    const inside = (v: number) => THREE.MathUtils.clamp(v, 2.5, TABLE / 100 - 2.5);
+    const a = Math.atan2(p.y - fire.y, p.x - fire.x);
+    let x = inside(p.x + Math.cos(a) * 9);
+    let y = -inside(-(p.y + Math.sin(a) * 9));
+    for (let i = 0; i < 12 && this.hot(x, y); i++) {
+      x = inside(Math.random() * 24);
+      y = -inside(Math.random() * 24);
+    }
+    if (now > w.calmAt) play('meow', 1, this.pan(p.x, p.y), e.rec.id);
+    Object.assign(w, { mode: 'walk', since: now, until: now + 4000, x, y, then: SIT, prey: null, puddle: null, bats: 0, calmAt: now + 1500 });
+    this.pose(e, STAND);
+  }
+
+  /** After a meal, or just because. */
+  private wash(e: Prop): void {
+    this.settleCat(e, [PAW, PAW, LEG_UP, BACK][Math.floor(Math.random() * 4)], 6000 + Math.random() * 5000);
+  }
+
+  /** Off to the nearest spill that's still wet, if there is one. */
+  private seekPuddle(e: Prop, w: Whim, now: number): void {
+    w.until = now + 1500;
+    void this.fluid!.sample().then((at) => {
+      if (this.dead || e.whim !== w || w.mode !== 'idle' || !this.mine(e) || this.hold?.prop === e) return;
+      this.puddles = this.puddles.filter((s) => at(s.x, s.y));
+      const p = e.shownP;
+      const d = (s: Puddle) => Math.hypot(s.x / 100 - p.x, -s.y / 100 - p.y);
+      const wet = this.puddles.filter((s) => !this.hot(s.x / 100, -s.y / 100)).sort((a, b) => d(a) - d(b))[0];
+      if (!wet) return;
+      const a = Math.atan2(p.y + wet.y / 100, p.x - wet.x / 100);
+      const inside = (v: number) => THREE.MathUtils.clamp(v, 1.5, TABLE / 100 - 1.5);
+      const t = performance.now();
+      Object.assign(w, {
+        mode: 'walk', since: t, until: t + 9000, then: SIT, prey: null, bats: 0, puddle: { ...wet },
+        x: inside(wet.x / 100 + Math.cos(a) * REACH), y: -inside(wet.y / 100 - Math.sin(a) * REACH),
+      });
+      this.pose(e, STAND);
+      this.wake();
+    }).catch(() => undefined);
+  }
+
+  private muzzle(e: Prop): { x: number; y: number } {
+    const yaw = 2 * Math.atan2(e.shownQ.z, e.shownQ.w);
+    return { x: e.shownP.x + Math.cos(yaw) * REACH, y: e.shownP.y + Math.sin(yaw) * REACH };
+  }
+
+  /** Has it got its face in food, rather than a drink? */
+  private eating(e: Prop): boolean {
+    const m = this.muzzle(e);
+    return [...this.entities.values()].some((o) => PROPS[o.rec.kind].group === 'food' && Math.hypot(o.shownP.x - m.x, o.shownP.y - m.y) < o.model.radius + 1);
+  }
+
+  /** On every screen: the noise of it, and something to look at. */
+  private munch(e: Prop, now: number): void {
+    this.wake(400);
+    if (now < e.soundAt) return;
+    if (washing(poseOf(e.rec.wear))) {
+      e.soundAt = now + 780;
+      return play('lap', 0.2, this.pan(e.shownP.x, e.shownP.y));
+    }
+    const food = this.eating(e);
+    e.soundAt = now + (food ? 420 : 260) * (0.8 + Math.random() * 0.4);
+    play(food ? 'crunch' : 'lap', 0.7, this.pan(e.shownP.x, e.shownP.y));
   }
 
   /** Bored. Now what? */
   private decide(e: Prop, w: Whim, now: number): void {
     const p = e.shownP;
     const go = (x: number, y: number, then: number, prey: string | null = null) => {
-      Object.assign(w, { mode: 'walk', since: now, until: now + 9000, x, y, then, prey, bats: 0 });
+      Object.assign(w, { mode: 'walk', since: now, until: now + 9000, x, y, then, prey, puddle: null, bats: 0 });
       this.pose(e, STAND);
     };
+    // Four minutes from legless, or from wired, to itself again.
+    if (e.rec.fill !== SOBER) {
+      const back = (now - w.soberAt) / 480_000;
+      e.rec = { ...e.rec, fill: e.rec.fill + THREE.MathUtils.clamp(SOBER - e.rec.fill, -back, back) };
+      props.set(e.rec.id, e.rec);
+    }
+    w.soberAt = now;
+    if (drunkOf(e.rec.fill) > 0.65 && Math.random() < 0.5) return this.settleCat(e, LOAF, 15_000 + Math.random() * 10_000);
     const roll = Math.random();
     const taken = (x: number, y: number) =>
       [...this.entities.values()].some((o) => o !== e && o.whim && Math.min(Math.hypot(o.shownP.x - x, o.shownP.y - y), o.whim.mode === 'walk' ? Math.hypot(o.whim.x - x, o.whim.y - y) : 99) < 3);
     const somewhere = (): [number, number] => [2.5 + Math.random() * 19, -2.5 - Math.random() * 19];
-    if (!this.hot(p.x, p.y)) {
+    // Laps of the table, for no reason.
+    if (!this.hot(p.x, p.y) && !(wiredOf(e.rec.fill) > 0.3 && Math.random() < 0.6)) {
       // Something is standing there, minding its own business.
       const prey = [...this.entities.values()].filter((o) => !o.whim && !dieOf(o.rec.id) && o.rec.state === RESTING && o.shownP.z > 0 && !this.hot(o.shownP.x, o.shownP.y));
+      const food = prey.filter((o) => PROPS[o.rec.kind].group === 'food');
+      if (food.length && Math.random() < 0.6) {
+        const d = (o: Prop) => o.shownP.distanceTo(p);
+        const o = food.reduce((a, b) => (d(b) < d(a) ? b : a));
+        const at = this.beside(o);
+        return go(at.x, at.y, SIT, o.rec.id);
+      }
+      if (this.fluid?.present && this.puddles.length && Math.random() < 0.6) return this.seekPuddle(e, w, now);
       if (roll < 0.5 && prey.length) {
         // Glasses for preference.
         const glasses = prey.filter((o) => o.model.vessel);
@@ -2144,6 +2418,7 @@ export class Engine {
         const at = this.beside(o);
         return go(at.x, at.y, SIT, o.rec.id);
       }
+      if (Math.random() < 0.22) return this.wash(e);
       const { cards } = useGame.getState();
       const seats = Object.values(cards).filter((c) => c.zone === 'battlefield' && !c.die && c.x > 200 && c.y > 200 && c.x < TABLE - 200 && c.y < TABLE - 200 && !taken(c.x / 100, -c.y / 100));
       if (roll < 0.75 && seats.length) {
@@ -2173,7 +2448,7 @@ export class Engine {
   private think(e: Prop, w: Whim, dt: number, now: number): void {
     const { body } = e;
     if (this.hold?.prop === e) {
-      Object.assign(w, { mode: 'idle', since: now, until: now + 1200, prey: null });
+      Object.assign(w, { mode: 'idle', since: now, until: now + 1200, prey: null, puddle: null });
       this.face(e, 2 * Math.atan2(e.shownQ.z, e.shownQ.w));
       this.pose(e, STAND);
       return;
@@ -2182,7 +2457,7 @@ export class Engine {
     const v = body.linvel();
     if (p.z < GROUND) {
       // On the floor, and off to do something else.
-      if (w.mode !== 'left') play('meow', 0.6, this.pan(p.x, p.y));
+      if (w.mode !== 'left') play('meow', 0.6, this.pan(p.x, p.y), e.rec.id);
       w.mode = 'left';
       return;
     }
@@ -2192,15 +2467,33 @@ export class Engine {
     body.setRotation(tmpQ.setFromAxisAngle(UP, w.yaw), true);
     // In the air there's nothing to be done but land.
     if (Math.abs(v.z) > 4 || p.z < 0) return;
+    if (w.mode !== 'leave' && now > w.calmAt - 900) {
+      const fire = this.fireNear(p.x, p.y);
+      if (fire) this.bolt(e, w, fire, now);
+    }
     if (w.mode === 'idle') {
       body.setLinvel({ x: v.x * 0.8, y: v.y * 0.8, z: v.z }, true);
-      if (now > w.until || (Object.keys(useRealism.getState().fires).length && now - w.since > 600 && this.hot(p.x, p.y))) this.decide(e, w, now);
+      if (now > w.until) this.decide(e, w, now);
       return;
     }
     const prey = w.prey ? this.entities.get(w.prey) : undefined;
     if (w.prey && (!prey || prey.shownP.z < -0.5 || prey.rec.state === HELD)) {
       // Gone. Sit and admire the result.
       return this.settleCat(e, SIT, 3500 + Math.random() * 3000);
+    }
+    if (now > w.until && w.mode === 'eat' && prey) {
+      actions.logNote(`watched a cat eat ${PROPS[prey.rec.kind].noun}`);
+      removeProps([prey.rec.id]);
+      return this.wash(e);
+    }
+    if (now > w.until && w.mode === 'lap' && w.puddle) {
+      const was = e.rec.fill;
+      e.rec = { ...e.rec, fill: THREE.MathUtils.clamp(was - w.puddle.proof / 2, 0, 1) };
+      props.set(e.rec.id, e.rec);
+      w.soberAt = now;
+      if (was > 0.25 && e.rec.fill <= 0.25) actions.logNote('watched a cat get drunk');
+      if (was < 0.75 && e.rec.fill >= 0.75) actions.logNote('watched a cat get wired on energy drink');
+      return this.wash(e);
     }
     if (now > w.until && w.mode !== 'leave') return this.settleCat(e, w.then, 3000 + Math.random() * 5000);
 
@@ -2209,6 +2502,14 @@ export class Engine {
       w.yaw += THREE.MathUtils.clamp(off, -rate * dt, rate * dt);
       return Math.abs(off);
     };
+    if (w.mode === 'eat' || w.mode === 'lap') {
+      const at = prey ? { x: prey.shownP.x, y: prey.shownP.y } : { x: w.puddle!.x / 100, y: -w.puddle!.y / 100 };
+      body.setLinvel({ x: 0, y: 0, z: v.z }, true);
+      // Somebody moved it.
+      if (Math.hypot(at.x - p.x, at.y - p.y) > REACH + 1.8 + (prey ? this.footprint(prey) : 0)) return this.settleCat(e, STAND, 600);
+      turn(Math.atan2(at.y - p.y, at.x - p.x), 6);
+      return;
+    }
     if (w.mode === 'bat' && prey) {
       const dx = prey.shownP.x - p.x;
       const dy = prey.shownP.y - p.y;
@@ -2238,14 +2539,23 @@ export class Engine {
     const dy = w.y - p.y;
     const far = Math.hypot(dx, dy);
     if (far < 0.7 && w.mode === 'walk') {
-      if (prey) {
+      if (w.puddle) {
+        Object.assign(w, { mode: 'lap', until: now + 6000 });
+        this.pose(e, EAT);
+      } else if (prey && PROPS[prey.rec.kind].group === 'food') {
+        Object.assign(w, { mode: 'eat', until: now + 2200 + prey.model.radius * 1500 });
+        this.pose(e, EAT);
+      } else if (prey) {
         Object.assign(w, { mode: 'bat', until: now + 14_000, batAt: now + 900 });
         this.pose(e, BAT);
       } else this.settleCat(e, w.then, (w.then === LOAF ? 14_000 : 5000) + Math.random() * 9000);
       return;
     }
-    const off = turn(Math.atan2(dy, dx), 5);
-    const speed = (w.mode === 'leave' ? 15 : this.hot(p.x, p.y) ? 13 : 5) * Math.max(0.1, Math.cos(Math.min(off, 1.5)));
+    const drunk = drunkOf(e.rec.fill);
+    const weave = Math.sin(now / 420 + w.since) * drunk * Math.min(1, far / 4);
+    const wired = wiredOf(e.rec.fill);
+    const off = turn(Math.atan2(dy, dx) + weave, 5 + wired * 7);
+    const speed = (w.mode === 'leave' ? 15 : now < w.calmAt ? 14 : 5 - drunk * 1.5 + wired * 12) * Math.max(0.1, Math.cos(Math.min(off, 1.5)));
     body.setLinvel({ x: Math.cos(w.yaw) * speed, y: Math.sin(w.yaw) * speed, z: v.z }, true);
   }
 
@@ -2261,6 +2571,10 @@ export class Engine {
         this.claim(e);
         this.wake();
       }
+      const drunk = drunkOf(e.rec.fill);
+      if (wiredOf(e.rec.fill) > 0.3) this.wake(1300);
+      if (drunk > 0.3 && Math.random() < 0.08) play('hic', 0.8, this.pan(e.shownP.x, e.shownP.y));
+      if (drunk > 0.3 && poseOf(e.rec.wear) !== LOAF) this.wake(1300);
       // A flick of the tail.
       if (poseOf(e.rec.wear) !== LOAF && Math.random() < 0.25) this.wake(1300);
     }
@@ -2277,10 +2591,11 @@ export class Engine {
     for (const o of this.tabletop) o.visible = false;
     this.fluid?.clear();
     this.drops = [];
+    this.flares = [];
     play('boom', 0.7);
     for (const e of this.entities.values()) {
       e.stood = null;
-      if (e.whim) play('meow', 1, this.pan(e.shownP.x, e.shownP.y));
+      if (e.whim) play('meow', 1, this.pan(e.shownP.x, e.shownP.y), e.rec.id);
       if (!mine || dieOf(e.rec.id)) continue;
       this.claim(e);
       e.body.wakeUp();
@@ -2312,6 +2627,13 @@ export class Engine {
         mops.push([x * 100, -y * 100, 165]);
         wiping ||= e.rec.state !== RESTING || now < e.soakingUntil;
       }
+    }
+    // A tongue takes up what it touches.
+    for (const e of this.entities.values()) {
+      if (!e.whim || poseOf(e.rec.wear) !== EAT || e.rec.state === HELD || this.eating(e)) continue;
+      const m = this.muzzle(e);
+      mops.push([m.x * 100, -m.y * 100, 60]);
+      wiping = true;
     }
     this.fluid.step(now, walls, mops, wiping);
   }

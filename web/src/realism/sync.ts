@@ -210,7 +210,7 @@ export function spawn(kind: string, at: { x: number; y: number }, throwing = { x
   if (props.size >= MAX_PROPS) removeProps([props.keys().next().value!]);
   const turn = Math.random() * Math.PI * 2;
   const rec: PropRec = {
-    id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: 1, wear: 0,
+    id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: PROPS[kind].group === 'pet' ? 0.5 : 1, wear: 0,
     p: [at.x / 100, -at.y / 100, 4.5],
     q: [0, 0, Math.sin(turn / 2), Math.cos(turn / 2)],
     v: [throwing.x / 100, -throwing.y / 100, 0],
@@ -294,6 +294,22 @@ export function cutTable(pts: number[]): void {
 export function sandTable(): void {
   useRealism.setState({ cuts: [] });
   send({ k: 'sand' });
+}
+
+/** When cards last stopped being wet, so that they can be seen to dry. Each
+ * screen works it out for itself. */
+const driedAt = new Map<string, number>();
+export const DRYING_MS = 5000;
+useRealism.subscribe((s, was) => {
+  if (s.stains === was.stains) return;
+  for (const g in was.stains) if (was.stains[g].wet && !s.stains[g]?.wet) driedAt.set(g, Date.now());
+});
+/** Since when it's been drying out, or 0 if it isn't. */
+export function dryingSince(guid: string): number {
+  const at = driedAt.get(guid) ?? 0;
+  if (Date.now() - at < DRYING_MS) return at;
+  driedAt.delete(guid);
+  return 0;
 }
 
 function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
@@ -393,24 +409,6 @@ export function sendFling(fling: Fling): void {
   engineHooks.fling?.(fling, true);
   send({ k: 'fling', fling });
 }
-
-/** Cards dry out by themselves eventually. Cheeto dust is forever. */
-const DRY_MS = 20 * 60_000;
-setInterval(() => {
-  const { stains } = useRealism.getState();
-  const now = Date.now();
-  const dry = Object.keys(stains).filter((g) => stains[g].wet && now - stains[g].wet! > DRY_MS);
-  if (!dry.length) return;
-  useRealism.setState((s) => {
-    const next = { ...s.stains };
-    for (const g of dry) {
-      const { wet: _, ...rest } = next[g] ?? {};
-      if (rest.dust || rest.burnt) next[g] = rest;
-      else delete next[g];
-    }
-    return { stains: next };
-  });
-}, 10_000);
 
 // --- joining, refreshing --------------------------------------------------
 

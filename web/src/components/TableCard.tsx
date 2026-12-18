@@ -24,7 +24,7 @@ import { useGame } from '../store';
 import { withMenuClose } from './CardView';
 import { askBallot } from './TableDie';
 import { useCardMishaps } from '../realism/RealismLayer';
-import { useRealism } from '../realism/sync';
+import { dryingSince, useRealism } from '../realism/sync';
 
 export interface TableCardProps {
   card: CardState;
@@ -311,6 +311,11 @@ export const TableCard = memo(function TableCard({
   const fire = useRealism((s) => s.fires[card.guid]);
   // Picked up, it's mounted afresh: carry on charring from where it was.
   const burnSkip = useMemo(() => (fire ? fire - Date.now() : 0), [fire]);
+  const wet = useRealism((s) => s.stains[card.guid]?.wet);
+  const soakSkip = useMemo(() => {
+    const since = wet ?? dryingSince(card.guid);
+    return since ? since - Date.now() : 0;
+  }, [wet, card.guid]);
   const back = useSleeveUrl(card.ownerId);
   const faceNow =
     pool?.custom && !card.faceDown
@@ -332,6 +337,9 @@ export const TableCard = memo(function TableCard({
         height: CARD_H,
         transform: `translate(${pos.x - CARD_W / 2}px, ${pos.y - CARD_H / 2}px) rotate(${angle}deg)`,
         ...(mishaps && {
+          // So that two wet cards side by side aren't twins.
+          '--soak': `${(card.guid.charCodeAt(0) % 5) * 25}% ${(card.guid.charCodeAt(1) % 5) * 25}%`,
+          '--soak-skip': `${soakSkip}ms`,
           '--burn-skip': `${burnSkip}ms`,
           '--glint-skip': `${-glintSkip(card.guid, !!dragPos)}ms`,
           '--glint': `${47 + 11 * Math.sin((pos.x + pos.y) / 420)}%`,

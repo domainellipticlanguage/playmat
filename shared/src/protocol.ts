@@ -47,6 +47,7 @@ export interface DieState {
    * value — a d6 up to 6, a d10 up to 10, a d20 up to 20 — but a d20 that
    * rolled a 2 is still a d20, so this is the least it can look like.
    */
+  // Two sides: a coin, 1 for heads and 2 for tails.
   sides?: number;
   /** Short caption: "Treasure", "Storm", "Goaded". */
   label?: string;

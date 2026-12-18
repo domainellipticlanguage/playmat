@@ -208,6 +208,18 @@ check('…and is an ordinary die on both screens', await until(async () => {
   const [a, b] = [await diceOf(ann), await diceOf(bob)];
   return a.length === 1 && rolled.endsWith(`d20: ${a[0][0]}`) && JSON.stringify(a) === JSON.stringify(b);
 }), [await diceOf(ann), await diceOf(bob)]);
+await ann.getByRole('button', { name: 'Dice ▾' }).click();
+await ann.locator('.ctx-menu .item', { hasText: 'Flip a coin' }).click();
+const flipped = await until(() => bob.evaluate(() => window.__game.getState().log.map((l) => l.text).find((t) => /flipped a coin: (heads|tails)/.test(t))), 20_000);
+check('a flipped coin is called for everyone', !!flipped, flipped);
+check('…and lies there showing it', await until(async () => {
+  const coins = (await diceOf(bob)).filter((d) => d[1] === 2);
+  return coins.length === 1 && flipped.endsWith(coins[0][0] === 1 ? 'heads' : 'tails');
+}), await diceOf(bob));
+await ann.evaluate(async () => {
+  const a = await import('/src/actions.ts');
+  a.removeDice(Object.values(window.__game.getState().cards).filter((c) => c.die?.sides === 2).map((c) => c.guid));
+});
 check('…drawn as a solid', (await ann.locator('.tdie.solid').count()) === 1);
 await ann.evaluate(async () => {
   const a = await import('/src/actions.ts');
@@ -354,6 +366,79 @@ for (let i = 0; i < 12; i++) {
   await ann.keyboard.press('Escape');
 }
 check('a cat can be shooed', await until(async () => (await kindsOf(ann)) === 'cat' && (await kindsOf(bob)) === 'cat'), await kindsOf(bob));
+const kindling = { x: 1200, y: 1200 };
+await R(ann, (s, _v, _g, at) => { s.clearTable(); s.spawn('cat', { x: at.x + 250, y: at.y }); s.spawn('pizza', at); }, kindling);
+await ann.waitForTimeout(1200);
+await R(ann, (s) => s.ignite([...s.props.values()].filter((p) => p.kind === 'pizza').map((p) => p.id)));
+const fromFire = async () => {
+  const all = await propsOf(ann);
+  const [c, f] = ['cat', 'pizza'].map((k) => all.find((p) => p.kind === k)?.p);
+  return c && f ? Math.hypot(c[0] - f[0], c[1] - f[1]) : 0;
+};
+check('cats run from fire', await until(async () => (await fromFire()) > 4.8, 8000), await fromFire());
+// Bob holds the lighter; the cat is Ann's.
+await R(ann, (s) => { s.clearTable(); s.spawn('cat', { x: 1200, y: 1200 }); });
+await R(bob, (s) => s.spawn('lighter', { x: 1200, y: 1800 }));
+await ann.waitForTimeout(1200);
+const find = async (kind) => (await propsOf(bob)).find((p) => p.kind === kind)?.p;
+const lighterAt = await find('lighter');
+at = await toScreen(bob, lighterAt[0] * 100, -lighterAt[1] * 100);
+await bob.mouse.move(at.x, at.y);
+await bob.mouse.down();
+let fled = 0;
+for (let i = 0; i < 10 && fled < 4.8; i++) {
+  const c = await find('cat');
+  if (!c) break;
+  const to = await toScreen(bob, c[0] * 100, -c[1] * 100 + 150);
+  await bob.mouse.move(to.x, to.y, { steps: 6 });
+  await bob.waitForTimeout(900);
+  const [cat, flame] = [await find('cat'), await find('lighter')];
+  if (cat && flame) fled = Math.hypot(cat[0] - flame[0], cat[1] - flame[1]);
+}
+await bob.mouse.up();
+check('…and from a lighter in someone else\'s hand', fled >= 4.8, fled);
+// Cats please themselves; loaded dice make these ones hungry, then thirsty.
+const loaded = (on) => ann.evaluate((on) => { window.__rand ??= Math.random; Math.random = on ? () => 0.1 : window.__rand; }, on);
+await R(ann, (s) => { s.clearTable(); s.spawn('cat', { x: 1200, y: 1000 }); s.spawn('cheeto', { x: 1700, y: 1000 }); });
+await loaded(true);
+check('a cat eats a Cheeto', await until(async () => (await kindsOf(bob)) === 'cat', 30_000), await kindsOf(bob));
+await loaded(false);
+await R(ann, (s) => { s.clearTable(); s.spawn('rum', { x: 1200, y: 1200 }); });
+await ann.waitForTimeout(1500);
+const rumAt = (await propsOf(ann))[0].p;
+at = await toScreen(ann, rumAt[0] * 100, -rumAt[1] * 100);
+await ann.mouse.click(at.x, at.y, { button: 'right' });
+await ann.getByText('Knock it over').click();
+await ann.waitForTimeout(2500);
+await R(ann, (s) => { s.removeProps([...s.props.keys()]); s.spawn('cat', { x: 700, y: 700 }); });
+await loaded(true);
+const sober = async () => (await propsOf(bob)).find((p) => p.kind === 'cat')?.fill;
+check('…and drinks spilled rum, and it shows on both screens', await until(async () => (await sober()) < 0.3, 40_000), await sober());
+if (process.env.SHOT) await shot(bob, 'drunk');
+await loaded(false);
+// A can doesn't spill as readily as a glass: hold it upside down.
+await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('energy', { x: 1200, y: 1200 }); });
+await ann.waitForTimeout(1500);
+for (let i = 0; i < 4 && ((await propsOf(ann))[0]?.fill ?? 0) > 0.6; i++) {
+  const can = (await propsOf(ann))[0].p;
+  at = await toScreen(ann, can[0] * 100, -can[1] * 100);
+  await ann.mouse.click(at.x, at.y, { button: 'right' });
+  await ann.getByText('Knock it over').click({ timeout: 2000 }).catch(() => ann.keyboard.press('Escape'));
+  await ann.waitForTimeout(2500);
+}
+await R(ann, (s) => { s.removeProps([...s.props.keys()]); s.spawn('cat', { x: 700, y: 700 }); });
+await loaded(true);
+check('…and energy drink does the opposite', await until(async () => (await sober()) > 0.7, 40_000), await sober());
+await loaded(false);
+await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('everclear', { x: 1200, y: 1200 }); });
+await ann.waitForTimeout(1500);
+await R(ann, (s) => s.ignite([...s.props.keys()]));
+check('a shot of Everclear burns, on both screens', await until(async () => (await state(bob)).fires.length === 1), (await state(bob)).fires);
+if (process.env.SHOT) { await ann.waitForTimeout(1500); await shot(ann, 'flaming'); }
+check('…until it has burned off, and the glass is still there', await until(async () => {
+  const glass = (await propsOf(bob))[0];
+  return glass?.fill <= 0.01 && !(await state(bob)).fires.length && !(await state(ann)).fires.length;
+}, 45_000), await propsOf(bob));
 const gameNow = (page) => page.evaluate(() => JSON.stringify(Object.values(window.__game.getState().cards).map((c) => [c.guid, c.zone, c.x, c.y, c.tapped])));
 const gameWas = await gameNow(ann);
 await R(ann, (s) => s.spawn('pils', { x: 1800, y: 1000 }));

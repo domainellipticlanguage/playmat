@@ -5,7 +5,7 @@ import { TABLE, type ViewTransform } from '../view';
 import { CARVE_PX, drawCuts, setCarveCanvas } from './carve';
 import type { Engine } from './engine';
 import { drawRings } from './rings';
-import { engineHooks, onFloor, useRealism } from './sync';
+import { engineHooks, onFloor, useRealism, dryingSince } from './sync';
 import { animateFling } from './throw';
 import { flipWorld } from './flip';
 
@@ -83,6 +83,16 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
     <>
       {/* A canvas can't be given a second WebGL context once its first is gone. */}
       <canvas key={who} ref={canvas} className="realism-canvas" />
+      {/* What a soaking does to a card's shape (.soaked in styles.css). */}
+      <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden>
+        {/* CSS can't animate a filter's insides, so there's one for each step of the way. */}
+        {Array.from({ length: 10 }, (_, i) => (
+          <filter key={i} id={`soggy-${i + 1}`} x="-0.06" y="-0.06" width="1.12" height="1.12" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.011 0.015" numOctaves={2} seed={8} />
+            <feDisplacementMap in="SourceGraphic" scale={i + 1} xChannelSelector="R" yChannelSelector="G" />
+          </filter>
+        ))}
+      </svg>
       {knife && (
         <button className="small knife-chip" onPointerDown={(e) => e.stopPropagation()} onClick={() => useRealism.setState({ knife: false })}>
           🔪 Drag to carve · done
@@ -129,5 +139,5 @@ export function useCardMishaps(card: CardState): string {
   const fire = useRealism((s) => s.fires[card.guid]);
   const hidden = useGame((s) => s.prefs.hideRealism);
   if (!full || hidden) return '';
-  return ` sleeved${stains?.wet ? ' soaked' : ''}${stains?.dust ? ' dusty' : ''}${stains?.burnt ? ' burnt' : fire ? ' burning' : ''}${onFloor(card) ? ' on-floor' : ''}`;
+  return ` sleeved${stains?.wet ? ' soaked' : dryingSince(card.guid) ? ' soaked drying' : ''}${stains?.dust ? ' dusty' : ''}${stains?.burnt ? ' burnt' : fire ? ' burning' : ''}${onFloor(card) ? ' on-floor' : ''}`;
 }

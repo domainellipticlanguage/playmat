@@ -309,9 +309,9 @@ export class Fluid {
     this.r.autoClear = false;
     if (this.queue.length) this.addSplats(now);
     const steps = this.size > 300 ? 4 : 2;
-    // A film takes about twenty minutes to dry. The textures can't hold a
+    // A film takes about five minutes to dry. The textures can't hold a
     // frame's worth of that, so it's saved up and taken off in one go.
-    this.drying += elapsed * 0.0007;
+    this.drying += elapsed * 0.0028;
     for (let i = 0; i < steps; i++) {
       const due = i === 0 && this.drying > 0.004;
       this.moveMat.uniforms.dry.value = due ? this.drying : 0;
@@ -327,7 +327,7 @@ export class Fluid {
     this.r.setRenderTarget(before);
     this.r.autoClear = auto;
     this.showMat.uniforms.depth.value = this.depth[0].texture;
-    if (now - this.lastSplat > 30 * 60_000) this.clear();
+    if (now - this.lastSplat > 8 * 60_000) this.clear();
   }
 
   private pass(m: THREE.ShaderMaterial, to: THREE.WebGLRenderTarget): void {

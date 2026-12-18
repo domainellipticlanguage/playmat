@@ -17,6 +17,8 @@ export interface Source {
   /** Flame, 0…1, and smoke, 0…1. */
   heat: number;
   smoke: number;
+  /** Burning spirits rather than paper, 0…1: how blue it is. */
+  blue?: number;
   /** Speed it's blown upward at, for a breath out. */
   push?: number;
 }
@@ -67,7 +69,7 @@ const PUSH = `${HEAD}
   }`;
 
 const ADD = `${HEAD}
-  uniform vec4 src[${MAX_SOURCES}]; uniform vec2 how[${MAX_SOURCES}]; uniform int n; uniform bool isGas;
+  uniform vec4 src[${MAX_SOURCES}]; uniform vec3 how[${MAX_SOURCES}]; uniform int n; uniform bool isGas;
   float hash(vec2 q) { return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453); }
   void main() {
     vec4 v = texture2D(work, p);
@@ -79,6 +81,7 @@ const ADD = `${HEAD}
       float flicker = 0.55 + 0.9 * hash(floor(p / px / 3.0) + floor(time * 24.0));
       if (isGas) {
         v.r = max(v.r, how[i].x * w * flicker * 1.05);
+        if (how[i].x > 0.0) v.b = mix(v.b, how[i].z, min(1.0, w * 1.5));
         v.g = min(1.6, v.g + how[i].y * w * 0.11);
       } else v.xy += up * src[i].w * w * 0.12;
     }
@@ -117,11 +120,16 @@ const SHOW = `
     vec3 fire = mix(vec3(0.8, 0.16, 0.01), vec3(1.0, 0.42, 0.05), smoothstep(0.03, 0.2, t));
     fire = mix(fire, vec3(1.0, 0.68, 0.2), smoothstep(0.18, 0.5, t));
     fire = mix(fire, vec3(1.0, 0.9, 0.58), smoothstep(0.55, 1.15, t));
+    // Alcohol burns clean: deep blue at the edge, paler within, and see-through.
+    vec3 spirit = mix(vec3(0.03, 0.08, 0.55), vec3(0.16, 0.4, 1.0), smoothstep(0.03, 0.3, t));
+    spirit = mix(spirit, vec3(0.62, 0.78, 1.0), smoothstep(0.4, 1.0, t));
+    float blue = clamp(g.b, 0.0, 1.0);
+    fire = mix(fire, spirit, blue);
     float glow = smoothstep(0.02, 0.32, t);
     fire *= glow;
     float a = (1.0 - exp(-g.g * 1.5)) * 0.72;
     vec3 smoke = mix(vec3(0.66, 0.66, 0.67), vec3(0.3, 0.29, 0.28), clamp(g.g - 0.35, 0.0, 1.0)) + vec3(0.4, 0.2, 0.07) * glow;
-    gl_FragColor = vec4(smoke * a * (1.0 - glow) + fire, max(a * (1.0 - glow), glow * 0.62));
+    gl_FragColor = vec4(smoke * a * (1.0 - glow) + fire, max(a * (1.0 - glow), glow * mix(0.62, 0.3, blue)));
     if (gl_FragColor.a < 0.004) discard;
   }`;
 
@@ -153,7 +161,7 @@ export class Fire {
       vel: { value: null }, gas: { value: null }, work: { value: null },
       px: { value: new THREE.Vector2(1 / size, 1 / size) }, up: { value: new THREE.Vector2(0, -1) }, time: { value: 0 },
       src: { value: Array.from({ length: MAX_SOURCES }, () => new THREE.Vector4()) },
-      how: { value: Array.from({ length: MAX_SOURCES }, () => new THREE.Vector2()) },
+      how: { value: Array.from({ length: MAX_SOURCES }, () => new THREE.Vector3()) },
       n: { value: 0 }, isGas: { value: false },
     };
     const pass = (fragmentShader: string) =>
@@ -201,7 +209,7 @@ export class Fire {
     for (let i = 0; i < u.n.value; i++) {
       const s = sources[i];
       u.src.value[i].set((s.x - ORIGIN) / SPAN, (s.y - ORIGIN) / SPAN, s.r / SPAN, s.push ?? 0);
-      u.how.value[i].set(s.heat, s.smoke);
+      u.how.value[i].set(s.heat, s.smoke, s.blue ?? 0);
     }
     const before = this.r.getRenderTarget();
     const auto = this.r.autoClear;

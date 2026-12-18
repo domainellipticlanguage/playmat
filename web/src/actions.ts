@@ -1186,10 +1186,16 @@ export const setDie = undoable('die change', (guid: string, patch: Partial<DieSt
   sendState([cardEvent({ ...cur, die })]);
 });
 
+/** A two-sided die, until somebody sets it to something else. */
+export const isCoin = (die: Pick<DieState, 'value' | 'sides'>): boolean => die.sides === 2 && (die.value === 1 || die.value === 2);
+const coinSide = (value: number): 'heads' | 'tails' => (value === 1 ? 'heads' : 'tails');
+
 /** Turn a die up or down by `delta` (never below zero). */
 export function bumpDie(guid: string, delta: number): void {
   const die = ctx().s.cards[guid]?.die;
-  if (die?.kind === 'die') setDie(guid, { value: die.value + delta });
+  if (die?.kind !== 'die') return;
+  // A coin only has the other side.
+  setDie(guid, { value: isCoin(die) ? 3 - die.value : die.value + delta });
 }
 
 /** Roll a die on the table: it lands on a random face, and the log says so. */
@@ -1200,7 +1206,9 @@ export const rollTableDie = undoable('roll die', (guid: string, sides: number): 
   const result = 1 + secureRandomInt(sides);
   sendState([
     cardEvent({ ...cur, die: { ...cur.die, value: result, sides } }),
-    logEvent({ kind: 'roll', text: `${myName} rolled a d${sides}: ${result}`, die: sides, result }),
+    sides === 2
+      ? logEvent({ kind: 'coin', text: `${myName} flipped ${coinSide(result)}`, result: coinSide(result) })
+      : logEvent({ kind: 'roll', text: `${myName} rolled a d${sides}: ${result}`, die: sides, result }),
   ]);
 });
 
@@ -1215,8 +1223,10 @@ export const landDie = undoable(
     const events: StateEvent[] = [
       cardEvent({ ...cur, ...at, z: topZ() + 1, die: { ...cur.die, value, sides, on: dieHostAt(at.x, at.y) } }),
     ];
-    if (how === 'thrown') events.push(logEvent({ kind: 'note', text: `${myName} threw a d${sides}: ${value}` }));
-    else if (value !== was) events.push(logEvent({ kind: 'note', text: `${myName} knocked a die from ${was} to ${value}` }));
+    const coin = sides === 2;
+    if (how === 'thrown' && coin) events.push(logEvent({ kind: 'note', text: `${myName} flipped a coin: ${coinSide(value)}` }));
+    else if (how === 'thrown') events.push(logEvent({ kind: 'note', text: `${myName} threw a d${sides}: ${value}` }));
+    else if (value !== was) events.push(logEvent({ kind: 'note', text: coin ? `${myName} knocked a coin over to ${coinSide(value)}` : `${myName} knocked a die from ${was} to ${value}` }));
     sendState(events);
   }
 );

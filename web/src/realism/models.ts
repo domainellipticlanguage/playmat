@@ -48,8 +48,8 @@ export interface Model {
   tip?: THREE.Vector3;
   /** The bit that glows when somebody takes a hit. */
   ember?: THREE.MeshStandardMaterial;
-  /** Joint: the paper, which gets shorter. */
-  paperwork?: THREE.Group;
+  /** Joint: where the paper ends, and burning it back to somewhere. */
+  paperwork?: { end: number; burn(to: number, wear: number): void };
   /** Bong: the smoke in the chamber. */
   chamber?: THREE.MeshBasicMaterial;
   /** Napkin: the sheet, whose vertex colors are what it has soaked up. */
@@ -190,11 +190,17 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
   });
 }
 
-const PROFILES: Record<'bottle' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
+const PROFILES: Record<'bottle' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
   bottle: {
     out: [[0, 0.12], [1.05, 0], [1.12, 0.06], [1.15, 0.25], [1.15, 4.3], [1.05, 4.9], [0.72, 5.5], [0.5, 6.1], [0.44, 7.2], [0.52, 7.24], [0.52, 7.5], [0.46, 7.6], [0.38, 7.6]],
     hulls: [[0, 6], [5, 13]],
     inner: [[0, 0.22], [1.0, 0.22], [1.07, 0.4], [1.07, 4.3], [0.97, 4.85], [0.64, 5.45], [0.42, 6.1], [0.37, 7.5], [0, 7.5]],
+  },
+  // Plastic: ribbed at the foot, pinched in for the label, threads at the top.
+  soda: {
+    out: [[0, 0.2], [0.75, 0], [1.05, 0.15], [1.2, 0.5], [1.1, 0.72], [1.2, 0.95], [1.2, 1.55], [1.12, 1.7], [1.12, 3.9], [1.22, 4.1], [1.15, 4.8], [0.8, 5.7], [0.48, 6.3], [0.46, 6.6], [0.57, 6.65], [0.57, 6.78], [0.45, 6.82], [0.45, 7.2], [0.36, 7.2]],
+    hulls: [[0, 11], [10, 19]],
+    inner: [[0, 0.25], [1, 0.3], [1.12, 0.6], [1.05, 1.7], [1.05, 3.9], [1.14, 4.1], [1.07, 4.8], [0.72, 5.7], [0.4, 6.3], [0.36, 7.1], [0, 7.1]],
   },
   can: {
     out: [[0, 0.2], [0.85, 0.15], [0.98, 0], [1.25, 0.35], [1.25, 4.3], [1.02, 4.65], [1.04, 4.75], [0.98, 4.72], [0.94, 4.6], [0, 4.6]],
@@ -215,6 +221,11 @@ const PROFILES: Record<'bottle' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' 
     out: [[0, 0.05], [1.28, 0], [1.4, 0.12], [1.46, 1.2], [1.52, 3.0], [1.43, 3.02]],
     hulls: [[0, 6]],
     inner: [[0, 0.5], [1.26, 0.5], [1.34, 1.2], [1.39, 2.95], [0, 2.95]],
+  },
+  shot: {
+    out: [[0, 0.05], [0.6, 0], [0.68, 0.08], [0.74, 0.9], [0.86, 1.95], [0.79, 1.97]],
+    hulls: [[0, 6]],
+    inner: [[0, 0.5], [0.58, 0.5], [0.66, 0.95], [0.78, 1.92], [0, 1.92]],
   },
   wine: {
     out: [[0, 0.08], [1.25, 0], [1.25, 0.06], [0.3, 0.2], [0.12, 0.5], [0.11, 2.7], [0.4, 3.0], [1.15, 3.6], [1.45, 4.5], [1.35, 5.6], [1.12, 6.6], [1.08, 6.6]],
@@ -262,7 +273,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     // Through colored glass, beer is mostly the color of the glass.
     const tint = (c: string) => (spec.glass ? `#${new THREE.Color(c).lerp(new THREE.Color(spec.glass), 0.78).getHexString()}` : c);
     liquidMat = liquidMaterial(tint(liquid.body), liquid.foam && tint(liquid.foam));
-    if (shape === 'bong' || shape === 'tumbler' || kind === 'water') {
+    if (shape === 'bong' || shape === 'tumbler' || kind === 'water' || shape === 'shot') {
       liquidMat.transparent = true;
       liquidMat.depthWrite = false;
       liquidMat.uniforms.solid.value = shape === 'tumbler' ? 0.93 : 0.55;
@@ -286,6 +297,10 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       const paper = mesh(new THREE.CylinderGeometry(1.165, 1.165, 2.5, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.75, { map: art }));
       paper.renderOrder = 4;
       object.add(paper);
+    } else if (shape === 'soda') {
+      const wrap = mesh(new THREE.CylinderGeometry(1.135, 1.135, 2.1, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.8 - half), solid('#ffffff', 0.35, { map: label(spec.brand!, ...spec.paint!) }));
+      wrap.renderOrder = 4;
+      object.add(wrap);
     } else {
       // A bright rim: it's what makes a clear glass read as glass.
       const [lipR, lipZ] = out[out.length - 1];
@@ -324,7 +339,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
   }
 
   const [lipR, lipZ] = shape === 'can' ? [0.75, 4.6] : out[out.length - 1];
-  const zTop = { bottle: 6.2, can: 4.3, pint: 5.1, stein: 4.5, tumbler: 1.7, wine: 4.9, bong: 2.3 }[shape];
+  const zTop = { bottle: 6.2, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
   return {
     ...extra,
     object, half, radius: Math.hypot(half, out.reduce((m, p) => Math.max(m, p[0]), 0)),
@@ -340,8 +355,8 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       base: out.find(([, z]) => z === 0)![0], zBase: -half, zLip: lipZ - half, lipR,
       r: shape === 'wine' ? 1.2 : inner[inner.length >> 1][0],
       zEmpty: inner[0][1] - half, zFull: zTop - half,
-      volume: { bottle: 330_000, can: 330_000, pint: 480_000, stein: 640_000, tumbler: 150_000, wine: 190_000, bong: 260_000 }[shape],
-      flow: { bottle: 0.28, can: 0.3, pint: 1.5, stein: 1.6, tumbler: 1.4, wine: 1.1, bong: 0.7 }[shape],
+      volume: { bottle: 330_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
+      flow: { bottle: 0.28, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
       foot: shape === 'bong' ? 1.55 : undefined,
     },
   };
@@ -667,19 +682,204 @@ function d20(): Model {
   return numbered(rings, [1, 13, 7, 17, 5, 11, 3, 15, 9, 19], '#20306e', 54);
 }
 
+/** A side of the coin, as heights: black is the field, white stands proudest. */
+function struck(tails: boolean): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, 512, 512);
+  g.translate(256, 256);
+  // Soft shoulders, as if pressed rather than printed.
+  const raise = (level: number, soft: number, draw: () => void) => {
+    g.filter = `blur(${soft}px)`;
+    g.fillStyle = g.strokeStyle = `rgb(${level},${level},${level})`;
+    g.beginPath();
+    draw();
+  };
+  const oval = (x: number, y: number, rx: number, ry: number, turn = 0) => {
+    g.moveTo(x + rx * Math.cos(turn), y + rx * Math.sin(turn));
+    g.ellipse(x, y, rx, ry, turn, 0, Math.PI * 2);
+  };
+  raise(150, 1.5, () => {
+    for (let i = 0; i < 60; i++) oval(Math.cos((i / 60) * Math.PI * 2) * 222, Math.sin((i / 60) * Math.PI * 2) * 222, 6.5, 6.5);
+  });
+  g.fill();
+  if (tails) {
+    // Sat with its back to you.
+    raise(165, 5, () => {
+      oval(-22, 78, 82, 92);
+      oval(-22, -18, 56, 62);
+    });
+    g.fill();
+    raise(205, 4, () => {
+      oval(-22, -82, 52, 46);
+      for (const k of [-1, 1]) {
+        g.moveTo(-22 + k * 50, -92);
+        g.lineTo(-22 + k * 46, -158);
+        g.lineTo(-22 + k * 8, -122);
+      }
+    });
+    g.fill();
+    g.lineCap = 'round';
+    g.lineWidth = 30;
+    raise(255, 3, () => {
+      g.moveTo(34, 150);
+      g.bezierCurveTo(150, 168, 168, 60, 120, 14);
+      g.bezierCurveTo(84, -22, 92, -84, 140, -78);
+    });
+    g.stroke();
+    g.lineWidth = 5;
+    raise(70, 2, () => {
+      g.moveTo(-22, -24);
+      g.quadraticCurveTo(-14, 50, -22, 130);
+    });
+    g.stroke();
+  } else {
+    raise(170, 5, () => {
+      oval(0, 26, 128, 108);
+      for (const k of [-1, 1]) {
+        g.moveTo(k * 124, 10);
+        g.lineTo(k * 116, -150);
+        g.lineTo(k * 22, -78);
+      }
+    });
+    g.fill();
+    raise(60, 3, () => {
+      for (const k of [-1, 1]) {
+        g.moveTo(k * 102, -52);
+        g.lineTo(k * 99, -112);
+        g.lineTo(k * 56, -74);
+      }
+    });
+    g.fill();
+    raise(225, 4, () => {
+      oval(-27, 74, 34, 27);
+      oval(27, 74, 34, 27);
+      for (const k of [-1, 1]) oval(k * 54, 8, 33, 25, k * -0.25);
+    });
+    g.fill();
+    raise(30, 1.5, () => {
+      for (const k of [-1, 1]) oval(k * 54, 8, 8, 22);
+      g.moveTo(-15, 44);
+      g.lineTo(15, 44);
+      g.lineTo(0, 60);
+    });
+    g.fill();
+    g.lineWidth = 5;
+    g.lineCap = 'round';
+    raise(255, 1.5, () => {
+      for (const k of [-1, 1]) for (const [a, b] of [[66, 48], [78, 80], [90, 112]]) {
+        g.moveTo(k * 62, a);
+        g.lineTo(k * 172, b);
+      }
+    });
+    g.stroke();
+  }
+  return c;
+}
+
+function coin(): Model {
+  const r = 0.72;
+  const h = 0.075;
+  const gold = (extra: THREE.MeshStandardMaterialParameters = {}) => solid('#b88a35', 0.36, { metalness: 0.82, envMapIntensity: 0.85, ...extra });
+  const object = new THREE.Group();
+
+  // A raised rim, and ridges all round the edge.
+  const round = 120;
+  const body = lathe([[0.64, 0], [0.655, 0.018], [0.7, 0.018], [r, 0.002], [r, -2 * h - 0.002], [0.7, -2 * h - 0.018], [0.655, -2 * h - 0.018], [0.64, -2 * h]].map(([a, z]) => [a, z + h] as [number, number]), 0, round);
+  const p = body.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const away = Math.hypot(p.getX(i), p.getY(i));
+    if (away < r - 0.005) continue;
+    const a = Math.atan2(p.getY(i), p.getX(i));
+    const k = 1 - (Math.round((a / (Math.PI * 2)) * round) & 1) * 0.022;
+    p.setXYZ(i, p.getX(i) * k, p.getY(i) * k, p.getZ(i));
+  }
+  body.computeVertexNormals();
+  object.add(mesh(body, gold({ side: THREE.DoubleSide })));
+
+  for (const tails of [false, true]) {
+    const height = struck(tails);
+    // Years of other people's pockets: dark in the low places, bright on top.
+    const worn = canvasTexture(512, 512, (g) => {
+      g.fillStyle = '#6f5a3a';
+      g.fillRect(0, 0, 512, 512);
+      g.globalCompositeOperation = 'lighter';
+      g.drawImage(height, 0, 0);
+    });
+    const bump = new THREE.CanvasTexture(height);
+    bump.anisotropy = 8;
+    const g = new THREE.CircleGeometry(0.645, 64).translate(0, 0, h);
+    object.add(mesh(tails ? g.rotateX(Math.PI) : g, gold({ color: '#d9bd7c', map: worn, bumpMap: bump, bumpScale: 2.5 })));
+  }
+  const hull: number[] = [];
+  for (let i = 0; i < 24; i++) for (const z of [-h, h]) hull.push(Math.cos((i * Math.PI) / 12) * r, Math.sin((i * Math.PI) / 12) * r, z);
+  return {
+    object, half: h, radius: r, hulls: [new Float32Array(hull)], density: 4, bounce: 0.35, friction: 0.4,
+    faces: [
+      { value: 1, normal: new THREE.Vector3(0, 0, 1), up: new THREE.Vector3(0, 1, 0) },
+      { value: 2, normal: new THREE.Vector3(0, 0, -1), up: new THREE.Vector3(0, -1, 0) },
+    ],
+  };
+}
+
 function joint(): Model {
   const object = new THREE.Group();
-  const along = (g: THREE.BufferGeometry) => g.rotateZ(-Math.PI / 2);
-  object.add(mesh(along(new THREE.CylinderGeometry(0.13, 0.13, 0.5, 20)).translate(-1.2, 0, 0), solid('#c99f62', 0.85)));
-  // Everything past the filter hangs off the filter's end, so it can burn down
-  // to it. Fatter at the far end, with a twist of paper.
-  const paperwork = new THREE.Group();
-  paperwork.position.x = -0.95;
-  paperwork.add(mesh(roughen(along(new THREE.CylinderGeometry(0.2, 0.13, 2.1, 20, 14)).translate(1.05, 0, 0), 0.018, 8), solid('#f1ebdc', 0.9)));
-  paperwork.add(mesh(along(new THREE.ConeGeometry(0.2, 0.42, 14)).translate(2.31, 0, 0), solid('#e2d8c2', 0.9)));
-  const ember = solid('#4a443d', 1, { emissive: '#ff5a14', emissiveIntensity: 0 });
-  paperwork.add(mesh(new THREE.SphereGeometry(0.1, 10, 8).translate(2.46, 0, 0), ember));
-  object.add(paperwork);
+  const mouth = -1.45;
+  // Rolled by hand: thin at the mouth, fat toward the end, twisted shut.
+  const shape: [number, number][] = [[mouth, 0.105], [-0.6, 0.135], [0.6, 0.175], [1.3, 0.195], [1.46, 0.14], [1.56, 0.06], [1.78, 0.045], [1.86, 0.01]];
+  const thick = (x: number): number => {
+    const k = Math.max(1, shape.findIndex(([at]) => at >= x));
+    const [a, b] = [shape[k - 1], shape[k]];
+    return THREE.MathUtils.lerp(a[1], b[1], THREE.MathUtils.clamp((x - a[0]) / (b[0] - a[0]), 0, 1));
+  };
+  const steps = 90;
+  const g = new THREE.LatheGeometry(
+    Array.from({ length: steps + 1 }, (_, i) => mouth + (i / steps) * (1.86 - mouth)).map((x) => new THREE.Vector2(thick(x), x)), 20
+  ).rotateZ(-Math.PI / 2);
+  roughen(g, 0.012, 9);
+  const pos = g.attributes.position as THREE.BufferAttribute;
+  const whole = (pos.array as Float32Array).slice();
+  const color = new THREE.BufferAttribute(new Float32Array(pos.count * 3).fill(1), 3);
+  g.setAttribute('color', color);
+  object.add(mesh(g, solid('#f1ebdc', 0.9, { vertexColors: true, side: THREE.DoubleSide })));
+  object.add(mesh(new THREE.CircleGeometry(0.1, 16).rotateY(-Math.PI / 2).translate(mouth + 0.01, 0, 0), solid('#6b7042', 1)));
+
+  // The lit end, sized for a paper of radius 1 and moved along as it burns.
+  const lit = new THREE.Group();
+  lit.visible = false;
+  const ember = solid('#2a1a12', 1, { emissive: '#ff4d0c', emissiveIntensity: 0 });
+  const round = (r0: number, r1: number, len: number) => new THREE.CylinderGeometry(r1, r0, len, 20, 4).rotateZ(-Math.PI / 2).translate(len / 2, 0, 0);
+  lit.add(mesh(round(1.03, 0.98, 0.07), ember));
+  const ash = mesh(roughen(round(0.96, 0.72, 1), 0.1, 5), solid('#8f8b85', 1));
+  ash.position.x = 0.06;
+  lit.add(ash);
+  object.add(lit);
+
+  const paperwork = {
+    end: 1.86,
+    burn(to: number, wear: number) {
+      // Ash hangs on a while, then drops off.
+      ash.scale.x = 0.06 + ((wear * 7) % 1) * 0.26;
+      if (Math.abs(to - paperwork.end) < 0.002) return;
+      paperwork.end = to;
+      const r = thick(to);
+      lit.visible = true;
+      lit.position.x = to;
+      lit.scale.set(1, r, r);
+      for (let i = 0; i < pos.count; i++) {
+        const x = whole[i * 3];
+        const k = x > to ? (r * 0.97) / Math.max(1e-4, Math.hypot(whole[i * 3 + 1], whole[i * 3 + 2])) : 1;
+        pos.setXYZ(i, Math.min(x, to), whole[i * 3 + 1] * k, whole[i * 3 + 2] * k);
+        // Scorched just behind the burn.
+        const c = THREE.MathUtils.smoothstep(to - x, 0.02, 0.26);
+        color.setXYZ(i, 0.13 + 0.87 * c, 0.08 + 0.92 * c ** 1.3, 0.05 + 0.95 * c ** 1.7);
+      }
+      pos.needsUpdate = color.needsUpdate = true;
+      g.computeVertexNormals();
+    },
+  };
   return {
     object, half: 0.2, radius: 1.6, hulls: [shifted(boxHull(1.45, 0.14, 0.14), 0.05, 0, 0), shifted(boxHull(0.55, 0.19, 0.19), 0.6, 0, 0)],
     density: 0.2, bounce: 0.2, friction: 0.8, paperwork, ember, tip: new THREE.Vector3(1.55, 0, 0),
@@ -783,7 +983,7 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, joint, bowl, lighter, grinder, bud };
+const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, coin, joint, bowl, lighter, grinder, bud };
 
 /** `id`: which cat. */
 export function buildModel(kind: string, id = ''): Model {

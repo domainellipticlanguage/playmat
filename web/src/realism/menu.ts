@@ -26,7 +26,8 @@ function throwDie(sides: number): void {
   const a = (-viewRotation(useGame.getState().session?.seat ?? null) * Math.PI) / 180;
   const turn = (x: number, y: number) => ({ x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) });
   const from = turn((Math.random() - 0.5) * 500, 800);
-  const v = turn((Math.random() - 0.5) * 900, -2600 - Math.random() * 900);
+  // A coin goes up more than along.
+  const v = turn((Math.random() - 0.5) * 900, (-2600 - Math.random() * 900) * (sides === 2 ? 0.4 : 1));
   const guid = newGuid();
   actions.addDie(inside({ x: TABLE / 2 + from.x, y: TABLE / 2 + from.y }), { value: sides, sides }, undefined, guid);
   engineHooks.throwDie?.(guid, v.x, v.y, sides);
@@ -36,6 +37,12 @@ function throwDie(sides: number): void {
 export function tableRoll(sides: number): void {
   if (running() && engineHooks.throwDie && [6, 10, 20].includes(sides)) throwDie(sides);
   else actions.rollDie(sides);
+}
+
+/** Dice ▾ → Flip a coin, likewise. */
+export function tableCoin(): void {
+  if (running() && engineHooks.throwDie) throwDie(2);
+  else actions.flipCoin();
 }
 
 const put = (group: string, at?: Spot, soft = false): CtxMenuItem[] =>
@@ -72,6 +79,7 @@ export function snackItems(): CtxMenuItem[] {
     { label: 'Smokeables', children: put('smoke') },
     { label: '🎲 Throw a d6', keepOpen: true, action: () => throwDie(6) },
     { label: '🎲 Throw a d20', keepOpen: true, action: () => throwDie(20) },
+    { label: '🪙 Flip a coin', keepOpen: true, action: () => throwDie(2) },
     { sep: true, label: '' },
     ...put('pet'),
     { label: knife ? '🔪 Put the knife away' : '🔪 Carve the table', action: () => useRealism.setState({ knife: !knife }) },

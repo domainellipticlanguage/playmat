@@ -13,7 +13,7 @@ import { ModalHost } from './Modals';
 import { ContextMenuHost } from './ContextMenu';
 import { voteMenuItem } from './TableDie';
 import { DiceOverlay, HoverPreview, LogPanel, TurnToast } from './Panels';
-import { realismModeItems, snackItems, tableRoll } from '../realism/menu';
+import { realismModeItems, snackItems, tableCoin, tableRoll } from '../realism/menu';
 import { useRealism } from '../realism/sync';
 import { TABLE, liveView, screenToWorld } from '../view';
 
@@ -245,7 +245,7 @@ export function Table() {
         if (n > 1) tableRoll(n);
       },
     },
-    { label: 'Flip a coin', action: () => actions.flipCoin() },
+    { label: 'Flip a coin', action: tableCoin },
   ];
   const gameItems: CtxMenuItem[] = [
     { label: 'Mulligan — hand back, draw 7', action: () => actions.mulligan() },

@@ -51,7 +51,7 @@ const PIPS: Record<number, number[]> = {
   6: [0, 2, 3, 5, 6, 8],
 };
 
-export type DieShape = 'd6' | 'd10' | 'd20' | 'round';
+export type DieShape = 'coin' | 'd6' | 'd10' | 'd20' | 'round';
 
 /**
  * The die that would show this number: a d6 up to 6, a d10 up to 10, a d20
@@ -59,6 +59,7 @@ export type DieShape = 'd6' | 'd10' | 'd20' | 'round';
  * it was last rolled as.
  */
 export function dieShape(die: Pick<DieState, 'value' | 'sides'>): DieShape {
+  if (actions.isCoin(die)) return 'coin';
   const n = Math.max(die.value, die.sides ?? 0);
   return n <= 6 ? 'd6' : n <= 10 ? 'd10' : n <= 20 ? 'd20' : 'round';
 }
@@ -158,7 +159,9 @@ export function dieMenuItems(guid: string): CtxMenuItem[] {
     );
     return items;
   }
-  if (die.kind === 'die') {
+  const coin = die.kind === 'die' && actions.isCoin(die);
+  if (coin) items.push({ label: 'Flip it', action: () => rollDieFor(guid, 2) });
+  else if (die.kind === 'die') {
     items.push(
       {
         label: `Set value… (${die.value})`,
@@ -178,7 +181,7 @@ export function dieMenuItems(guid: string): CtxMenuItem[] {
       if (raw != null) actions.setDie(guid, { label: raw });
     },
   });
-  if (die.kind === 'die') {
+  if (die.kind === 'die' && !coin) {
     items.push(
       { sep: true, label: '' },
       { label: 'Roll it as a d6', action: () => rollDieFor(guid, 6) },
@@ -250,6 +253,7 @@ export const TableDie = memo(function TableDie({
   // In realistic mode the engine draws it, as a solid; this is what you click.
   const solid = drawing && isDie && shape !== 'round' && die.value > 0;
   const poly = shape === 'd10' || shape === 'd20' ? shape : null;
+  const coin = shape === 'coin';
   const pips = shape === 'd6' ? PIPS[die.value] : undefined;
   // A marker with no artwork IS its label: a pill as wide as the words.
   const pill = !isDie && !die.glyph;
@@ -259,7 +263,9 @@ export const TableDie = memo(function TableDie({
       data-guid={card.guid}
       data-die={die.kind}
       title={
-        isDie
+        coin
+          ? `${die.value === 1 ? 'Heads' : 'Tails'} · click to turn it over · right-click to flip it`
+          : isDie
           ? 'Click +1 · shift-click −1 · hover and type a number · right-click for more'
           : 'Drag onto a card to mark it · right-click for more'
       }
@@ -275,7 +281,7 @@ export const TableDie = memo(function TableDie({
       <div
         className="die-face"
         style={
-          isDie ? { background: poly ? undefined : color, color: inkFor(color) } : { borderColor: color }
+          coin ? undefined : isDie ? { background: poly ? undefined : color, color: inkFor(color) } : { borderColor: color }
         }
       >
         {poly && <Polyhedron shape={poly} color={color} />}
@@ -287,7 +293,7 @@ export const TableDie = memo(function TableDie({
               ))}
             </div>
           ) : (
-            <span className={`num n${String(die.value).length}`}>{die.value}</span>
+            <span className={`num n${String(die.value).length}`}>{coin ? (die.value === 1 ? 'H' : 'T') : die.value}</span>
           )
         ) : die.glyph ? (
           <Glyph name={die.glyph} />
