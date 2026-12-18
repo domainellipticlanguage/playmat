@@ -32,6 +32,12 @@ function throwDie(sides: number): void {
   engineHooks.throwDie?.(guid, v.x, v.y, sides);
 }
 
+/** Dice ▾ → Roll a dN: thrown across the table, if there's such a die. */
+export function tableRoll(sides: number): void {
+  if (running() && engineHooks.throwDie && [6, 10, 20].includes(sides)) throwDie(sides);
+  else actions.rollDie(sides);
+}
+
 const put = (group: string, at?: Spot): CtxMenuItem[] =>
   Object.entries(PROPS)
     .filter(([, p]) => p.group === group)

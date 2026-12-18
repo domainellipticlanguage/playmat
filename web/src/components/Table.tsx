@@ -13,7 +13,7 @@ import { ModalHost } from './Modals';
 import { ContextMenuHost } from './ContextMenu';
 import { voteMenuItem } from './TableDie';
 import { DiceOverlay, HoverPreview, LogPanel, TurnToast } from './Panels';
-import { realismModeItems, snackItems } from '../realism/menu';
+import { realismModeItems, snackItems, tableRoll } from '../realism/menu';
 import { useRealism } from '../realism/sync';
 import { TABLE, liveView, screenToWorld } from '../view';
 
@@ -236,13 +236,13 @@ export function Table() {
     action: () => ui.openModal({ kind: 'tokens', at: centerDropSpot() }),
   };
   const diceItems = [
-    { label: 'Roll a d6', action: () => actions.rollDie(6) },
-    { label: 'Roll a d20', action: () => actions.rollDie(20) },
+    { label: 'Roll a d6', action: () => tableRoll(6) },
+    { label: 'Roll a d20', action: () => tableRoll(20) },
     {
       label: 'Roll a dN…',
       action: () => {
         const n = Number(prompt('Roll a die with how many sides?', '10'));
-        if (n > 1) actions.rollDie(n);
+        if (n > 1) tableRoll(n);
       },
     },
     { label: 'Flip a coin', action: () => actions.flipCoin() },

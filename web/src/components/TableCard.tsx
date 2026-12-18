@@ -264,6 +264,23 @@ function useFlip(
   return shown.current.display;
 }
 
+/**
+ * The sheen on a sleeve sweeps off as its card is picked up and back on as it's
+ * put down. Either way the card has just been mounted afresh (dragged cards
+ * live in an overlay), so this is how far in to start for it to carry on from
+ * where it was. Works because the sweep's easing is symmetrical.
+ */
+const GLINT_MS = 900;
+const glints = new Map<string, { up: boolean; since: number; skip: number }>();
+function glintSkip(guid: string, up: boolean): number {
+  const was = glints.get(guid);
+  if (was?.up === up) return was.skip;
+  const now = performance.now();
+  const skip = was ? GLINT_MS - Math.min(GLINT_MS, now - was.since) : 0;
+  glints.set(guid, { up, since: now - skip, skip });
+  return skip;
+}
+
 export const TableCard = memo(function TableCard({
   card,
   pool,
@@ -311,6 +328,7 @@ export const TableCard = memo(function TableCard({
         height: CARD_H,
         transform: `translate(${pos.x - CARD_W / 2}px, ${pos.y - CARD_H / 2}px) rotate(${angle}deg)`,
         ...(mishaps && {
+          '--glint-skip': `${-glintSkip(card.guid, !!dragPos)}ms`,
           '--glint': `${47 + 11 * Math.sin((pos.x + pos.y) / 420)}%`,
           '--glint-angle': `${115 - angle}deg`,
         }),

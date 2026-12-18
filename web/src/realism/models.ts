@@ -5,7 +5,6 @@
  */
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { inkFor } from '../colors';
 import { LIQUIDS, PROPS, type Shape } from './catalog';
 
 /** [radius, height above the base] */
@@ -424,24 +423,24 @@ function napkin(): Model {
   return { object, paper: g, half: 0.08, radius: 2.2, hulls: [boxHull(1.5, 1.5, 0.07)], density: 0.15, bounce: 0, friction: 0.8 };
 }
 
-/** Dice are matte, whatever the light's doing: they're there to be read. */
+/** Dice have only a soft shine: they're there to be read. */
 const dieFace = (map: THREE.Texture, extra: THREE.MeshStandardMaterialParameters = {}) =>
-  solid('#ffffff', 0.95, { map, envMapIntensity: 0.35, ...extra });
+  solid('#ffffff', 0.8, { map, envMapIntensity: 0.4, ...extra });
 
-function d6(color: string): Model {
-  const s = 0.5;
+function d6(): Model {
+  const s = 0.48;
   const spots: Record<number, [number, number][]> = {
     1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]], 4: [[-1, -1], [1, 1], [-1, 1], [1, -1]],
     5: [[-1, -1], [1, 1], [-1, 1], [1, -1], [0, 0]], 6: [[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 0], [1, 1]],
   };
   const face = (n: number) =>
     dieFace(canvasTexture(128, 128, (g) => {
-      g.fillStyle = color;
+      g.fillStyle = '#b01e23';
       g.fillRect(0, 0, 128, 128);
-      g.fillStyle = inkFor(color);
+      g.fillStyle = '#fff8ea';
       for (const [x, y] of spots[n]) {
         g.beginPath();
-        g.arc(64 + x * 32, 64 + y * 32, 13, 0, 7);
+        g.arc(64 + x * 32, 64 + y * 32, 12, 0, 7);
         g.fill();
       }
     }));
@@ -451,7 +450,7 @@ function d6(color: string): Model {
   const object = new THREE.Group();
   object.add(mesh(new RoundedBoxGeometry(s * 2, s * 2, s * 2, 3, 0.11), values.map(face)));
   return {
-    object, half: s, radius: 0.87, hulls: [boxHull(s, s, s)], density: 1.2, bounce: 0.35, friction: 0.45,
+    object, half: s, radius: 0.85, hulls: [boxHull(s, s, s)], density: 1.2, bounce: 0.35, friction: 0.45,
     faces: values.map((value, i) => ({ value, normal: new THREE.Vector3(...axes[i]), up: new THREE.Vector3(...(i === 2 || i === 3 ? [0, 0, 1] : [0, 1, 0]) as [number, number, number]) })),
   };
 }
@@ -484,7 +483,7 @@ function numbered(rings: THREE.Vector3[][], order: number[], color: string, text
   const art = canvasTexture(cell * cols, cell * rows, (g) => {
     g.fillStyle = color;
     g.fillRect(0, 0, cell * cols, cell * rows);
-    g.fillStyle = inkFor(color);
+    g.fillStyle = '#f4e3ae';
     g.font = `700 ${textSize}px Georgia, serif`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -495,7 +494,6 @@ function numbered(rings: THREE.Vector3[][], order: number[], color: string, text
   const reach = Math.max(...faces.flatMap((f) => f.ring.map((v) => v.distanceTo(f.center)))) * 2.1;
   const pos: number[] = [];
   const uv: number[] = [];
-  const edges: THREE.Vector3[] = [];
   faces.forEach((f, i) => {
     const right = f.up.clone().cross(f.normal);
     const put = (v: THREE.Vector3) => {
@@ -504,7 +502,6 @@ function numbered(rings: THREE.Vector3[][], order: number[], color: string, text
       uv.push(((i % cols) + 0.5 + d.dot(right) / reach) / cols, 1 - (Math.floor(i / cols) + 0.5 - d.dot(f.up) / reach) / rows);
     };
     for (let k = 1; k + 1 < f.ring.length; k++) [f.ring[0], f.ring[k], f.ring[k + 1]].forEach(put);
-    f.ring.forEach((v, k) => edges.push(v, f.ring[(k + 1) % f.ring.length]));
   });
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -512,9 +509,6 @@ function numbered(rings: THREE.Vector3[][], order: number[], color: string, text
   g.computeVertexNormals();
   const object = new THREE.Group();
   object.add(mesh(g, dieFace(art, { flatShading: true })));
-  const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(edges), new THREE.LineBasicMaterial({ color: '#000000', transparent: true, opacity: 0.35 }));
-  lines.scale.setScalar(1.003);
-  object.add(lines);
   const corners = rings.flat();
   return {
     object, half: faces[0].center.dot(faces[0].normal), radius: Math.max(...corners.map((v) => v.length())),
@@ -523,7 +517,7 @@ function numbered(rings: THREE.Vector3[][], order: number[], color: string, text
   };
 }
 
-function d10(color: string): Model {
+function d10(): Model {
   // A pentagonal trapezohedron: ten kites. The zigzag's height is whatever
   // makes each kite flat.
   const r = 0.8;
@@ -535,13 +529,13 @@ function d10(color: string): Model {
     return new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, i % 2 ? -zig : zig);
   });
   const rings = ring.map((v, i) => [new THREE.Vector3(0, 0, i % 2 ? tip : -tip), ring[(i + 9) % 10].clone(), v.clone(), ring[(i + 1) % 10].clone()]);
-  return numbered(rings, [1, 7, 3, 9, 5], color, 62);
+  return numbered(rings, [1, 7, 3, 9, 5], '#1d5a41', 62);
 }
 
-function d20(color: string): Model {
-  const p = new THREE.IcosahedronGeometry(0.86, 0).attributes.position as THREE.BufferAttribute;
+function d20(): Model {
+  const p = new THREE.IcosahedronGeometry(0.82, 0).attributes.position as THREE.BufferAttribute;
   const rings = Array.from({ length: 20 }, (_, i) => [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(p, i * 3 + k)));
-  return numbered(rings, [1, 13, 7, 17, 5, 11, 3, 15, 9, 19], color, 54);
+  return numbered(rings, [1, 13, 7, 17, 5, 11, 3, 15, 9, 19], '#20306e', 54);
 }
 
 function joint(): Model {
@@ -660,12 +654,11 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, (color: string) => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, joint, bowl, lighter, grinder, bud };
+const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, joint, bowl, lighter, grinder, bud };
 
-/** `color`: for dice, which are their owner's. */
-export function buildModel(kind: string, color = '#b01e23'): Model {
+export function buildModel(kind: string): Model {
   const { shape } = PROPS[kind];
-  return FOOD[shape]?.(color) ?? vessel(shape as keyof typeof PROFILES, kind);
+  return FOOD[shape]?.() ?? vessel(shape as keyof typeof PROFILES, kind);
 }
 
 export function disposeModel(m: Model): void {

@@ -17,7 +17,6 @@ import { CARD_H, CARD_W, DIE, TABLE, screenToWorld, type ViewTransform } from '.
 import { cardName, useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
-import { paletteColor } from '../colors';
 import { dieShape } from '../components/TableDie';
 import { CARD_BURNS, DIRTY, LIQUIDS, PROPS } from './catalog';
 import { Fire, type Source } from './fire';
@@ -57,6 +56,8 @@ interface Prop {
   rolling: boolean;
   /** Somebody else's die that's been going fast enough to be a roll. */
   spun: boolean;
+  /** Times it's been tapped off the edge it landed on. */
+  nudges: number;
   slosh: { x: number; y: number; vx: number; vy: number; lastV: THREE.Vector3 };
   pourDebt: number;
   /** When somebody last took a hit from it (or flicked it). */
@@ -72,7 +73,6 @@ interface Prop {
  */
 interface Die {
   kind: string;
-  color: string;
   value: number;
   model: Model;
   body: RAPIER.RigidBody;
@@ -83,6 +83,11 @@ interface Die {
   /** Just landed: give the game's own record until then to catch up. */
   until: number;
   lifted: boolean;
+  /** Where it's meant to be, and since when that has been inside another die. */
+  goal: THREE.Vector3;
+  clashAt: number;
+  /** I just let go of it. */
+  mineAt: number;
 }
 
 interface Hold {
@@ -128,6 +133,8 @@ const BLACK = new THREE.Color('#0d0a08');
 const GREY = new THREE.Color('#6b6864');
 /** One hit, in and out. */
 const HIT_MS = 4200;
+/** How high a die is carried: clear of the others. */
+const LIFT = 1.6;
 
 /** A soft white blob, for smoke. */
 function softDot(): THREE.CanvasTexture {
@@ -151,6 +158,8 @@ export class Engine {
   private readonly world = new RAPIER.World({ x: 0, y: 0, z: -GRAVITY });
   private readonly entities = new Map<string, Prop>();
   private readonly dice = new Map<string, Die>();
+  /** Dice that wouldn't fit where they were put, so as not to keep trying. */
+  private readonly jostled = new Map<string, { at: number; n: number }>();
   private fluid: Fluid | null = null;
   private fire: Fire | null = null;
   private readonly firelight = new THREE.PointLight('#ff8a2e', 0, 14, 1.4);
@@ -383,8 +392,7 @@ export class Engine {
     if (!rec) return;
     let e = this.entities.get(id);
     if (!e) {
-      const die = dieOf(id);
-      const model = buildModel(rec.kind, die ? this.dieColor(die) : undefined);
+      const model = buildModel(rec.kind);
       const mine = rec.by === TAB;
       const body = this.world.createRigidBody(
         (mine ? RAPIER.RigidBodyDesc.dynamic() : RAPIER.RigidBodyDesc.kinematicPositionBased())
@@ -408,7 +416,7 @@ export class Engine {
       e = {
         rec, model, body, heard: performance.now(), sent: 0, echoAt: 0, stillFor: 0, soakingUntil: 0,
         post: { p: new THREE.Vector3(...rec.p), for: 0 },
-        rolling: false, spun: Math.hypot(...rec.v) > 5,
+        rolling: false, nudges: 0, spun: Math.hypot(...rec.v) > 5,
         slosh: { x: 0, y: 0, vx: 0, vy: 0, lastV: new THREE.Vector3() },
         pourDebt: 0, hitAt: -Infinity,
         shownP: new THREE.Vector3(...rec.p), shownQ: new THREE.Quaternion(...rec.q),
@@ -477,12 +485,6 @@ export class Engine {
 
   // --- dice -----------------------------------------------------------------
 
-  private dieColor(guid: string): string {
-    const { cards, playerStates, players } = useGame.getState();
-    const owner = cards[guid]?.ownerId ?? '';
-    return paletteColor(playerStates[owner]?.color, players.find((p) => p.playerId === owner)?.seat ?? 0).hex;
-  }
-
   /** The die's face-up number, and how squarely it's up. */
   private reading(model: Model, q: THREE.Quaternion): { value: number; up: number } {
     let value = 0;
@@ -528,21 +530,22 @@ export class Engine {
       const c = cards[guid];
       if (!c?.die || c.zone !== 'battlefield' || rolling.has(guid)) this.dropDie(guid);
     }
-    const anyDragged = !!useUI.getState().dragging || Object.keys(drags).length > 0;
+    const dragging = useUI.getState().dragging;
+    const anyDragged = !!dragging || Object.keys(drags).length > 0;
+    const shown: string[] = [];
     for (const guid in cards) {
       const c = cards[guid];
       if (c.die?.kind !== 'die' || c.zone !== 'battlefield' || rolling.has(guid)) continue;
       const kind = dieShape(c.die);
-      const color = this.dieColor(guid);
       let d = this.dice.get(guid);
       const landing = d && now < d.until && d.value !== c.die.value;
-      if (d && !landing && (d.kind !== kind || d.color !== color || c.die.value < 1)) {
+      if (d && !landing && (d.kind !== kind || c.die.value < 1)) {
         this.dropDie(guid);
         d = undefined;
       }
       // Past 20 it's a counter, not a die.
       if (kind === 'round' || c.die.value < 1) continue;
-      if (!d) d = this.layDie(guid, kind, color, c.die.value, new THREE.Vector3(c.x / 100, -c.y / 100, 0));
+      if (!d) d = this.layDie(guid, kind, c.die.value, new THREE.Vector3(c.x / 100, -c.y / 100, 0));
       if (landing) continue;
       if (d.value !== c.die.value) {
         d.value = c.die.value;
@@ -558,15 +561,38 @@ export class Engine {
           x = Number(at[1]) + DIE / 2;
           y = Number(at[2]) + DIE / 2;
           d.lifted = true;
+          if (!el.classList.contains('remote-drag')) d.mineAt = now;
         }
       }
+      d.goal.set(x / 100, -y / 100, d.model.half);
+      shown.push(guid);
+    }
+
+    // Lowest first, so each can rest on the ones beneath.
+    const height = (d: Die) => (d.lifted ? 9 : d.p.z - d.model.half);
+    shown.sort((a, b) => {
+      const up = height(this.dice.get(a)!) - height(this.dice.get(b)!);
+      return Math.abs(up) > 0.5 ? up : (cards[a].z ?? 0) - (cards[b].z ?? 0);
+    });
+    const loose: string[] = [];
+    shown.forEach((guid, i) => {
+      const d = this.dice.get(guid)!;
+      const clash = !d.lifted && this.stack(d, shown.slice(0, i));
+      if (!clash) d.clashAt = 0;
+      else d.clashAt ||= now;
+      // Let go of just now: hold it up until it's known whether it's thrown,
+      // or there's something there for it to fall on.
+      const falling = now - d.mineAt < 80;
+      if (clash && this.mayDrop(guid, d, now)) loose.push(guid);
       const turning = d.q.angleTo(d.flat);
-      tmpV.set(x / 100, -y / 100, d.model.half + (d.lifted ? 1.2 : 0) + Math.min(0.5, turning * 0.35));
+      tmpV.copy(d.goal);
+      if (d.lifted || falling) tmpV.z = d.model.half + LIFT;
+      else tmpV.z += Math.min(0.5, turning * 0.35);
       const ease = 1 - Math.exp(-dt * 16);
       const gap = d.p.distanceTo(tmpV);
       d.p.lerp(tmpV, d.lifted ? 1 - Math.exp(-dt * 45) : ease);
       d.q.slerp(d.flat, ease);
-      if (gap > 0.01 || turning > 0.01) this.busyUntil = Math.max(this.busyUntil, now + 100);
+      if (gap > 0.01 || turning > 0.01 || falling || clash) this.busyUntil = Math.max(this.busyUntil, now + 100);
       else {
         d.p.copy(tmpV);
         d.q.copy(d.flat);
@@ -575,26 +601,68 @@ export class Engine {
       d.body.setNextKinematicRotation(d.q);
       d.model.object.position.copy(d.p);
       d.model.object.quaternion.copy(d.q);
-    }
+    });
+    for (const guid of loose) this.setRolling(guid, undefined, undefined, LIFT);
   }
 
-  private layDie(guid: string, kind: string, color: string, value: number, at: THREE.Vector3, q?: THREE.Quaternion): Die {
-    const model = buildModel(kind, color);
+  /** Set a die on top of any it's squarely over. True if it's stuck in one. */
+  private stack(d: Die, beneath: string[]): boolean {
+    const shape = d.body.collider(0).shape;
+    let clash = false;
+    for (const guid of beneath) {
+      const o = this.dice.get(guid)!;
+      const apart = Math.hypot(d.goal.x - o.goal.x, d.goal.y - o.goal.y);
+      if (o.lifted || apart > d.model.radius + o.model.radius) continue;
+      const hit = shape.contactShape(d.goal, d.flat, o.body.collider(0).shape, o.goal, o.flat, 0);
+      if (!hit || hit.distance > -0.03) continue;
+      if (apart < 0.45) d.goal.z = o.goal.z + o.model.half + d.model.half;
+      else clash = true;
+    }
+    if (clash || performance.now() - d.mineAt > 300) return clash;
+    // Put down on something that isn't a die? It lands on it.
+    return [...this.entities.values()].some((e) => {
+      if (dieOf(e.rec.id) || Math.hypot(d.goal.x - e.shownP.x, d.goal.y - e.shownP.y) > d.model.radius + e.model.radius) return false;
+      for (let i = 0; i < e.body.numColliders(); i++) {
+        const c = e.body.collider(i);
+        const hit = shape.contactShape(d.goal, d.flat, c.shape, c.translation(), c.rotation(), 0);
+        if (hit && hit.distance < -0.05) return true;
+      }
+      return false;
+    });
+  }
+
+  /** Whose job is it to drop a die that's stuck in another? Whoever put it
+   * there; failing them, its owner. And only so many times. */
+  private mayDrop(guid: string, d: Die, now: number): boolean {
+    const wait = now - d.mineAt < 1000 ? 80 : useGame.getState().cards[guid].ownerId === useGame.getState().session?.playerId ? 400 : Infinity;
+    if (now - Math.max(d.clashAt, d.mineAt) < wait || now < d.until) return false;
+    const was = this.jostled.get(guid);
+    const tries = was && now - was.at < 15_000 ? was.n : 0;
+    if (tries >= 4) return false;
+    this.jostled.set(guid, { at: now, n: tries + 1 });
+    return true;
+  }
+
+  private layDie(guid: string, kind: string, value: number, at: THREE.Vector3, q?: THREE.Quaternion): Die {
+    const model = buildModel(kind);
     const flat = q ?? this.lying(model, value, guid);
-    const p = at.clone().setZ(model.half);
+    const p = q ? at.clone() : at.clone().setZ(model.half);
     const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(p.x, p.y, p.z).setRotation(flat));
     for (const hull of model.hulls) {
       const c = RAPIER.ColliderDesc.convexHull(hull);
       if (c) this.world.createCollider(c.setFriction(model.friction), body);
     }
-    const d: Die = { kind, color, value, model, body, p, q: flat.clone(), flat, until: 0, lifted: false };
+    const d: Die = {
+      kind, value, model, body, p, q: flat.clone(), flat, until: 0, lifted: false, goal: p.clone(), clashAt: 0, mineAt: -Infinity,
+    };
     this.dice.set(guid, d);
     this.scene.add(model.object);
     return d;
   }
 
-  /** Let physics have a die: thrown, or (no velocity) knocked into. */
-  private setRolling(guid: string, v?: { x: number; y: number }, sides?: number): void {
+  /** Let physics have a die: thrown, or (no velocity) knocked into, or dropped
+   * from `above`. */
+  private setRolling(guid: string, v?: { x: number; y: number }, sides?: number, above = 0): void {
     const c = useGame.getState().cards[guid];
     if (c?.die?.kind !== 'die' || useGame.getState().session?.seat == null) return;
     for (const e of this.entities.values()) if (dieOf(e.rec.id) === guid) return;
@@ -608,7 +676,7 @@ export class Engine {
     const k = speed > 60 ? 60 / speed : 1;
     props.set(id, {
       id, kind, claim: 1, n: 2, by: TAB, state: MOVING, fill: 1, wear: 0,
-      p: [p.x, p.y, p.z + (v ? 0.8 : 0.01)], q: [q.x, q.y, q.z, q.w], v: v ? [v.x * k, v.y * k, 9] : [0, 0, 0],
+      p: [p.x, p.y, above ? Math.max(p.z, above + 0.7) : p.z + (v ? 0.8 : 0.01)], q: [q.x, q.y, q.z, q.w], v: v ? [v.x * k, v.y * k, 9] : [0, 0, 0],
     });
     this.dropDie(guid);
     this.take(id);
@@ -644,7 +712,7 @@ export class Engine {
       const { value } = this.reading(e.model, e.shownQ);
       const f = e.model.faces!.find((x) => x.value === value)!;
       const flat = new THREE.Quaternion().setFromUnitVectors(f.normal.clone().applyQuaternion(e.shownQ), UP).multiply(e.shownQ);
-      const d = this.layDie(die, e.rec.kind, this.dieColor(die), value, e.shownP, flat);
+      const d = this.layDie(die, e.rec.kind, value, e.shownP, flat);
       d.until = performance.now() + 1500;
       this.wake(1600);
     }
@@ -783,9 +851,18 @@ export class Engine {
         }
         const state = this.hold?.prop === e ? HELD : this.still(e) ? RESTING : MOVING;
         if (state === RESTING && e.rec.state !== RESTING) {
+          const die = dieOf(e.rec.id);
+          if (die && e.nudges < 4 && this.reading(e.model, e.shownQ).up < 0.985) {
+            // Cocked: leaning on something. Give it a tap.
+            e.nudges++;
+            e.stillFor = 0;
+            const s = (k: number) => (Math.random() - 0.5) * k;
+            e.body.setLinvel({ x: s(16), y: s(16), z: 16 }, true);
+            e.body.setAngvel({ x: s(24), y: s(24), z: s(24) }, true);
+            continue;
+          }
           this.publish(e, state, now);
           e.echoAt = now + 700;
-          const die = dieOf(e.rec.id);
           if (die) {
             this.landed(e, die, e.rolling ? this.showRoll(e, e.shownQ, e.rec.p) : this.reading(e.model, e.shownQ).value);
             landed.push(e.rec.id);
@@ -1613,10 +1690,11 @@ export class Engine {
 
     on('pointerdown', (e) => {
       if (this.hold || this.cutting) return mine(e);
-      if (useUI.getState().ctxMenu || inMenu(e) || e.button !== 0 || e.altKey || host.classList.contains('space-pan')) return;
+      if (inMenu(e) || e.button !== 0 || e.altKey || host.classList.contains('space-pan')) return;
       const at = local(e);
       if (useRealism.getState().knife) {
         mine(e);
+        useUI.getState().openCtxMenu(null);
         const p = screenToWorld(this.view, at.x, at.y);
         this.cutting = { pointerId: e.pointerId, pts: [p.x, p.y], since: performance.now() };
         host.setPointerCapture(e.pointerId);
@@ -1626,6 +1704,7 @@ export class Engine {
       if (!hit) return;
       mine(e);
       closeCardMenus();
+      useUI.getState().openCtxMenu(null);
       useUI.getState().setHover(null);
       host.setPointerCapture(e.pointerId);
       this.grab(hit.prop, hit.point, e, at);
