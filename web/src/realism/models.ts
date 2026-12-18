@@ -213,11 +213,17 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
   });
 }
 
-const PROFILES: Record<'bottle' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
+const PROFILES: Record<'bottle' | 'gin' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
   bottle: {
     out: [[0, 0.12], [1.05, 0], [1.12, 0.06], [1.15, 0.25], [1.15, 4.3], [1.05, 4.9], [0.72, 5.5], [0.5, 6.1], [0.44, 7.2], [0.52, 7.24], [0.52, 7.5], [0.46, 7.6], [0.38, 7.6]],
     hulls: [[0, 6], [5, 13]],
     inner: [[0, 0.22], [1.0, 0.22], [1.07, 0.4], [1.07, 4.3], [0.97, 4.85], [0.64, 5.45], [0.42, 6.1], [0.37, 7.5], [0, 7.5]],
+  },
+  // Stout, square in the shoulder, short in the neck.
+  gin: {
+    out: [[0, 0.14], [1.3, 0], [1.42, 0.08], [1.46, 0.3], [1.46, 4.5], [1.38, 4.85], [1.1, 5.1], [0.62, 5.3], [0.5, 5.55], [0.48, 6.5], [0.6, 6.55], [0.6, 6.9], [0.52, 6.98], [0.4, 6.98]],
+    hulls: [[0, 8], [7, 14]],
+    inner: [[0, 0.45], [1.24, 0.45], [1.34, 0.62], [1.34, 4.45], [1.26, 4.75], [1.0, 4.98], [0.52, 5.2], [0.4, 5.55], [0.38, 6.9], [0, 6.9]],
   },
   // Plastic: ribbed at the foot, pinched in for the label, threads at the top.
   soda: {
@@ -338,7 +344,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     // Through colored glass, beer is mostly the color of the glass.
     const tint = (c: string) => (spec.glass ? `#${new THREE.Color(c).lerp(new THREE.Color(spec.glass), 0.78).getHexString()}` : c);
     liquidMat = liquidMaterial(tint(liquid.body), liquid.foam && tint(liquid.foam));
-    if (shape === 'bong' || shape === 'tumbler' || kind === 'water' || shape === 'shot') {
+    if (shape === 'bong' || shape === 'tumbler' || kind === 'water' || shape === 'shot' || shape === 'gin') {
       liquidMat.transparent = true;
       liquidMat.depthWrite = false;
       liquidMat.uniforms.solid.value = shape === 'tumbler' ? 0.93 : 0.55;
@@ -358,7 +364,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     object.add(mesh(lathe(out, half, 48), solid('#b3111a', 0.38, { side: THREE.DoubleSide })));
     object.add(mesh(lathe(inside, half, 48), solid('#efede8', 0.5, { side: THREE.DoubleSide })));
   } else {
-    const glass = glassMaterial(spec.glass ?? '#e8f2f5', spec.glass ? 0.62 : shape === 'tumbler' ? 0.08 : 0.2);
+    const glass = glassMaterial(spec.glass ?? '#e8f2f5', shape === 'gin' ? 0.3 : spec.glass ? 0.62 : shape === 'tumbler' ? 0.08 : 0.2);
     const body = mesh(lathe(out, half, 48), glass);
     body.renderOrder = 3;
     body.receiveShadow = false;
@@ -366,6 +372,10 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     if (shape === 'bottle') {
       const art = label(spec.brand!, spec.glass === '#1f5c2c' ? '#d9e3c4' : '#efe3c2', spec.glass === '#1f5c2c' ? '#8d1f14' : '#2d4a21');
       const paper = mesh(new THREE.CylinderGeometry(1.165, 1.165, 2.5, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.75, { map: art }));
+      paper.renderOrder = 4;
+      object.add(paper);
+    } else if (shape === 'gin') {
+      const paper = mesh(new THREE.CylinderGeometry(1.475, 1.475, 2.6, 48, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.7, { map: label(spec.brand!, '#f1efe4', '#1d4d4f') }));
       paper.renderOrder = 4;
       object.add(paper);
     } else if (shape === 'soda') {
@@ -411,7 +421,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
 
   const [lipR, lipZ] = shape === 'can' ? [0.75, 4.6] : out[out.length - 1];
   const cup = CUPS[shape];
-  const zTop = { bottle: 6.2, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, solo: 3.1, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
+  const zTop = { bottle: 6.2, gin: 5.0, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, solo: 3.1, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
   return {
     ...extra,
     object, half, radius: Math.hypot(half, out.reduce((m, p) => Math.max(m, p[0]), 0)),
@@ -432,8 +442,8 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       base: out.find(([, z]) => z === 0)![0], zBase: -half, zLip: lipZ - half, lipR,
       r: shape === 'wine' ? 1.2 : inner[inner.length >> 1][0],
       zEmpty: inner[0][1] - half, zFull: zTop - half,
-      volume: { bottle: 330_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, solo: 330_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
-      flow: { bottle: 0.28, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, solo: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
+      volume: { bottle: 330_000, gin: 600_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, solo: 330_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
+      flow: { bottle: 0.28, gin: 0.34, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, solo: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
       foot: shape === 'bong' ? 1.55 : undefined,
       cup: cup && { z: cup[0][1] - half, wall: cup.map(([r, z]) => [r, z - half]), r: Math.max(...cup.map(([r]) => r)) },
     },

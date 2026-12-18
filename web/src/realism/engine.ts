@@ -234,14 +234,14 @@ const FULL_RING_MS = 90_000;
 
 /** What it sounds like when it hits something. Snacks don't. */
 const SOUNDS: Partial<Record<Shape, Noise>> = {
-  bottle: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', shot: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
+  bottle: 'glass', gin: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', shot: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
   lighter: 'plastic', knife: 'metal', pong: 'pong', soda: 'plastic', solo: 'plastic', bowl: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin', jello: 'squish', jelloshot: 'squish',
 };
 /** A cat would. (It can't get at what's still in a cup.) */
 const edible = (kind: string): boolean => kind === 'jello' || (PROPS[kind].group === 'food' && kind !== 'jelloshot');
 const CHEWY = new Set(['jello', 'worm', 'fish']);
 /** Goes to pieces on the floor. */
-const BREAKS = new Set<Shape>(['bottle', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl']);
+const BREAKS = new Set<Shape>(['bottle', 'gin', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl']);
 
 /** A soft white blob, for smoke. */
 function softDot(): THREE.CanvasTexture {
@@ -2330,8 +2330,8 @@ export class Engine {
                 label: 'Knock it over',
                 action: change(() => {
                   const a = Math.random() * Math.PI * 2;
-                  // Squat ones take more of a shove.
-                  const k = Math.max(9, 27 / e.model.half);
+                  // Squat ones take more of a shove, and so does a stout bottle.
+                  const k = Math.max(PROPS[e.rec.kind].shape === 'gin' ? 12 : 9, 27 / e.model.half);
                   e.body.setLinvel({ x: Math.cos(a) * 3, y: Math.sin(a) * 3, z: k > 9 ? 12 : 2 }, true);
                   e.body.setAngvel({ x: -Math.sin(a) * k, y: Math.cos(a) * k, z: 0 }, true);
                 }),
@@ -2606,7 +2606,7 @@ export class Engine {
   /** Cold glasses sweat. When one moves on, what's left is a ring. */
   private sweat(e: Prop, now: number, leaving = false): void {
     const { vessel, half } = e.model;
-    if (!vessel || PROPS[e.rec.kind].group !== 'drink' || ['wine', 'everclear'].includes(e.rec.kind)) return;
+    if (!vessel || PROPS[e.rec.kind].group !== 'drink' || ['wine', 'everclear', 'gin'].includes(e.rec.kind)) return;
     const [x, y, z] = e.rec.p;
     const at = e.stood;
     if (at && (leaving || e.rec.state !== RESTING) && (leaving || Math.hypot(e.shownP.x - at.x, e.shownP.y - at.y) > 0.25 || e.shownP.z - half > 0.4)) {
