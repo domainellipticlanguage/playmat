@@ -5,7 +5,7 @@ import * as actions from '../actions';
 import { useGame } from '../store';
 import { TABLE, liveView, screenToWorld, viewRotation } from '../view';
 import { PROPS } from './catalog';
-import { clearTable, dryEverything, engineHooks, sandTable, setMode, spawn, useRealism } from './sync';
+import { clearTable, douse, dryEverything, engineHooks, sandTable, setMode, spawn, useRealism } from './sync';
 
 type Spot = { x: number; y: number };
 
@@ -55,7 +55,7 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
 /** The topbar's snack menu. */
 export function snackItems(): CtxMenuItem[] {
   if (!running()) return [];
-  const { knife, cuts } = useRealism.getState();
+  const { knife, cuts, fires } = useRealism.getState();
   return [
     { label: 'Drinks', children: put('drink') },
     { label: 'Snacks', children: put('food') },
@@ -66,7 +66,8 @@ export function snackItems(): CtxMenuItem[] {
     ...put('tool'),
     { label: knife ? '🔪 Put the knife away' : '🔪 Carve the table', action: () => useRealism.setState({ knife: !knife }) },
     { sep: true, label: '' },
-    { label: 'Mop up spills', action: dryEverything },
+    ...(Object.keys(fires).length ? [{ label: '🧯 Put out the fire', action: () => douse(Object.keys(useRealism.getState().fires)) }] : []),
+    { label: 'Mop up, and fix up the cards', action: dryEverything },
     ...(cuts.length ? [{ label: 'Sand out the carvings', action: sandTable }] : []),
     { label: 'Clear everything away', action: clearTable },
   ];

@@ -107,7 +107,8 @@ export function CarvedTable() {
 export function useCardMishaps(card: CardState): string {
   const full = useRealism((s) => s.mode === 'on' && !s.unavailable);
   const stains = useRealism((s) => s.stains[card.guid]);
+  const fire = useRealism((s) => s.fires[card.guid]);
   const hidden = useGame((s) => s.prefs.hideRealism);
   if (!full || hidden) return '';
-  return ` sleeved${stains?.wet ? ' soaked' : ''}${stains?.dust ? ' dusty' : ''}${onFloor(card) ? ' on-floor' : ''}`;
+  return ` sleeved${stains?.wet ? ' soaked' : ''}${stains?.dust ? ' dusty' : ''}${stains?.burnt ? ' burnt' : fire ? ' burning' : ''}${onFloor(card) ? ' on-floor' : ''}`;
 }

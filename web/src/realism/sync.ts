@@ -41,6 +41,8 @@ export interface PropRec {
   by: string;
   state: number;
   fill: number;
+  /** Smokeables: how used up (a bong: how dirty), 0…1. */
+  wear: number;
   p: [number, number, number];
   q: [number, number, number, number];
   v: [number, number, number];
@@ -56,6 +58,7 @@ export interface Cut {
 export interface Stain {
   wet?: number;
   dust?: number;
+  burnt?: number;
 }
 
 type Msg =
@@ -64,12 +67,14 @@ type Msg =
   | { k: 'props'; p: unknown[][] }
   | { k: 'gone'; ids: string[] }
   | { k: 'puff'; id: string }
+  | { k: 'fire'; ids: string[] }
+  | { k: 'out'; ids: string[] }
   | { k: 'cut'; cut: Cut }
   | { k: 'sand' }
   | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[] }
   | { k: 'dry' }
   | { k: 'fling'; fling: Fling }
-  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; stains: Record<string, Stain> };
+  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; stains: Record<string, Stain>; fires: Record<string, number> };
 
 export interface Fling {
   guids: string[];
@@ -91,6 +96,9 @@ interface RealismStore {
   knife: boolean;
   cuts: Cut[];
   stains: Record<string, Stain>;
+  /** What's alight (prop ids and card guids), and since when. How far it has
+   * burned follows from that, so only the lighting and the dousing are sent. */
+  fires: Record<string, number>;
   /** Set when this machine couldn't keep up or has no WebGL: props hidden. */
   unavailable: string | null;
   /** The engine is up, and drawing the dice. */
@@ -103,6 +111,7 @@ export const useRealism = create<RealismStore>(() => ({
   knife: false,
   cuts: [],
   stains: {},
+  fires: {},
   unavailable: null,
   drawing: false,
 }));
@@ -139,11 +148,11 @@ const r2 = (x: number) => Math.round(x * 100) / 100;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
 function pack(r: PropRec): unknown[] {
-  return [r.id, r.kind, r.by, r.claim, r.n, r.state, r3(r.fill), ...r.p.map(r2), ...r.q.map(r3), ...r.v.map(r2)];
+  return [r.id, r.kind, r.by, r.claim, r.n, r.state, r3(r.fill), ...r.p.map(r2), ...r.q.map(r3), ...r.v.map(r2), r3(r.wear)];
 }
 
 function unpack(a: unknown): PropRec | null {
-  if (!Array.isArray(a) || a.length !== 17) return null;
+  if (!Array.isArray(a) || a.length !== 18) return null;
   const [id, kind, by, ...n] = a;
   if (typeof id !== 'string' || typeof by !== 'string' || typeof kind !== 'string' || !Object.hasOwn(PROPS, kind)) return null;
   // One NaN would take down the whole physics world.
@@ -155,6 +164,7 @@ function unpack(a: unknown): PropRec | null {
     p: [n[4], n[5], n[6]],
     q: [n[7] / len, n[8] / len, n[9] / len, n[10] / len],
     v: [n[11], n[12], n[13]],
+    wear: Math.min(1, Math.max(0, n[14])),
   };
 }
 
@@ -186,7 +196,7 @@ export function spawn(kind: string, at: { x: number; y: number }, throwing = { x
   if (props.size >= MAX_PROPS) removeProps([props.keys().next().value!]);
   const turn = Math.random() * Math.PI * 2;
   const rec: PropRec = {
-    id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: 1,
+    id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: 1, wear: 0,
     p: [at.x / 100, -at.y / 100, 4.5],
     q: [0, 0, Math.sin(turn / 2), Math.cos(turn / 2)],
     v: [throwing.x / 100, -throwing.y / 100, 0],
@@ -276,7 +286,11 @@ function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
   useRealism.setState((s) => {
     const stains = { ...s.stains };
     for (const g of guids) {
-      if (what === 'clean') delete stains[g];
+      // A napkin gets the wet off. It can't unburn a card.
+      if (what === 'clean') {
+        if (stains[g]?.burnt) stains[g] = { burnt: stains[g].burnt };
+        else delete stains[g];
+      }
       else stains[g] = { ...stains[g], [what]: Date.now() };
     }
     return { stains };
@@ -286,15 +300,46 @@ function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
 export function stain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
   const { stains, mode } = useRealism.getState();
   if (mode === 'off') return;
-  const fresh = guids.filter((g) => (what === 'clean' ? stains[g] : !stains[g]?.[what]));
+  const fresh = guids.filter((g) => (what === 'clean' ? stains[g]?.wet || stains[g]?.dust : !stains[g]?.[what]));
   if (!fresh.length) return;
   applyStain(what, fresh);
   send({ k: 'stain', what, guids: fresh });
 }
 
-/** Mop up every puddle and dry every card. */
+const setFires = (f: (fires: Record<string, number>) => void): void =>
+  useRealism.setState((s) => {
+    const fires = { ...s.fires };
+    f(fires);
+    return { fires };
+  });
+
+/** Set things alight. */
+export function ignite(ids: string[]): void {
+  const { fires, mode } = useRealism.getState();
+  const fresh = ids.filter((id) => !fires[id]);
+  if (mode === 'off' || !fresh.length) return;
+  setFires((f) => fresh.forEach((id) => (f[id] = Date.now())));
+  send({ k: 'fire', ids: fresh });
+}
+
+/** Put them out. */
+export function douse(ids: string[]): void {
+  const lit = ids.filter((id) => useRealism.getState().fires[id]);
+  if (!lit.length) return;
+  setFires((f) => lit.forEach((id) => delete f[id]));
+  send({ k: 'out', ids: lit });
+}
+
+/** Burned right down: everyone sees that for themselves. */
+export function burnedOut(ids: string[], cards: string[]): void {
+  setFires((f) => ids.forEach((id) => delete f[id]));
+  if (cards.length) useRealism.setState((s) => ({ stains: { ...s.stains, ...Object.fromEntries(cards.map((g) => [g, { burnt: Date.now() }])) } }));
+  save();
+}
+
+/** Mop up every puddle, put out every fire, and make every card good as new. */
 export function dryEverything(): void {
-  useRealism.setState({ stains: {} });
+  useRealism.setState({ stains: {}, fires: {} });
   engineHooks.dry?.();
   send({ k: 'dry' });
 }
@@ -320,7 +365,7 @@ setInterval(() => {
     const next = { ...s.stains };
     for (const g of dry) {
       const { wet: _, ...rest } = next[g] ?? {};
-      if (rest.dust) next[g] = rest;
+      if (rest.dust || rest.burnt) next[g] = rest;
       else delete next[g];
     }
     return { stains: next };
@@ -334,6 +379,8 @@ function everything(): Extract<Msg, { k: 'full' }> {
   return {
     k: 'full', mode: s.mode, ts: s.modeTs, p: [...props.values()].map(pack),
     gone: [...gone].slice(-200), cuts: s.cuts, stains: s.stains,
+    // Clocks differ; how long it's been burning doesn't.
+    fires: Object.fromEntries(Object.entries(s.fires).map(([id, t]) => [id, Date.now() - t])),
   };
 }
 
@@ -345,6 +392,11 @@ function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
   takeProps(m.p);
   for (const c of Array.isArray(m.cuts) ? m.cuts : []) if (validCut(c)) addCut(c);
   if (m.stains && typeof m.stains === 'object') useRealism.setState((s) => ({ stains: { ...m.stains, ...s.stains } }));
+  if (m.fires && typeof m.fires === 'object') {
+    setFires((f) => {
+      for (const [id, ago] of Object.entries(m.fires).slice(0, 200)) if (!f[id] && ago >= 0 && ago < 60_000) f[id] = Date.now() - ago;
+    });
+  }
   takeMode(m.mode, m.ts);
 }
 
@@ -381,7 +433,7 @@ fxHooks.ready = (roomCode) => {
     props.clear();
     gone = new Set();
     room = roomCode;
-    useRealism.setState({ mode: 'off', modeTs: 0, knife: false, cuts: [], stains: {} });
+    useRealism.setState({ mode: 'off', modeTs: 0, knife: false, cuts: [], stains: {}, fires: {} });
   }
   send({ k: 'hello' });
   // Nobody answered: I'm alone here, so my own copy is the table.
@@ -436,8 +488,15 @@ fxHooks.receive = (ev) => {
     case 'stain':
       if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids);
       break;
+    case 'fire':
+    case 'out': {
+      const ids = Array.isArray(m.ids) ? m.ids.filter((id) => typeof id === 'string').slice(0, 200) : [];
+      const lit = m.k === 'fire';
+      setFires((f) => ids.forEach((id) => (lit ? (f[id] ??= Date.now()) : delete f[id])));
+      break;
+    }
     case 'dry':
-      useRealism.setState({ stains: {} });
+      useRealism.setState({ stains: {}, fires: {} });
       engineHooks.dry?.();
       break;
     case 'fling':

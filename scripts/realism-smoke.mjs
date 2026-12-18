@@ -202,6 +202,7 @@ const rolled = await until(() => bob.evaluate(() => window.__game.getState().log
 check('a thrown d20 is read out to everyone', !!rolled, rolled);
 console.log(`    “${rolled}”`);
 await shot(ann, '4-all');
+
 const diceOf = (page) => page.evaluate(() => Object.values(window.__game.getState().cards).filter((c) => c.die).map((c) => [c.die.value, c.die.sides, Math.round(c.x), Math.round(c.y)]));
 check('…and is an ordinary die on both screens', await until(async () => {
   const [a, b] = [await diceOf(ann), await diceOf(bob)];
@@ -284,6 +285,30 @@ check('…and again after a refresh', await until(async () => (await propsOf(cat
 await cat.evaluate(() => window.__game.getState().setPrefs({ hideRealism: true }));
 check('one player can hide it', await until(async () => (await cat.locator('.realism-canvas').count()) === 0 && (await cat.locator('.soaked').count()) === 0));
 check('…without taking it from the rest', (await ann.locator('.realism-canvas').count()) === 1);
+
+// --- fire
+const state = (page) => R(page, (s) => {
+  const r = s.useRealism.getState();
+  return { fires: Object.keys(r.fires), burnt: Object.keys(r.stains).filter((g) => r.stains[g].burnt) };
+});
+await R(ann, (s) => { s.spawn('napkin', { x: 1200, y: 1150 }); s.spawn('joint', { x: 1600, y: 1150 }); });
+await ann.waitForTimeout(1500);
+const napkin = (await propsOf(ann)).filter((p) => p.kind === 'napkin').at(-1).id;
+const tinder = 'tokA';
+await R(ann, (s) => s.stain('wet', ['tokA']));
+await R(ann, (s) => s.ignite(['tokA']));
+check('a soaked card won\'t burn', await until(async () => !(await state(ann)).fires.length && !(await state(ann)).burnt.length), await R(ann, (s) => s.useRealism.getState().stains));
+await R(ann, (s) => s.dryEverything());
+await ann.waitForTimeout(500);
+await R(ann, (s, _v, _g, ids) => s.ignite(ids), [napkin, tinder]);
+check('a fire shows on both screens', await until(async () => (await state(bob)).fires.length === 2), await state(bob));
+check('…a napkin burns away', await until(async () => !(await propsOf(bob)).some((p) => p.id === napkin), 20000));
+check('…a card chars, and stays in the game', await until(async () => (await state(ann)).burnt.includes(tinder) && (await state(bob)).burnt.includes(tinder), 30000), await state(bob));
+check('…and is still there', await bob.evaluate((g) => window.__game.getState().cards[g]?.zone === 'battlefield', tinder));
+await ann.evaluate((g) => import('/src/realism/sync.ts').then((s) => { s.dryEverything(); s.ignite([g]); }), tinder);
+await until(async () => (await state(bob)).fires.length === 1);
+await R(ann, (s, _v, _g, g) => s.douse([g]), tinder);
+check('a fire can be put out in time', await until(async () => { const b = await state(bob); return !b.fires.length && !b.burnt.length; }), await state(bob));
 
 // --- a machine that can't: the context dies, the game doesn't ---
 await bob.evaluate(() => document.querySelector('.realism-canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());

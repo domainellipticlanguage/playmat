@@ -1399,5 +1399,31 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
     radial-gradient(ellipse 30px 40px at 14% 66%, rgba(244,106,6,.8), rgba(244,106,6,.45) 60%, transparent 100%);
 }
 
+/* Burning (RealismLayer; CARD_BURNS seconds), then burnt: eaten away round the
+   edges and scorched toward the middle, but always still readable. */
+.tcard.burning .cardframe, .tcard.burnt .cardframe {
+  position: relative;
+  clip-path: polygon(3% 5%, 12% 1%, 24% 5%, 38% 2%, 52% 6%, 68% 2%, 82% 5%, 96% 2%, 98% 18%, 94% 34%, 99% 50%, 95% 68%, 98% 84%, 93% 97%, 76% 94%, 60% 99%, 44% 95%, 28% 98%, 12% 94%, 2% 98%, 5% 78%, 1% 60%, 5% 42%, 1% 24%);
+}
+.tcard.burning .cardframe::before, .tcard.burnt .cardframe::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 62% 60% at 48% 47%, transparent 52%, rgba(60, 28, 8, 0.6) 76%, rgba(14, 8, 4, 0.96) 96%),
+    radial-gradient(circle at 78% 24%, rgba(40, 18, 5, 0.7), transparent 24%),
+    radial-gradient(circle at 18% 80%, rgba(40, 18, 5, 0.75), transparent 28%),
+    rgba(70, 40, 14, 0.16);
+}
+.tcard.burning .cardframe { animation: char-edge 14s ease-in both; }
+.tcard.burning .cardframe::before { animation: char 14s ease-in both; }
+@keyframes char { from { opacity: 0; } }
+@keyframes char-edge {
+  from { clip-path: polygon(0% 0%, 12% 0%, 24% 0%, 38% 0%, 52% 0%, 68% 0%, 82% 0%, 100% 0%, 100% 18%, 100% 34%, 100% 50%, 100% 68%, 100% 84%, 100% 100%, 76% 100%, 60% 100%, 44% 100%, 28% 100%, 12% 100%, 0% 100%, 0% 78%, 0% 60%, 0% 42%, 0% 24%); }
+}
+.tcard.burnt .owner-ring { opacity: 0.35; }
+
 /* Thrown clean off the table. Pick it up. */
 .tcard.on-floor:not(.dragging) .cardframe { transform: scale(.85) rotate(9deg); filter: brightness(.72); box-shadow: none; }

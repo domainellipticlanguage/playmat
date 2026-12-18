@@ -18,8 +18,12 @@ export const LIQUIDS = {
   red: { absorb: [0.35, 1.5, 2.4], body: '#8e2f10', foam: '#f3dcbc' },
   stout: { absorb: [1.7, 2.3, 2.8], body: '#1c0d06', foam: '#d9b98c' },
   wine: { absorb: [0.55, 2.6, 1.9], body: '#5c0a1e', foam: null },
-  bongwater: { absorb: [0.55, 0.42, 1.1], body: '#8d9158', foam: null },
+  /** Clean. It doesn't stay that way (see DIRTY). */
+  bongwater: { absorb: [0.16, 0.07, 0.04], body: '#a6cbe0', foam: null },
 } satisfies Record<string, Liquid>;
+
+/** Bong water after enough hits. */
+export const DIRTY: Liquid = { absorb: [0.85, 0.9, 1.05], body: '#5d5a50', foam: null };
 
 export interface PropKind {
   /** As it reads in a menu. */
@@ -34,6 +38,10 @@ export interface PropKind {
   group: 'drink' | 'food' | 'smoke' | 'dice' | 'tool';
   /** Its menu's way of using it: smoke, or a lighter's flame. */
   puff?: string;
+  /** Hits before it's done (or, for a bong, as dirty as it gets). */
+  hits?: number;
+  /** Set alight, how many seconds it takes to burn away. */
+  burns?: number;
 }
 
 export const PROPS: Record<string, PropKind> = {
@@ -44,21 +52,24 @@ export const PROPS: Record<string, PropKind> = {
   stout: { label: '🍺 Pint of stout', noun: 'a pint of stout', shape: 'pint', liquid: 'stout', group: 'drink' },
   stein: { label: '🍻 Stein', noun: 'an entire stein', shape: 'stein', liquid: 'ipa', group: 'drink' },
   wine: { label: '🍷 Glass of red wine', noun: 'a glass of red wine', shape: 'wine', liquid: 'wine', group: 'drink' },
-  pretzel: { label: '🥨 Pretzel', noun: 'a pretzel', shape: 'pretzel', group: 'food' },
-  cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food' },
-  chip: { label: '🥔 Potato chip', noun: 'a chip', shape: 'chip', group: 'food' },
-  pizza: { label: '🍕 Slice of pizza', noun: 'a slice of pizza', shape: 'pizza', group: 'food' },
-  joint: { label: '🚬 Joint', noun: 'a joint', shape: 'joint', group: 'smoke', puff: 'Take a hit' },
-  bong: { label: '🫧 Bong', noun: 'the bong', shape: 'bong', liquid: 'bongwater', group: 'smoke', puff: 'Take a hit' },
-  bowl: { label: '🥣 Bowl', noun: 'a bowl', shape: 'bowl', group: 'smoke', puff: 'Take a hit' },
+  pretzel: { label: '🥨 Pretzel', noun: 'a pretzel', shape: 'pretzel', group: 'food', burns: 14 },
+  cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food', burns: 11 },
+  chip: { label: '🥔 Potato chip', noun: 'a chip', shape: 'chip', group: 'food', burns: 7 },
+  pizza: { label: '🍕 Slice of pizza', noun: 'a slice of pizza', shape: 'pizza', group: 'food', burns: 20 },
+  joint: { label: '🚬 Joint', noun: 'a joint', shape: 'joint', group: 'smoke', puff: 'Take a hit', hits: 6 },
+  bong: { label: '🫧 Bong', noun: 'the bong', shape: 'bong', liquid: 'bongwater', group: 'smoke', puff: 'Take a hit', hits: 7 },
+  bowl: { label: '🥣 Bowl', noun: 'a bowl', shape: 'bowl', group: 'smoke', puff: 'Take a hit', hits: 4 },
   lighter: { label: '🔥 Lighter', noun: 'a lighter', shape: 'lighter', group: 'smoke', puff: 'Flick it' },
   grinder: { label: '⚙️ Grinder', noun: 'a grinder', shape: 'grinder', group: 'smoke' },
-  bud: { label: '🌿 Loose bud', noun: 'some bud', shape: 'bud', group: 'smoke' },
+  bud: { label: '🌿 Loose bud', noun: 'some bud', shape: 'bud', group: 'smoke', burns: 10 },
   d6: { label: '🎲 d6', noun: 'a d6', shape: 'd6', group: 'dice' },
   d10: { label: '🎲 d10', noun: 'a d10', shape: 'd10', group: 'dice' },
   d20: { label: '🎲 d20', noun: 'a d20', shape: 'd20', group: 'dice' },
-  napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool' },
+  napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool', burns: 6 },
 };
 
 /** Table limit. Past this the oldest prop gets cleared away. */
 export const MAX_PROPS = 48;
+
+/** Seconds for a card to char. */
+export const CARD_BURNS = 14;

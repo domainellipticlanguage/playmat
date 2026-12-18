@@ -42,6 +42,14 @@ export interface Model {
   friction: number;
   vessel?: Vessel;
   liquid?: THREE.ShaderMaterial;
+  /** Where it's lit, and where its flame or smoke comes from. */
+  tip?: THREE.Vector3;
+  /** The bit that glows when somebody takes a hit. */
+  ember?: THREE.MeshStandardMaterial;
+  /** Joint: the paper, which gets shorter. */
+  paperwork?: THREE.Group;
+  /** Bong: the smoke in the chamber. */
+  chamber?: THREE.MeshBasicMaterial;
   /** Napkin: the sheet, whose vertex colors are what it has soaked up. */
   paper?: THREE.BufferGeometry;
   /** Dice: the value on each face and which way that face points. */
@@ -125,6 +133,8 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
       head: { value: foam ? 0.42 : 0 },
       /** The head goes as the glass does. */
       froth: { value: 1 },
+      /** Water: how see-through, and how hard it's bubbling. */
+      solid: { value: 1 }, boil: { value: 0 }, time: { value: 0 },
     },
     vertexShader: `
       varying vec3 vP; varying vec3 vN;
@@ -134,7 +144,7 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: `
-      uniform vec3 up, body, foam; uniform float level, head, froth;
+      uniform vec3 up, body, foam; uniform float level, head, froth, solid, boil, time;
       varying vec3 vP; varying vec3 vN;
       void main() {
         float depth = level - dot(vP, up);
@@ -149,7 +159,20 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
           light += 0.35 * exp(-depth * 0.6);
           c = mix(body * light, foam * (0.9 + 0.1 * bubbles), froth * (1.0 - smoothstep(head * 0.8, head + 0.001, depth)));
         }
-        gl_FragColor = vec4(c, 1.0);
+        if (boil > 0.0) {
+// Two sizes of bubble, each in its own column at its own pace.
+          float b = 0.0;
+          for (int k = 0; k < 2; k++) {
+            float n = k == 0 ? 4.5 : 8.0;
+            vec2 col = floor(vP.xy * n);
+            vec2 r = fract(sin(vec2(dot(col, vec2(127.1, 311.7)), dot(col, vec2(269.5, 183.3)) + float(k))) * 43758.5);
+            float z = fract(vP.z * n * 0.5 - time * (2.0 + r.x * 2.5) + r.y) - 0.5;
+            vec3 q = vec3(fract(vP.xy * n) - 0.5 - (r - 0.5) * 0.45, z);
+            b += step(0.35, r.y) * smoothstep(0.3, 0.18, length(q));
+          }
+          c += boil * 0.4 * min(b, 1.0);
+        }
+        gl_FragColor = vec4(c, solid);
         #include <colorspace_fragment>
       }`,
   });
@@ -222,6 +245,11 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     // Through colored glass, beer is mostly the color of the glass.
     const tint = (c: string) => (spec.glass ? `#${new THREE.Color(c).lerp(new THREE.Color(spec.glass), 0.78).getHexString()}` : c);
     liquidMat = liquidMaterial(tint(liquid.body), liquid.foam && tint(liquid.foam));
+    if (shape === 'bong') {
+      liquidMat.transparent = true;
+      liquidMat.depthWrite = false;
+      liquidMat.uniforms.solid.value = 0.62;
+    }
     object.add(mesh(lathe(inner, half), liquidMat, false));
   }
 
@@ -258,6 +286,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     }
   }
 
+  let extra: Partial<Model> = {};
   if (shape === 'bong') {
     // Downstem, out through the side, with a packed bowl on the end.
     const from = new THREE.Vector3(0.2, 0, 0.7 - half);
@@ -265,7 +294,13 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     object.add(mesh(new THREE.TubeGeometry(new THREE.LineCurve3(from, to), 1, 0.15, 14), glassMaterial('#5fb98a', 0.55)));
     const piece = lathe([[0.15, 0], [0.2, 0.12], [0.5, 0.5], [0.52, 0.72], [0.42, 0.72], [0.36, 0.55], [0, 0.5]], 0, 24);
     object.add(mesh(piece.translate(to.x, 0, to.z - 0.1), solid('#2f8a62', 0.15, { side: THREE.DoubleSide })));
-    object.add(mesh(roughen(new THREE.SphereGeometry(0.37, 20, 14), 0.08, 11).scale(1, 1, 0.5).translate(to.x, 0, to.z + 0.5), solid('#5d7a2c', 1)));
+    const ember = solid('#5d7a2c', 1, { emissive: '#ff5a14', emissiveIntensity: 0 });
+    object.add(mesh(roughen(new THREE.SphereGeometry(0.37, 20, 14), 0.08, 11).scale(1, 1, 0.5).translate(to.x, 0, to.z + 0.5), ember));
+    const chamber = new THREE.MeshBasicMaterial({ color: '#dfe4e6', transparent: true, opacity: 0, depthWrite: false });
+    const fog = mesh(lathe([[0.95, 2.2], [0.74, 3], [0.48, 3.7], [0.48, 7.6]], half), chamber, false);
+    fog.renderOrder = 2;
+    object.add(fog);
+    extra = { ember, chamber, tip: new THREE.Vector3(to.x, 0, to.z + 0.7) };
     for (const z of [4.3, 7.4]) {
       object.add(mesh(new THREE.CylinderGeometry(0.615, 0.615, 0.22, 32, 1, true).rotateX(Math.PI / 2).translate(0, 0, z - half), solid('#2f8a62', 0.2)));
     }
@@ -274,6 +309,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
   const [lipR, lipZ] = shape === 'can' ? [0.75, 4.6] : out[out.length - 1];
   const zTop = { bottle: 6.2, can: 4.3, pint: 5.1, stein: 4.5, wine: 4.9, bong: 2.3 }[shape];
   return {
+    ...extra,
     object, half, radius: Math.hypot(half, out.reduce((m, p) => Math.max(m, p[0]), 0)),
     hulls: [
       ...hulls.map(([a, b]) => ringHull(out.slice(a, b), half)),
@@ -511,12 +547,20 @@ function d20(color: string): Model {
 function joint(): Model {
   const object = new THREE.Group();
   const along = (g: THREE.BufferGeometry) => g.rotateZ(-Math.PI / 2);
-  // Fatter at the far end, with a twist of paper.
-  object.add(mesh(roughen(along(new THREE.CylinderGeometry(0.2, 0.13, 2.1, 20, 14)).translate(0.1, 0, 0), 0.018, 8), solid('#f1ebdc', 0.9)));
   object.add(mesh(along(new THREE.CylinderGeometry(0.13, 0.13, 0.5, 20)).translate(-1.2, 0, 0), solid('#c99f62', 0.85)));
-  object.add(mesh(along(new THREE.ConeGeometry(0.2, 0.42, 14)).translate(1.36, 0, 0), solid('#e2d8c2', 0.9)));
-  object.add(mesh(new THREE.SphereGeometry(0.06, 8, 6).translate(1.55, 0, 0), solid('#6a5a48', 1)));
-  return { object, half: 0.2, radius: 1.6, hulls: [shifted(boxHull(1.45, 0.14, 0.14), 0.05, 0, 0), shifted(boxHull(0.55, 0.19, 0.19), 0.6, 0, 0)], density: 0.2, bounce: 0.2, friction: 0.8 };
+  // Everything past the filter hangs off the filter's end, so it can burn down
+  // to it. Fatter at the far end, with a twist of paper.
+  const paperwork = new THREE.Group();
+  paperwork.position.x = -0.95;
+  paperwork.add(mesh(roughen(along(new THREE.CylinderGeometry(0.2, 0.13, 2.1, 20, 14)).translate(1.05, 0, 0), 0.018, 8), solid('#f1ebdc', 0.9)));
+  paperwork.add(mesh(along(new THREE.ConeGeometry(0.2, 0.42, 14)).translate(2.31, 0, 0), solid('#e2d8c2', 0.9)));
+  const ember = solid('#4a443d', 1, { emissive: '#ff5a14', emissiveIntensity: 0 });
+  paperwork.add(mesh(new THREE.SphereGeometry(0.1, 10, 8).translate(2.46, 0, 0), ember));
+  object.add(paperwork);
+  return {
+    object, half: 0.2, radius: 1.6, hulls: [shifted(boxHull(1.45, 0.14, 0.14), 0.05, 0, 0), shifted(boxHull(0.55, 0.19, 0.19), 0.6, 0, 0)],
+    density: 0.2, bounce: 0.2, friction: 0.8, paperwork, ember, tip: new THREE.Vector3(1.55, 0, 0),
+  };
 }
 
 function bowl(): Model {
@@ -538,8 +582,10 @@ function bowl(): Model {
   object.add(mesh(new THREE.TubeGeometry(stem, 30, 0.26, 18), glass));
   object.add(mesh(new THREE.SphereGeometry(0.28, 18, 12).scale(0.6, 1, 1).translate(1.75, 0, 0.1), glass));
   object.add(mesh(new THREE.TorusGeometry(0.37, 0.07, 10, 28).translate(-0.95, 0, 0.44), glass));
-  object.add(mesh(roughen(new THREE.SphereGeometry(0.35, 18, 12), 0.07, 11).scale(1, 1, 0.45).translate(-0.95, 0, 0.45), solid('#5d7a2c', 1)));
+  const ember = solid('#5d7a2c', 1, { emissive: '#ff5a14', emissiveIntensity: 0 });
+  object.add(mesh(roughen(new THREE.SphereGeometry(0.35, 18, 12), 0.07, 11).scale(1, 1, 0.45).translate(-0.95, 0, 0.45), ember));
   return {
+    ember, tip: new THREE.Vector3(-0.95, 0, 0.55),
     object, half: 0.5, radius: 2,
     hulls: [shifted(ringHull([[0.36, 0], [0.62, 0.5], [0.42, 1]], 0.5), -0.95, 0, 0), shifted(boxHull(1.2, 0.24, 0.24), 0.75, 0, -0.1)],
     density: 0.9, bounce: 0.15, friction: 0.6,
@@ -554,7 +600,7 @@ function lighter(): Model {
   part(0.56, 0.78, 0.44, 1.05, 0.08, solid('#c3c7cb', 0.25, { metalness: 0.95 }));
   object.add(mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.34, 18).rotateX(Math.PI / 2).translate(1.3, 0.2, 0), solid('#4b4e52', 0.5, { metalness: 0.8 })));
   part(0.2, 0.34, 0.4, 1.32, 0.05, solid('#1c1c1e', 0.5));
-  return { object, half: 0.24, radius: 1.5, hulls: [boxHull(1.37, 0.41, 0.23)], density: 0.6, bounce: 0.2, friction: 0.5 };
+  return { object, tip: new THREE.Vector3(1.5, 0, 0.05), half: 0.24, radius: 1.5, hulls: [boxHull(1.37, 0.41, 0.23)], density: 0.6, bounce: 0.2, friction: 0.5 };
 }
 
 function grinder(): Model {

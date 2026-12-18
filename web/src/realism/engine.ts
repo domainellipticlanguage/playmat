@@ -13,18 +13,19 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { CARD_W, DIE, TABLE, screenToWorld, type ViewTransform } from '../view';
-import { useGame } from '../store';
+import { CARD_H, CARD_W, DIE, TABLE, screenToWorld, type ViewTransform } from '../view';
+import { cardName, useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { paletteColor } from '../colors';
 import { dieShape } from '../components/TableDie';
-import { LIQUIDS, PROPS } from './catalog';
+import { CARD_BURNS, DIRTY, LIQUIDS, PROPS } from './catalog';
+import { Fire, type Source } from './fire';
 import { Fluid } from './fluid';
 import { NAPKIN_CELLS, buildModel, disposeModel, type Model } from './models';
 import { carveLive } from './carve';
 import {
-  HELD, MOVING, RESTING, TAB, cutTable, dieOf, dieProp, engineHooks, props, removeProps, sendProps, sendPuff, stain, useRealism,
+  HELD, MOVING, RESTING, TAB, burnedOut, cutTable, dieOf, dieProp, douse, engineHooks, ignite, props, removeProps, sendProps, sendPuff, stain, useRealism,
   type Fling, type PropRec,
 } from './sync';
 
@@ -58,6 +59,8 @@ interface Prop {
   spun: boolean;
   slosh: { x: number; y: number; vx: number; vy: number; lastV: THREE.Vector3 };
   pourDebt: number;
+  /** When somebody last took a hit from it (or flicked it). */
+  hitAt: number;
   shownP: THREE.Vector3;
   shownQ: THREE.Quaternion;
 }
@@ -119,7 +122,12 @@ const closeCardMenus = () => document.dispatchEvent(new PointerEvent('pointerdow
 
 const tmpV = new THREE.Vector3();
 const tmpQ = new THREE.Quaternion();
+const tmpC = new THREE.Color();
 const UP = new THREE.Vector3(0, 0, 1);
+const BLACK = new THREE.Color('#0d0a08');
+const GREY = new THREE.Color('#6b6864');
+/** One hit, in and out. */
+const HIT_MS = 4200;
 
 /** A soft white blob, for smoke. */
 function softDot(): THREE.CanvasTexture {
@@ -144,6 +152,14 @@ export class Engine {
   private readonly entities = new Map<string, Prop>();
   private readonly dice = new Map<string, Die>();
   private fluid: Fluid | null = null;
+  private fire: Fire | null = null;
+  private readonly firelight = new THREE.PointLight('#ff8a2e', 0, 14, 1.4);
+  /** How long the lighter has been held to each thing. */
+  private heating = new Map<string, number>();
+  /** Fires I started, or that spread from them: mine to spread and put out. */
+  private readonly myFires = new Set<string>();
+  private lastSpread = 0;
+  private lastSprite = 0;
   private drops: Drop[] = [];
   private readonly dropPoints: THREE.Points;
   private flying: { body: RAPIER.RigidBody; from: THREE.Vector3; d: THREE.Vector3; t0: number; ms: number }[] = [];
@@ -204,7 +220,7 @@ export class Engine {
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.normalBias = 0.03;
     this.sun.shadow.radius = 3;
-    this.scene.add(this.sun, this.sun.target);
+    this.scene.add(this.sun, this.sun.target, this.firelight);
 
     // The DOM table is the table. Here it's a shadow catcher, plus an
     // invisible slab that hides whatever falls off and behind it.
@@ -268,6 +284,7 @@ export class Engine {
     });
     this.cleanup.push(useRealism.subscribe((s, was) => {
       if (s.cuts !== was.cuts) this.fluid?.setCuts(s.cuts);
+      if (s.fires !== was.fires) this.wake();
     }));
     // Orange fingers: whatever card I pick up next gets it.
     this.cleanup.push(useUI.subscribe((s, was) => {
@@ -313,6 +330,15 @@ export class Engine {
         this.fluid.setCuts(useRealism.getState().cuts);
         this.scene.add(this.fluid.mesh);
       }
+    }
+    if (this.fire) {
+      this.scene.remove(this.fire.mesh);
+      this.fire.dispose();
+      this.fire = null;
+    }
+    if (size && Fluid.supported(this.r)) {
+      this.fire = new Fire(this.r, q === 2 ? 384 : 224);
+      this.scene.add(this.fire.mesh);
     }
     this.resize(this.size.w, this.size.h);
   }
@@ -384,7 +410,7 @@ export class Engine {
         post: { p: new THREE.Vector3(...rec.p), for: 0 },
         rolling: false, spun: Math.hypot(...rec.v) > 5,
         slosh: { x: 0, y: 0, vx: 0, vy: 0, lastV: new THREE.Vector3() },
-        pourDebt: 0,
+        pourDebt: 0, hitAt: -Infinity,
         shownP: new THREE.Vector3(...rec.p), shownQ: new THREE.Quaternion(...rec.q),
       };
       // Things are set down, not dropped.
@@ -581,7 +607,7 @@ export class Engine {
     const speed = v ? Math.hypot(v.x, v.y) : 0;
     const k = speed > 60 ? 60 / speed : 1;
     props.set(id, {
-      id, kind, claim: 1, n: 2, by: TAB, state: MOVING, fill: 1,
+      id, kind, claim: 1, n: 2, by: TAB, state: MOVING, fill: 1, wear: 0,
       p: [p.x, p.y, p.z + (v ? 0.8 : 0.01)], q: [q.x, q.y, q.z, q.w], v: v ? [v.x * k, v.y * k, 9] : [0, 0, 0],
     });
     this.dropDie(guid);
@@ -917,7 +943,8 @@ export class Engine {
 
     e.pourDebt += out * vessel.volume;
     const each = 520;
-    const absorb = LIQUIDS[PROPS[e.rec.kind].liquid!].absorb;
+    const clean = LIQUIDS[PROPS[e.rec.kind].liquid!].absorb;
+    const absorb = clean.map((a, i) => a + (DIRTY.absorb[i] - a) * e.rec.wear) as [number, number, number];
     while (e.pourDebt >= each && this.drops.length < MAX_DROPS) {
       e.pourDebt -= each;
       const j = () => (Math.random() - 0.5) * 0.34;
@@ -938,6 +965,7 @@ export class Engine {
       if (d.p.z > 0.02 || (!on && d.p.z > FLOOR)) return true;
       // Already past the table's edge and under it? Then it missed.
       if (!on || d.p.z < -2) return false;
+      if (d.mine) this.splashFires(d.p);
       const c = THREE.MathUtils.clamp;
       this.fluid?.splat({ x, y, amount: d.amount, vx: c(d.v.x / 25, -1, 1), vy: c(-d.v.y / 25, -1, 1), absorb: d.absorb });
       if (!this.fluid && d.mine) this.soak((a, b) => Math.hypot(a - x, b - y) < 60);
@@ -1017,26 +1045,290 @@ export class Engine {
   // --- smoke ------------------------------------------------------------------
 
   private puff(e: Prop): void {
-    const { shape } = PROPS[e.rec.kind];
-    const flame = shape === 'lighter';
-    const tip = { bong: [0, 0, e.model.half], joint: [1.55, 0, 0], bowl: [-0.95, 0, 0.5], lighter: [1.45, 0, 0] }[shape as string] ?? [0, 0, 0];
-    const from = new THREE.Vector3(...(tip as [number, number, number])).applyQuaternion(e.shownQ).add(e.shownP);
-    const now = performance.now();
-    const s = (k: number) => (Math.random() - 0.5) * k;
-    for (let i = 0; i < (flame ? 14 : 22) && this.puffs.length < 150; i++) {
-      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: this.haze, color: flame ? (i % 3 ? '#ff9a2e' : '#ffe27a') : '#dfe3e2', transparent: true, depthWrite: false, opacity: 0,
-        blending: flame ? THREE.AdditiveBlending : THREE.NormalBlending,
-      }));
-      sprite.position.copy(from);
-      sprite.renderOrder = 8;
-      this.scene.add(sprite);
-      this.puffs.push({
-        sprite, born: now + i * (flame ? 70 : 55), life: flame ? 320 : 2600 + Math.random() * 1600, flame,
-        v: flame ? new THREE.Vector3(s(0.5), s(0.5), 3.5) : new THREE.Vector3(s(1.6), s(1.6), 1.6 + Math.random() * 1.6).addScaledVector(this.away, 0.8),
-      });
-    }
+    e.hitAt = performance.now();
     this.wake();
+  }
+
+  /** Light it, or have somebody light it: my hit, so my count. */
+  private takeHit(e: Prop): void {
+    const { hits } = PROPS[e.rec.kind];
+    if (performance.now() - e.hitAt < HIT_MS) return;
+    if (hits && PROPS[e.rec.kind].shape === 'bowl' && e.rec.wear >= 1) return;
+    sendPuff(e.rec.id);
+    if (!hits) return;
+    this.claim(e);
+    e.rec = { ...e.rec, wear: Math.min(1, e.rec.wear + 1 / hits) };
+    props.set(e.rec.id, e.rec);
+    this.publish(e, e.rec.state === HELD ? HELD : MOVING, performance.now());
+  }
+
+  /** Where a point on a prop is. */
+  private spot(e: Prop, local: THREE.Vector3): THREE.Vector3 {
+    const p = local.clone();
+    if (e.model.paperwork) p.x = -0.95 + (p.x + 0.95) * e.model.paperwork.scale.x;
+    return p.applyQuaternion(e.shownQ).add(e.shownP);
+  }
+
+  /** Where that appears against the tabletop, in table units. */
+  private against(p: THREE.Vector3): { x: number; y: number } {
+    const t = this.eye.z / (this.eye.z - p.z);
+    return { x: (this.eye.x + (p.x - this.eye.x) * t) * 100, y: -(this.eye.y + (p.y - this.eye.y) * t) * 100 };
+  }
+
+  private cardSize(guid: string): { w: number; h: number } {
+    const c = useGame.getState().cards[guid];
+    const el = this.host.querySelector<HTMLElement>(`[data-guid="${CSS.escape(guid)}"]`);
+    const turned = /rotate\((-?[\d.]+)deg/.exec(el?.style.transform ?? '');
+    const sideways = Math.abs((turned ? Number(turned[1]) : c?.tapped ? 90 : 0) % 180) === 90;
+    return sideways ? { w: CARD_H, h: CARD_W } : { w: CARD_W, h: CARD_H };
+  }
+
+  /** Everything lit, glowing or smoking, this frame. */
+  private burn(dt: number, now: number): void {
+    const out: Source[] = [];
+    const { fires, stains } = useRealism.getState();
+    const { cards } = useGame.getState();
+
+    for (const e of this.entities.values()) {
+      const { shape, puff } = PROPS[e.rec.kind];
+      if (!puff) continue;
+      const t = (now - e.hitAt) / HIT_MS;
+      const at = this.against(this.spot(e, e.model.tip!));
+      if (shape === 'lighter') {
+        const lit = e.rec.state === HELD || now - e.hitAt < 1500;
+        if (lit) out.push({ ...at, r: 15, heat: 1, smoke: 0 });
+        if (e.rec.state === HELD && this.hold?.prop === e) this.holdFlame(at, dt);
+        continue;
+      }
+      this.smoulder(e, t, at, out, now);
+    }
+    if (!this.hold) this.heating.clear();
+
+    let flame: { x: number; y: number } | null = null;
+    const done: string[] = [];
+    const charred: string[] = [];
+    for (const id in fires) {
+      const e = this.entities.get(id);
+      const c = cards[id];
+      if (!e && c?.zone !== 'battlefield') {
+        // Not here yet, perhaps; but not for long.
+        if (Date.now() - fires[id] > 20_000 || (!c && !props.has(id))) done.push(id);
+        continue;
+      }
+      if (c && stains[id]?.wet) {
+        done.push(id);
+        continue;
+      }
+      const secs = e ? PROPS[e.rec.kind].burns ?? 1 : CARD_BURNS;
+      const t = (Date.now() - fires[id]) / 1000 / secs;
+      if (t >= 1) {
+        done.push(id);
+        if (c) charred.push(id);
+        else if (e && (this.mine(e) || t > 1.5)) removeProps([id]);
+        continue;
+      }
+      // Catches, takes hold, dies down.
+      const size = Math.min(1, t * 6) * Math.min(1, (1 - t) * 4);
+      const n = e ? 2 : 4;
+      for (let i = 0; i < n; i++) {
+        let at: { x: number; y: number };
+        let r = 34;
+        if (e) {
+          this.char(e, t);
+          const reach = e.model.radius * 45 * (1 - t * 0.5);
+          at = this.against(e.shownP);
+          at.x += (Math.random() - 0.5) * reach * 1.6;
+          at.y += (Math.random() - 0.5) * reach;
+        } else {
+          const { w, h } = this.cardSize(id);
+          at = { x: c.x + (Math.random() - 0.5) * w * 0.9 * size, y: c.y + (Math.random() - 0.5) * h * 0.9 * size };
+          r = 42;
+        }
+        out.push({ ...at, r: r * (0.5 + size * 0.5), heat: 0.35 + size * 0.75, smoke: 0.35 + t * 0.6 });
+        flame = at;
+      }
+    }
+    if (done.length) {
+      done.forEach((id) => this.myFires.delete(id));
+      burnedOut(done, charred);
+    }
+    if (now - this.lastSpread > 600) {
+      this.lastSpread = now;
+      this.spread();
+    }
+
+    const light = flame ?? out.find((s) => s.heat > 0.5);
+    this.firelight.intensity = light ? (flame ? 60 : 14) * (0.8 + Math.random() * 0.4) : 0;
+    if (light) this.firelight.position.set(light.x / 100, -light.y / 100, 2.5);
+    if (out.length) this.busyUntil = Math.max(this.busyUntil, now + 200);
+    if (this.fire) this.fire.step(now, dt, out.slice(0, 32), this.away);
+    else if (now - this.lastSprite > 60) {
+      this.lastSprite = now;
+      for (const s of out) if (Math.random() < 0.5) this.wisp(s);
+    }
+  }
+
+  /** A smokeable being smoked: t runs 0…1 over the hit. */
+  private smoulder(e: Prop, t: number, at: { x: number; y: number }, out: Source[], now: number): void {
+    const { model, rec } = e;
+    const hit = t < 1;
+    const drawing = hit && t < 0.45;
+    const { shape } = PROPS[rec.kind];
+    if (model.ember) {
+      model.ember.emissiveIntensity = drawing ? 2.2 + Math.random() : hit ? 0.8 * (1 - t) : 0;
+      if (shape !== 'joint') model.ember.color.set('#5d7a2c').lerp(GREY, shape === 'bowl' ? rec.wear : drawing ? 0.5 : 0);
+    }
+    if (model.paperwork) model.paperwork.scale.x += (1 - rec.wear * 0.86 - model.paperwork.scale.x) * 0.06;
+    if (model.liquid) {
+      const u = model.liquid.uniforms;
+      u.body.value.set(LIQUIDS.bongwater.body).lerp(tmpC.set(DIRTY.body), Math.sqrt(rec.wear));
+      u.foam.value.copy(u.body.value).multiplyScalar(1.35);
+      u.solid.value = 0.55 + rec.wear * 0.4;
+      u.boil.value = drawing && rec.fill > 0.1 ? 1 : 0;
+      u.time.value = (now / 1000) % 100;
+    }
+    if (model.chamber) model.chamber.opacity = !hit ? 0 : drawing ? (t / 0.45) * 0.72 : Math.max(0, 0.72 * (1 - (t - 0.45) / 0.2));
+    if (!hit) {
+      // Smoked right down.
+      if (model.paperwork && rec.wear >= 1 && this.mine(e) && Number.isFinite(e.hitAt)) removeProps([rec.id]);
+      return;
+    }
+    if (drawing) out.push({ ...at, r: 14, heat: 0.12, smoke: 0.25 });
+    // …and breathe out.
+    else if (t < 0.8) {
+      const from = shape === 'bong' ? this.against(this.spot(e, new THREE.Vector3(0, 0, model.half))) : at;
+      out.push({ ...from, r: 40, heat: 0, smoke: 1, push: 1 });
+    }
+  }
+
+  /** The lighter's flame is at `tip`: whatever it's held to heats up. */
+  private holdFlame(tip: { x: number; y: number }, dt: number): void {
+    const { fires, stains } = useRealism.getState();
+    let target: { id: string; need: number; go: () => void } | null = null;
+    let near = Infinity;
+    for (const e of this.entities.values()) {
+      const { burns, hits, noun } = PROPS[e.rec.kind];
+      if ((!burns && !hits) || fires[e.rec.id]) continue;
+      const at = this.against(hits ? this.spot(e, e.model.tip!) : e.shownP);
+      const d = Math.hypot(at.x - tip.x, at.y - tip.y) - (hits ? 70 : e.model.radius * 75 + 30);
+      if (d > 0 || d > near) continue;
+      near = d;
+      target = {
+        id: e.rec.id, need: 0.35,
+        go: () => {
+          if (hits) return this.takeHit(e);
+          this.light([e.rec.id]);
+          actions.logNote(`set ${noun} on fire`);
+        },
+      };
+    }
+    if (!target) {
+      let top = -1;
+      const { cards, pool } = useGame.getState();
+      for (const g in cards) {
+        const c = cards[g];
+        if (c.zone !== 'battlefield' || c.die || fires[g] || stains[g]?.wet || stains[g]?.burnt || (c.z ?? 0) < top) continue;
+        const { w, h } = this.cardSize(g);
+        if (Math.abs(c.x - tip.x) > w / 2 || Math.abs(c.y - tip.y) > h / 2) continue;
+        top = c.z ?? 0;
+        // Cards take a moment: carrying a lighter past shouldn't do it.
+        target = {
+          id: g, need: 1,
+          go: () => {
+            this.light([g]);
+            actions.logNote(`set ${cardName(pool, g, c.faceDown)} on fire`);
+          },
+        };
+      }
+    }
+    const was = target ? this.heating.get(target.id) ?? 0 : 0;
+    this.heating.clear();
+    if (!target) return;
+    this.heating.set(target.id, was + dt);
+    if (was + dt >= target.need) {
+      this.heating.clear();
+      target.go();
+    }
+  }
+
+  private light(ids: string[]): void {
+    ids.forEach((id) => this.myFires.add(id));
+    ignite(ids);
+  }
+
+  private spread(): void {
+    const { fires, stains } = useRealism.getState();
+    const { cards } = useGame.getState();
+    const caught: string[] = [];
+    for (const id of this.myFires) {
+      if (!fires[id]) {
+        this.myFires.delete(id);
+        continue;
+      }
+      // Only once it's going properly.
+      if (Date.now() - fires[id] < 2500) continue;
+      const e = this.entities.get(id);
+      const x = e ? e.shownP.x * 100 : cards[id]?.x;
+      const y = e ? -e.shownP.y * 100 : cards[id]?.y;
+      if (x == null || y == null) continue;
+      const r = e ? { w: e.model.radius * 120, h: e.model.radius * 120 } : this.cardSize(id);
+      for (const o of this.entities.values()) {
+        if (!PROPS[o.rec.kind].burns || fires[o.rec.id] || Math.random() > 0.3) continue;
+        const reach = o.model.radius * 60;
+        if (Math.abs(o.shownP.x * 100 - x) < r.w / 2 + reach && Math.abs(-o.shownP.y * 100 - y) < r.h / 2 + reach) caught.push(o.rec.id);
+      }
+      for (const g in cards) {
+        const c = cards[g];
+        if (c.zone !== 'battlefield' || c.die || fires[g] || stains[g]?.wet || stains[g]?.burnt || Math.random() > 0.08) continue;
+        const s = this.cardSize(g);
+        if (Math.abs(c.x - x) < (r.w + s.w) / 2 && Math.abs(c.y - y) < (r.h + s.h) / 2) caught.push(g);
+      }
+    }
+    if (caught.length) this.light(caught);
+  }
+
+  /** Something I spilled landed here. */
+  private splashFires(p: THREE.Vector3): void {
+    const { fires } = useRealism.getState();
+    const { cards } = useGame.getState();
+    const wet: string[] = [];
+    for (const id in fires) {
+      const e = this.entities.get(id);
+      const c = cards[id];
+      const x = e ? e.shownP.x : c ? c.x / 100 : Infinity;
+      const y = e ? e.shownP.y : c ? -c.y / 100 : Infinity;
+      if (Math.hypot(p.x - x, p.y - y) < (e ? e.model.radius + 0.4 : 1.7)) wet.push(id);
+    }
+    douse(wet);
+  }
+
+  /** Blacken as it burns, and shrivel. */
+  private char(e: Prop, t: number): void {
+    e.model.object.scale.setScalar(1 - 0.4 * t * t);
+    e.model.object.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+      if (!m?.color) return;
+      m.userData.was ??= m.color.clone();
+      m.color.copy(m.userData.was).lerp(BLACK, Math.min(1, t * 1.5));
+    });
+  }
+
+  /** Fire without the simulation, for machines that can't run it. */
+  private wisp(s: Source): void {
+    if (this.puffs.length > 150) return;
+    const flame = s.heat > 0.3;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.haze, color: flame ? (Math.random() < 0.6 ? '#ff9a2e' : '#ffe27a') : '#cfd3d2', transparent: true, depthWrite: false, depthTest: false, opacity: 0,
+      blending: flame ? THREE.AdditiveBlending : THREE.NormalBlending,
+    }));
+    sprite.position.set(s.x / 100, -s.y / 100, 0.5);
+    sprite.renderOrder = 10;
+    this.scene.add(sprite);
+    const j = () => (Math.random() - 0.5) * 1.2;
+    this.puffs.push({
+      sprite, born: performance.now(), life: flame ? 450 : 2400, flame,
+      v: new THREE.Vector3(j(), j(), 0.5).addScaledVector(this.away, flame ? 3.5 : 1.8),
+    });
   }
 
   private driftPuffs(dt: number, now: number): void {
@@ -1259,17 +1551,23 @@ export class Engine {
       e.rec = { ...e.rec, fill: Math.max(0, fill) };
       props.set(id, e.rec);
     });
+    const worn = (wear: number) => change(() => {
+      e.rec = { ...e.rec, wear, fill: 1 };
+      props.set(id, e.rec);
+    });
     const { group, puff } = PROPS[e.rec.kind];
     const bong = PROPS[e.rec.kind].shape === 'bong';
     useUI.getState().openCtxMenu({
       x, y,
       items: [
-        ...(puff ? [{ label: puff, keepOpen: true, action: () => sendPuff(id) }] : []),
+        ...(puff ? [{ label: puff, keepOpen: true, action: () => this.takeHit(e) }] : []),
+        ...(group === 'smoke' && e.rec.wear > 0 && !vessel && PROPS[e.rec.kind].shape === 'bowl' ? [{ label: 'Pack it again', action: worn(0) }] : []),
+        ...(PROPS[e.rec.kind].burns && useRealism.getState().fires[id] ? [{ label: 'Put it out', action: () => douse([id]) }] : []),
         ...(vessel
           ? [
               { label: bong ? 'Drink the bong water' : 'Take a sip', action: refill(e.rec.fill - 0.15) },
               ...(bong ? [] : [{ label: 'Chug it', action: refill(0) }]),
-              { label: bong ? 'Fresh water' : 'Refill', action: refill(1) },
+              bong ? { label: 'Fresh water', action: worn(0) } : { label: 'Refill', action: refill(1) },
               {
                 label: 'Stand it up',
                 action: change(() => {
@@ -1423,7 +1721,7 @@ export class Engine {
   }
 
   private busy(now: number): boolean {
-    if (now < this.busyUntil || this.hold || this.drops.length || this.flying.length || this.labels.length || this.puffs.length) return true;
+    if (now < this.busyUntil || this.hold || this.drops.length || this.flying.length || this.labels.length || this.puffs.length || this.fire?.lively(now)) return true;
     if (this.fluid?.present && this.fluid.lively(now)) return true;
     for (const e of this.entities.values()) if (e.rec.state !== RESTING || e.echoAt) return true;
     return false;
@@ -1452,6 +1750,7 @@ export class Engine {
       this.stepFluid(now);
       this.checkCards(now);
       this.soakNapkins(now);
+      this.burn(dt, now);
       this.driftPuffs(dt, now);
       this.labels = this.labels.filter((l) => {
         l.sprite.position.z += dt * 0.5;
@@ -1532,6 +1831,7 @@ export class Engine {
     for (const p of this.puffs) p.sprite.material.dispose();
     this.haze.dispose();
     this.fluid?.dispose();
+    this.fire?.dispose();
     this.scene.environment?.dispose();
     this.world.free();
     this.r.dispose();
