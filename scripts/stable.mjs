@@ -1,12 +1,14 @@
 /**
  * A copy of Playmat to play with while the working tree is being changed:
- * http://localhost:5174, built from the last commit, with a room server of its
- * own. It stays put until you press the button in its corner.
+ * http://localhost:5174, with a room server of its own. It stays put until you
+ * press the button at the top, which rebuilds it from the files as they are,
+ * committed or not. If they don't build, it stays on the old one.
  *
  *   npm run stable
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -37,22 +39,42 @@ function startRooms() {
   });
 }
 
-/** Build the last commit off to one side, then swap it in. */
+const PARTS = ['web', 'shared', 'local-server', 'package.json', 'tsconfig.base.json'];
+const hashes = new Map();
+
+/** Every file that goes into a build, as it is on disk now: committed or not,
+ * but nothing that's gitignored. */
+function files() {
+  const out = {};
+  for (const f of git('ls-files', '-coz', '--exclude-standard', '--', ...PARTS).split('\0').filter(Boolean)) {
+    const at = statSync(path.join(ROOT, f), { throwIfNoEntry: false });
+    if (!at?.isFile()) continue;
+    const stamp = `${at.mtimeMs} ${at.size}`;
+    if (hashes.get(f)?.stamp !== stamp) hashes.set(f, { stamp, hash: createHash('sha1').update(readFileSync(path.join(ROOT, f))).digest('hex') });
+    out[f] = hashes.get(f).hash;
+  }
+  return out;
+}
+
+const differing = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((f) => a[f] !== b[f]);
+const forRooms = (f) => /^(shared|local-server)\//.test(f);
+
+/** Build what's in the working tree off to one side, then swap it in. */
 async function update() {
-  const sha = git('rev-parse', 'HEAD');
+  const now = { sha: git('rev-parse', 'HEAD'), files: files() };
   const next = path.join(HOME, 'next');
   rmSync(next, { recursive: true, force: true });
   mkdirSync(path.join(next, 'node_modules/@playmat'), { recursive: true });
-  const tar = path.join(HOME, 'next.tar');
-  git('archive', '-o', tar, sha, 'web', 'shared', 'local-server', 'package.json', 'tsconfig.base.json');
-  await run('tar', ['-xf', tar, '-C', next]);
-  rmSync(tar);
+  for (const f of Object.keys(now.files)) {
+    mkdirSync(path.dirname(path.join(next, f)), { recursive: true });
+    copyFileSync(path.join(ROOT, f), path.join(next, f));
+  }
   // Its own shared code; everything else from the repo's node_modules, above.
   symlinkSync('../../shared', path.join(next, 'node_modules/@playmat/shared'));
   await run(process.execPath, [path.join(ROOT, 'node_modules/vite/bin/vite.js'), 'build'], path.join(next, 'web'));
   const app = path.join(HOME, 'app');
   // Open tables live in the room server's memory: leave it be if it's the same.
-  const same = running && !git('diff', '--name-only', running, sha, '--', 'shared', 'local-server');
+  const same = running && !differing(running.files, now.files).some(forRooms);
   if (same) {
     const fresh = path.join(app, 'web/dist');
     rmSync(fresh, { recursive: true, force: true });
@@ -64,16 +86,19 @@ async function update() {
     renameSync(next, app);
     startRooms();
   }
-  running = sha;
-  console.log(`[stable] ${git('log', '-1', '--format=%h %s', sha)}`);
+  running = now;
+  console.log(`[stable] ${git('log', '-1', '--format=%h %s', now.sha)}${git('status', '--porcelain', '--', ...PARTS) ? ' + uncommitted changes' : ''}`);
 }
 
 const refresh = () => (busy ??= update().finally(() => (busy = null)));
 
 function status() {
+  const changed = differing(running.files, files());
   const latest = git('rev-parse', 'HEAD');
-  const news = latest === running ? [] : git('log', '--format=%s', `${running}..${latest}`).split('\n').filter(Boolean);
-  return { running, news, changed: latest !== running, keepsTables: !git('diff', '--name-only', running, latest, '--', 'shared', 'local-server') };
+  const commits = latest === running.sha ? [] : git('log', '--format=%s', `${running.sha}..${latest}`).split('\n').filter(Boolean);
+  const loose = git('status', '--porcelain', '--', ...PARTS).split('\n').filter(Boolean).length;
+  const news = !changed.length ? [] : [...commits, ...(loose ? [`Uncommitted changes in ${loose} file${loose > 1 ? 's' : ''}`] : [])];
+  return { running: running.sha, news, changed: changed.length > 0, keepsTables: !changed.some(forRooms) };
 }
 
 const BUTTON = `<button id="stable-refresh" style="position:fixed;right:150px;top:7px;z-index:2147483647;font:12px system-ui;padding:5px 10px;border-radius:14px;border:1px solid #555;background:#161616;color:#999;cursor:pointer;opacity:.75"></button>
@@ -84,7 +109,7 @@ const BUTTON = `<button id="stable-refresh" style="position:fixed;right:150px;to
     if (busy) return;
     const s = await fetch('/__stable').then((r) => r.json()).catch(() => null);
     if (busy) return;
-    b.textContent = !s ? 'stable: not running' : s.changed ? '↻ Refresh (' + (s.news.length || 'changed') + (s.news.length ? ' new)' : ')') : '✓ Up to date';
+    b.textContent = !s ? 'stable: not running' : s.changed ? '↻ Refresh' : '✓ Up to date';
     b.style.color = s && s.changed ? '#f0c24b' : '#999';
     b.title = !s ? '' : s.changed ? s.news.join('\\n') + (s.keepsTables ? '' : '\\n\\nThe room server changed too: open tables will be lost.') : s.running.slice(0, 7);
   };

@@ -204,22 +204,25 @@ const HALF_FLIP_MS = 250;
  * turns about its diagonal). The old face turns edge-on, the faces swap where
  * you can't see it, and the new one carries on round. Only ever one face in
  * the DOM: showing both takes a 3D rendering context per card, which .tcard
- * flattens on purpose (styles.css). Returns the face to show right now.
+ * flattens on purpose (styles.css). Returns the face to show right now, and the
+ * `cuts` that go with it.
  */
 function useFlip(
   el: React.RefObject<HTMLElement>,
   side: string | null,
   /** How far .tcard is rotated, in degrees. */
   angle: number,
-  display: MtgCardDisplayData | null
-): MtgCardDisplayData | null {
-  const shown = useRef({ side, display });
+  display: MtgCardDisplayData | null,
+  /** Which side a knife would be cutting. */
+  cuts: string
+): { display: MtgCardDisplayData | null; cuts: string } {
+  const shown = useRef({ side, display, cuts });
   const [, rerender] = useState(0);
   const flipping = useRef(false);
   // Not a flip: the card's data just arrived, or it has only been re-sleeved.
-  if (!flipping.current && (side === shown.current.side || !shown.current.side || !side)) shown.current = { side, display };
-  const latest = useRef({ side, display });
-  latest.current = { side, display };
+  if (!flipping.current && (side === shown.current.side || !shown.current.side || !side)) shown.current = { side, display, cuts };
+  const latest = useRef({ side, display, cuts });
+  latest.current = { side, display, cuts };
   const lastAngle = useRef(angle);
 
   useLayoutEffect(() => {
@@ -263,7 +266,7 @@ function useFlip(
     // Only `side` starts a flip; a flip in progress lands on whatever is latest.
   }, [side, angle]);
 
-  return shown.current.display;
+  return shown.current;
 }
 
 /**
@@ -325,9 +328,9 @@ export const TableCard = memo(function TableCard({
         ? displayDataFor(pool, card.rotIndex, card.faceDown, back)
         : null;
 
-  const sideKey = card.faceDown ? 'back' : sideName((pool && sideShowing(pool, card.rotIndex, false)) || 'front');
+  const sideNow = card.faceDown ? 'back' : sideName((pool && sideShowing(pool, card.rotIndex, false)) || 'front');
   const frame = useRef<HTMLDivElement>(null);
-  const display = useFlip(frame, pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null, angle, faceNow);
+  const { display, cuts: sideKey } = useFlip(frame, pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null, angle, faceNow, sideNow);
   const backFace = backFaceProps(display, undefined, { width: '100%', height: '100%' });
 
   return (
