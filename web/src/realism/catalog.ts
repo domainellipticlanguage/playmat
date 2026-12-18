@@ -1,7 +1,7 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
 export type Shape = 'bottle' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
-  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'bud' | 'cat';
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'bud' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -54,7 +54,7 @@ export interface PropKind {
   /** How far gone a cat is after one go at a puddle of it, 0 to 1; the other
    * way, below 0. */
   proof?: number;
-  group: 'drink' | 'food' | 'smoke' | 'dice' | 'tool' | 'gear' | 'pet';
+  group: 'drink' | 'food' | 'smoke' | 'dice' | 'tool' | 'gear' | 'pet' | 'scrap';
   /** Its menu's way of using it: smoke, or a lighter's flame. */
   puff?: string;
   /** Hits before it's done (or, for a bong, as dirty as it gets). */
@@ -84,6 +84,11 @@ export const PROPS: Record<string, PropKind> = {
   cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food', burns: 11 },
   chip: { label: '🥔 Potato chip', noun: 'a chip', shape: 'chip', group: 'food', burns: 7 },
   pizza: { label: '🍕 Slice of pizza', noun: 'a slice of pizza', shape: 'pizza', group: 'food', burns: 20 },
+  fish: { label: '🐟 Swedish fish', noun: 'a Swedish fish', shape: 'fish', group: 'food', burns: 12 },
+  worm: { label: '🪱 Gummy worm', noun: 'a gummy worm', shape: 'worm', group: 'food', burns: 12 },
+  jelloshot: { label: '🍮 Jello shot', noun: 'a jello shot', shape: 'jelloshot', group: 'drink', proof: 0.3, burns: 9 },
+  jello: { label: '🍮 Jello', noun: 'some jello', shape: 'jello', group: 'scrap', proof: 0.3 },
+  papercup: { label: '🥤 Crushed cup', noun: 'a crushed paper cup', shape: 'papercup', group: 'scrap', burns: 6 },
   joint: { label: '🚬 Joint', noun: 'a joint', shape: 'joint', group: 'smoke', puff: 'Take a hit', hits: 6 },
   bong: { label: '🫧 Bong', noun: 'the bong', shape: 'bong', liquid: 'bongwater', group: 'smoke', puff: 'Take a hit', hits: 7 },
   bowl: { label: '🥣 Bowl', noun: 'a bowl', shape: 'bowl', group: 'smoke', puff: 'Take a hit', hits: 4 },

@@ -1,0 +1,422 @@
+/**
+ * The squishy ones. To physics each is one rigid lump, which is all anybody is
+ * sent; what's here hangs the soft part off that, on each screen for itself.
+ */
+import * as THREE from 'three';
+import { boxHull, mesh, ringHull, solid, type Model } from './models';
+
+/** What's cut or squeezed out of something is the color that was. */
+function seedOf(id: string): number {
+  let h = 2166136261;
+  for (const c of id.split('.')[0]) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return (h ^ (h >>> 13)) >>> 0;
+}
+
+// --- gummy worm -------------------------------------------------------------
+
+const GUMMY = ['#d3121f', '#f2b705', '#1f9a3a', '#f06a0c', '#1d6fd0', '#e0479a'];
+const LINKS = 13;
+const LONG = 3.3;
+const GIRTH = 0.21;
+const RINGS = 150;
+const SIDES = 14;
+
+/** A chain of beads, each tied to its neighbors and drawn, weakly, to where it
+ * would be if the worm lay as it was molded. */
+export class Worm {
+  private readonly rest: THREE.Vector3[] = [];
+  private readonly p: THREE.Vector3[] = [];
+  private readonly was: THREE.Vector3[] = [];
+  private readonly goal: THREE.Vector3[] = [];
+  /** How far apart neighbors are, and every second and third: the last two
+   * are what keep it from folding. */
+  private readonly ties: number[][] = [];
+  private placed = false;
+
+  constructor(private readonly g: THREE.BufferGeometry) {
+    for (let i = 0; i < LINKS; i++) {
+      const t = i / (LINKS - 1) - 0.5;
+      this.rest.push(new THREE.Vector3(t * LONG * 0.97, 1.5 * t * t - 0.125 + 0.12 * Math.sin(t * 7), 0));
+      for (const a of [this.p, this.was, this.goal]) a.push(new THREE.Vector3());
+    }
+    const mid = this.rest.reduce((m, r) => m.add(r), new THREE.Vector3()).divideScalar(LINKS);
+    for (const r of this.rest) r.sub(mid);
+    for (let k = 1; k <= 3; k++) this.ties.push(this.rest.slice(k).map((r, i) => r.distanceTo(this.rest[i])));
+    this.draw(new THREE.Vector3(), new THREE.Quaternion(), this.rest);
+  }
+
+  /** True while it's still wriggling. `grip`: where it's held, from its middle. */
+  step(dt: number, at: THREE.Vector3, q: THREE.Quaternion, grip: THREE.Vector3 | null, glass: { x: number; y: number; z: number; wall: [number, number][]; lip: number } | null): boolean {
+    const { p, was, goal, rest } = this;
+    goal.forEach((g, i) => g.copy(rest[i]).applyQuaternion(q).add(at));
+    if (!this.placed || p[LINKS >> 1].distanceTo(goal[LINKS >> 1]) > 5) {
+      this.placed = true;
+      goal.forEach((g, i) => was[i].copy(p[i].copy(g)));
+    }
+    const pinch = grip ? Math.round(THREE.MathUtils.clamp(grip.x / LONG + 0.5, 0, 1) * (LINKS - 1)) : 0;
+    const steps = Math.min(10, Math.max(1, Math.round(dt * 120)));
+    const d = new THREE.Vector3();
+    let fastest = 0;
+    const speed = p.map(() => new THREE.Vector3());
+    for (let s = 0; s < steps; s++) {
+      for (let i = 0; i < LINKS; i++) {
+        speed[i].copy(p[i]).sub(was[i]).multiplyScalar(0.992);
+        was[i].copy(p[i]);
+      }
+      for (let i = 0; i < LINKS; i++) {
+        // It's dense, dead stuff: the parts drag on each other, so a shake
+        // runs out fast, though the whole still flies.
+        d.copy(speed[Math.max(0, i - 1)]).add(speed[Math.min(LINKS - 1, i + 1)]).multiplyScalar(0.5);
+        p[i].add(d.lerp(speed[i], 0.65));
+        // The same gravity as everything else's.
+        p[i].z -= 160 / 120 ** 2;
+        p[i].lerp(goal[i], grip ? (Math.abs(i - pinch) < 1 ? 0.9 : 0) : 0.06);
+      }
+      const tie = (a: THREE.Vector3, b: THREE.Vector3, want: number, k: number) => {
+        d.copy(b).sub(a);
+        const long = d.length() || 1e-6;
+        d.multiplyScalar(((long - want) / long) * 0.5 * k);
+        a.add(d);
+        b.sub(d);
+      };
+      for (let n = 0; n < 8; n++) {
+        this.ties.forEach((far, k) => far.forEach((want, i) => tie(p[i], p[i + k + 1], want, [1, 0.22, 0.1][k])));
+      }
+      for (let i = 0; i < LINKS; i++) {
+        const b = p[i];
+        if (glass && b.z < glass.lip) {
+          const off = Math.hypot(b.x - glass.x, b.y - glass.y);
+          // It narrows on the way down.
+          const { wall } = glass;
+          let k = 1;
+          while (k < wall.length - 1 && b.z - glass.z > wall[k][1]) k++;
+          const [[r0, z0], [r1, z1]] = [wall[k - 1], wall[k]];
+          const room = Math.max(0.05, r0 + (r1 - r0) * THREE.MathUtils.clamp((b.z - glass.z - z0) / (z1 - z0), 0, 1) - GIRTH - 0.06);
+          if (off > room) b.set(glass.x + ((b.x - glass.x) * room) / off, glass.y + ((b.y - glass.y) * room) / off, b.z);
+          if (b.z < glass.z + wall[0][1] + GIRTH) {
+            b.z = glass.z + wall[0][1] + GIRTH;
+            was[i].lerp(b, 0.45);
+          }
+        }
+        if (b.z < GIRTH && b.z > -1.5 && b.x > 0 && b.x < 24 && b.y < 0 && b.y > -24) {
+          b.z = GIRTH;
+          // Sticky.
+          was[i].lerp(b, 0.45);
+        }
+        fastest = Math.max(fastest, b.distanceTo(was[i]) * 120);
+      }
+    }
+    this.draw(at, q.clone().invert(), p);
+    return fastest > 0.12;
+  }
+
+  /** Let go of: how the lump it hangs off would have to lie to be where the
+   * worm has got to, so that it doesn't jump back. */
+  fit(): { at: THREE.Vector3; yaw: number; v: THREE.Vector3 } {
+    const at = this.p.reduce((m, b) => m.add(b), new THREE.Vector3()).divideScalar(LINKS);
+    const v = this.p.reduce((m, b, i) => m.add(b).sub(this.was[i]), new THREE.Vector3()).multiplyScalar(120 / LINKS);
+    let [sin, cos] = [0, 0];
+    this.p.forEach((b, i) => {
+      const [x, y, r] = [b.x - at.x, b.y - at.y, this.rest[i]];
+      sin += r.x * y - r.y * x;
+      cos += r.x * x + r.y * y;
+    });
+    return { at, yaw: Math.atan2(sin, cos), v };
+  }
+
+  private draw(at: THREE.Vector3, back: THREE.Quaternion, beads: THREE.Vector3[]): void {
+    const curve = new THREE.CatmullRomCurve3(beads.map((b) => b.clone().sub(at).applyQuaternion(back)));
+    const pos = this.g.attributes.position as THREE.BufferAttribute;
+    const side = new THREE.Vector3(0, 1, 0);
+    const c = new THREE.Vector3();
+    const along = new THREE.Vector3();
+    const up = new THREE.Vector3();
+    for (let i = 0; i <= RINGS; i++) {
+      const t = i / RINGS;
+      curve.getPoint(t, c);
+      curve.getTangent(t, along);
+      // Carried from ring to ring, so it doesn't twist.
+      side.addScaledVector(along, -side.dot(along)).normalize();
+      up.crossVectors(along, side);
+      // Round at the ends, thinner toward the tail, and finely ridged but for
+      // its head.
+      const ridge = THREE.MathUtils.smoothstep(t, 0.12, 0.17) * (1 - THREE.MathUtils.smoothstep(t, 0.95, 0.98));
+      const r = GIRTH * Math.sqrt(Math.max(0, 1 - Math.abs(t * 2 - 1) ** 16)) * (1 - 0.22 * t * t) * (1 - ridge * 0.05 * Math.cos(t * Math.PI * 2 * 24) ** 2);
+      for (let j = 0; j < SIDES; j++) {
+        const a = (j / SIDES) * Math.PI * 2;
+        const [x, y] = [Math.cos(a) * r, Math.sin(a) * r];
+        pos.setXYZ(i * SIDES + j, c.x + side.x * x + up.x * y, c.y + side.y * x + up.y * y, c.z + side.z * x + up.z * y);
+      }
+    }
+    pos.needsUpdate = true;
+    this.g.computeVertexNormals();
+    this.g.computeBoundingSphere();
+  }
+}
+
+export function worm(id: string): Model {
+  const seed = seedOf(id);
+  const one = seed % GUMMY.length;
+  const two = (one + 1 + ((seed >>> 8) % (GUMMY.length - 1))) % GUMMY.length;
+  const [a, b] = [new THREE.Color(GUMMY[one]), new THREE.Color(GUMMY[two])];
+  const g = new THREE.BufferGeometry();
+  const colors: number[] = [];
+  const index: number[] = [];
+  for (let i = 0; i <= RINGS; i++) {
+    const c = a.clone().lerp(b, THREE.MathUtils.smoothstep(i / RINGS, 0.4, 0.6));
+    for (let j = 0; j < SIDES; j++) {
+      colors.push(c.r, c.g, c.b);
+      if (i === RINGS) continue;
+      const [k, l] = [i * SIDES + j, i * SIDES + ((j + 1) % SIDES)];
+      index.push(k, l, k + SIDES, l, l + SIDES, k + SIDES);
+    }
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((RINGS + 1) * SIDES * 3), 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  g.setIndex(index);
+  const object = new THREE.Group();
+  const body = mesh(g, solid('#ffffff', 0.34, { vertexColors: true, side: THREE.DoubleSide, envMapIntensity: 0.35, transparent: true, opacity: 0.93 }));
+  body.frustumCulled = false;
+  object.add(body);
+  // Shorter than it looks: the ends give.
+  return { object, worm: new Worm(g), half: GIRTH, radius: 1.6, hulls: [boxHull(0.6, 0.24, 0.2)], density: 0.4, bounce: 0.35, friction: 1 };
+}
+
+// --- jello ------------------------------------------------------------------
+
+const JELLO = ['#d4101e', '#1fa83c', '#f0700a', '#2456d8', '#8a1fb8'];
+const LOW_R = 0.78;
+const TOP_R = 1;
+const TALL = 1.2;
+/** Cuts until a piece is too small to bother with. */
+export const MAX_CUTS = 3;
+export const cutsOf = (wear: number): number => Math.round(wear * 8);
+/** Half the angle of a piece cut so many times. */
+export const halfAngle = (cuts: number): number => Math.PI / 2 ** cuts;
+/** How far a piece's middle is from what was the middle of the whole. */
+export const middle = (h: number): number => ((2 / 3) * TOP_R * 0.9 * Math.sin(h)) / h;
+
+/** A wobble: a spring from side to side, and one up and down. */
+export class Jiggle {
+  readonly lean = new THREE.Vector3();
+  readonly u = { uLean: { value: new THREE.Vector3() }, uSquash: { value: 0 }, uHalf: { value: TALL / 2 } };
+  private readonly v = new THREE.Vector3();
+  private at: THREE.Vector3 | null = null;
+  private readonly speed = new THREE.Vector3();
+
+  /** Knocked: so much sideways (x, y) and down (z). */
+  kick(x: number, y: number, z: number): void {
+    this.v.add(new THREE.Vector3(x, y, z));
+  }
+
+  step(dt: number, p: THREE.Vector3, q: THREE.Quaternion): boolean {
+    if (this.at && dt > 0) {
+      const now = p.clone().sub(this.at).divideScalar(dt).clampLength(0, 60);
+      const d = now.clone().sub(this.speed);
+      this.speed.copy(now);
+      this.kick(-d.x * 0.3, -d.y * 0.3, -d.z * 0.16);
+    }
+    this.at = (this.at ?? new THREE.Vector3()).copy(p);
+    const n = Math.max(1, Math.ceil(dt * 240));
+    for (let i = 0; i < n; i++) {
+      const h = dt / n;
+      this.v.addScaledVector(this.lean, -900 * h).multiplyScalar(Math.exp(-3.2 * h));
+      this.lean.addScaledVector(this.v, h);
+    }
+    const side = Math.hypot(this.lean.x, this.lean.y);
+    if (side > 0.42) [this.lean.x, this.lean.y] = [(this.lean.x * 0.42) / side, (this.lean.y * 0.42) / side];
+    this.lean.z = THREE.MathUtils.clamp(this.lean.z, -0.35, 0.35);
+    this.u.uLean.value.set(this.lean.x, this.lean.y, 0).applyQuaternion(q.clone().invert());
+    this.u.uSquash.value = this.lean.z;
+    // Whichever end is down is the one that stays put.
+    this.u.uHalf.value = (1 - 2 * (q.x ** 2 + q.y ** 2) < 0 ? -1 : 1) * (TALL / 2);
+    return this.lean.length() > 0.004 || this.v.length() > 0.12;
+  }
+}
+
+/** The stuff itself, `cuts` times halved: a round, or a wedge of one, set
+ * about its own middle. Grids all over, for teeth to make marks in. */
+function jelly(id: string, cuts: number, wobble: Jiggle): { parts: THREE.Mesh[]; bite(left: number): void } {
+  const seed = seedOf(id);
+  const color = JELLO[seed % JELLO.length];
+  const m = new THREE.MeshPhysicalMaterial({
+    color, roughness: 0.5, transparent: true, opacity: 0.86, clearcoat: 0.25, clearcoatRoughness: 0.2, side: THREE.DoubleSide,
+    emissive: color, emissiveIntensity: 0.16, envMapIntensity: 0.15,
+  });
+  // It's the paper that burns.
+  m.userData.fireproof = true;
+  m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, wobble.u);
+    s.vertexShader = `uniform vec3 uLean; uniform float uSquash, uHalf;\n${s.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
+      float wh = clamp((position.z + uHalf) / (2.0 * uHalf), 0.0, 1.0);
+      transformed += uLean * wh * (0.4 + 0.6 * wh);
+      transformed.z += uSquash * wh * uHalf * 2.0;
+      transformed.xy *= 1.0 - uSquash * 0.5 * (1.0 - 0.4 * wh);`);
+  };
+  const h = halfAngle(cuts);
+  const off = cuts ? middle(h) : 0;
+  const z = TALL / 2;
+  // Bottom, side, over the edge and across the top.
+  const profile: [number, number][] = [[0, -z], [LOW_R * 0.5, -z], [LOW_R, -z]];
+  for (let i = 1; i <= 10; i++) profile.push([LOW_R + (TOP_R - LOW_R) * (i / 10) * 0.97, -z + (TALL - 0.08) * (i / 10)]);
+  for (let i = 0; i <= 8; i++) profile.push([(TOP_R - 0.07) * (1 - i / 8), z - 0.05 + 0.17 * Math.sin((i / 8) * Math.PI / 2)]);
+  const around = Math.max(10, Math.round(56 / 2 ** cuts));
+  const grids: THREE.BufferGeometry[] = [];
+  const grid = (w: number, t: number, f: (u: number, v: number) => [number, number, number]) => {
+    const g = new THREE.PlaneGeometry(1, 1, w, t);
+    const p = g.attributes.position as THREE.BufferAttribute;
+    for (let j = 0; j <= t; j++) for (let i = 0; i <= w; i++) {
+      const [x, y, zz] = f(i / w, j / t);
+      p.setXYZ(j * (w + 1) + i, x - off, y, zz);
+    }
+    g.computeVertexNormals();
+    g.userData.was = (p.array as Float32Array).slice();
+    grids.push(g);
+  };
+  grid(around, profile.length - 1, (u, v) => {
+    const [r, zz] = profile[Math.round(v * (profile.length - 1))];
+    const a = (u * 2 - 1) * h;
+    return [Math.cos(a) * r, Math.sin(a) * r, zz];
+  });
+  if (cuts) for (const a of [-h, h]) {
+    grid(10, 10, (u, v) => {
+      const r = u * (LOW_R + (TOP_R - 0.05 - LOW_R) * v);
+      return [Math.cos(a) * r, Math.sin(a) * r, -z + v * TALL];
+    });
+  }
+  const sites = (cuts ? [-0.55, 0.6, 0.05].map((k) => k * h) : [0, 2.2, 4.1].map((k) => k + (seed % 63) / 10));
+  return {
+    parts: grids.map((g) => mesh(g, m)),
+    bite(left) {
+      const marks = sites.slice(0, Math.round((1 - left) * 3)).map((a) => new THREE.Vector3(Math.cos(a) * 1.02 - off, Math.sin(a) * 1.02, z * 0.75));
+      const size = cuts > 1 ? 0.38 : 0.56;
+      const v = new THREE.Vector3();
+      for (const g of grids) {
+        const p = g.attributes.position as THREE.BufferAttribute;
+        (p.array as Float32Array).set(g.userData.was as Float32Array);
+        for (const c of marks) {
+          for (let i = 0; i < p.count; i++) {
+            v.fromBufferAttribute(p, i).sub(c);
+            const d = v.length();
+            if (d >= size || d < 1e-4) continue;
+            // Pushed back to the edge of the bite, which is scalloped by teeth.
+            v.multiplyScalar((size * (1 - 0.07 * Math.abs(Math.sin(Math.atan2(v.y, v.x) * 6)))) / d).add(c);
+            p.setXYZ(i, v.x, v.y, Math.max(-z, v.z));
+          }
+        }
+        p.needsUpdate = true;
+        g.computeVertexNormals();
+      }
+    },
+  };
+}
+
+export function jello(id: string, wear: number): Model {
+  const cuts = Math.min(MAX_CUTS, cutsOf(wear));
+  const wobble = new Jiggle();
+  const { parts, bite } = jelly(id, cuts, wobble);
+  const object = new THREE.Group();
+  object.add(...parts);
+  const h = halfAngle(cuts);
+  const off = cuts ? middle(h) : 0;
+  const pts: number[] = [];
+  for (const [r, z] of [[LOW_R, -TALL / 2], [TOP_R, TALL / 2]]) {
+    if (cuts) pts.push(-off, 0, z);
+    for (let i = 0; i <= 10; i++) {
+      const a = (i / 5 - 1) * h;
+      pts.push(Math.cos(a) * r - off, Math.sin(a) * r, z);
+    }
+  }
+  return {
+    object, wobble, bite, layer: 0x0004ffe7, half: TALL / 2, radius: cuts ? Math.max(off, Math.hypot(Math.cos(h) * TOP_R - off, Math.sin(h) * TOP_R), 0.5) + 0.1 : 1.16,
+    hulls: [new Float32Array(pts)], density: 0.9, bounce: 0.25, friction: 0.95,
+  };
+}
+
+const CUP: [number, number][] = [[0, 0.03], [0.82, 0], [0.86, 0.04], [1.09, 1.42], [1.13, 1.45], [1.09, 1.48]];
+
+/** Pleated, the way little ones are. */
+function cupPaper(half: number): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [];
+  for (let k = 1; k < CUP.length; k++) {
+    const n = k === 3 ? 12 : 1;
+    for (let i = 0; i < n; i++) pts.push(new THREE.Vector2(...CUP[k - 1]).lerp(new THREE.Vector2(...CUP[k]), i / n));
+  }
+  pts.push(new THREE.Vector2(...CUP[CUP.length - 1]));
+  const g = new THREE.LatheGeometry(pts, 96).rotateX(Math.PI / 2);
+  const p = g.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const [x, y, z] = [p.getX(i), p.getY(i), p.getZ(i)];
+    const k = z > 0.1 && z < 1.4 ? 1 + 0.018 * Math.sin(Math.atan2(y, x) * 24) : 1;
+    p.setXYZ(i, x * k, y * k, z - half);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+const paper = () => solid('#f1eee6', 0.95, { side: THREE.DoubleSide });
+
+export function jelloshot(id: string): Model {
+  const half = 0.74;
+  const wobble = new Jiggle();
+  const object = new THREE.Group();
+  object.add(mesh(cupPaper(half), paper()));
+  const inside = new THREE.Group();
+  inside.add(...jelly(id, 0, wobble).parts);
+  inside.position.z = 0.08 + TALL / 2 - half;
+  inside.scale.set(1.02, 1.02, 1);
+  object.add(inside);
+  const sits = inside.position.z;
+  const filled = (left: number, slid: number) => {
+    inside.visible = left > 0.5;
+    inside.position.z = sits + slid;
+  };
+  return { object, wobble, filled, layer: 0x0010fff3, half, radius: 1.34, hulls: [ringHull(CUP.slice(1), half)], density: 0.7, bounce: 0.15, friction: 0.8 };
+}
+
+/** What's left of the cup, once it has been squeezed. */
+export function papercup(id: string): Model {
+  const g = cupPaper(0.74);
+  const p = g.attributes.position as THREE.BufferAttribute;
+  const s = seedOf(id) % 100;
+  for (let i = 0; i < p.count; i++) {
+    const [x, y, z] = [p.getX(i), p.getY(i), p.getZ(i)];
+    const fold = (f: number, o: number) => Math.abs(((((x * 0.8 + z * 1.1) * f + y * 0.6 * f + o + s) % 2) + 2) % 2 - 1) - 0.5;
+    // On its side, pinched flat across the middle, and creased.
+    const flat = 0.3 + 0.16 * Math.abs(z);
+    p.setXYZ(i, z * 1.02 + fold(2.3, 0) * 0.16, x * 1.12 + fold(1.7, 0.7) * 0.2, y * flat + fold(2.9, 1.3) * 0.17);
+  }
+  // Creases are sharp.
+  const flatShaded = g.toNonIndexed();
+  g.dispose();
+  flatShaded.computeVertexNormals();
+  const object = new THREE.Group();
+  object.add(mesh(flatShaded, paper()));
+  return { object, half: 0.34, radius: 1.35, hulls: [boxHull(0.7, 1, 0.32)], density: 0.08, bounce: 0.2, friction: 0.8 };
+}
+
+// --- swedish fish -----------------------------------------------------------
+
+export function fish(): Model {
+  const s = new THREE.Shape();
+  s.moveTo(-1.02, 0);
+  s.bezierCurveTo(-0.8, 0.42, -0.2, 0.56, 0.22, 0.34);
+  s.bezierCurveTo(0.42, 0.24, 0.52, 0.14, 0.6, 0.13);
+  s.bezierCurveTo(0.72, 0.2, 0.86, 0.42, 1.04, 0.46);
+  s.bezierCurveTo(0.96, 0.2, 0.96, -0.2, 1.04, -0.46);
+  s.bezierCurveTo(0.86, -0.42, 0.72, -0.2, 0.6, -0.13);
+  s.bezierCurveTo(0.52, -0.14, 0.42, -0.24, 0.22, -0.34);
+  s.bezierCurveTo(-0.2, -0.56, -0.8, -0.42, -1.02, 0);
+  const g = new THREE.ExtrudeGeometry(s, { depth: 0.12, bevelThickness: 0.11, bevelSize: 0.09, bevelSegments: 5, curveSegments: 14 }).translate(0, 0, -0.06);
+  const red = solid('#a30012', 0.7, { emissive: '#7a0410', emissiveIntensity: 0.25, envMapIntensity: 0.15 });
+  const object = new THREE.Group();
+  object.add(mesh(g, red));
+  // Molded in: gill, scales, tail and eye, on both faces.
+  for (const z of [0.165, -0.165]) {
+    const line = (x: number, y: number, r: number, from: number, arc: number) =>
+      object.add(mesh(new THREE.TorusGeometry(r, 0.022, 6, 14, arc).rotateZ(from).translate(x, y, z), red, false));
+    line(-0.78, 0, 0.36, -0.75, 1.5);
+    for (const [x, y] of [[-0.24, 0.17], [-0.24, -0.17], [0.02, 0], [0.02, 0.27], [0.02, -0.27], [0.28, 0.13], [0.28, -0.13]]) line(x - 0.12, y, 0.14, -0.9, 1.8);
+    object.add(mesh(new THREE.SphereGeometry(0.065, 12, 8).scale(1, 1, 0.5).translate(-0.72, 0.14, z), red, false));
+  }
+  return { object, half: 0.18, radius: 1.15, hulls: [boxHull(0.95, 0.4, 0.17)], density: 0.4, bounce: 0.3, friction: 0.9 };
+}

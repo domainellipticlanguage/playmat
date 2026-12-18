@@ -209,8 +209,8 @@ await shot(ann, 'carved');
 await R(ann, (s) => s.removeProps([...s.props.values()].filter((p) => p.kind === 'knife').map((p) => p.id)));
 
 // --- dice ---
-await ann.getByRole('button', { name: '🍺 ▾' }).click();
-await ann.locator('.ctx-menu .item', { hasText: 'Throw a d20' }).click();
+await ann.getByRole('button', { name: 'Dice ▾' }).click();
+await ann.locator('.ctx-menu .item', { hasText: 'Roll a d20' }).click();
 const rolled = await until(() => bob.evaluate(() => window.__game.getState().log.map((l) => l.text).find((t) => /threw a d20/.test(t))), 20_000);
 check('a thrown d20 is read out to everyone', !!rolled, rolled);
 console.log(`    “${rolled}”`);
@@ -509,6 +509,107 @@ check('…until it has burned off, and the glass is still there', await until(as
   check('dice that fall off are put back where they stay', !(await rolling()) && JSON.stringify(first) === JSON.stringify(await where(heap)) && first.every(([x]) => x < 2200), [first, await where(heap)]);
   await wipe(heap);
 }
+// Where on screen a prop (or its tip) appears, from up here.
+const engineOf = (page) => page.evaluate(async () => {
+  const { Engine } = await import('/src/realism/engine.ts');
+  if (Engine.prototype.seen) return;
+  const was = Engine.prototype.draw;
+  Engine.prototype.seen = true;
+  Engine.prototype.draw = function () { window.__engine = this; return was.call(this); };
+});
+const looks = async (page, kind, tip = false) => page.evaluate(([kind, tip]) => {
+  const g = window.__engine;
+  const e = [...g.entities.values()].find((o) => o.rec.kind === kind);
+  const p = g.against(tip ? g.spot(e, e.model.tip) : e.shownP);
+  return [p.x, p.y];
+}, [kind, tip]);
+await engineOf(ann);
+// Jello: crushed out of its cup, cut, and bitten. And a worm.
+{
+  const kinds = async (page, kind) => (await propsOf(page)).filter((p) => p.kind === kind);
+  await R(ann, (s) => { s.clearTable(); s.spawn('jelloshot', { x: 1200, y: 1300 }); s.spawn('worm', { x: 800, y: 1300 }); s.spawn('fish', { x: 800, y: 1600 }); });
+  await ann.waitForTimeout(1800);
+  await shot(ann, 'jelloshot');
+  const spot = async (kind) => { const { p } = (await kinds(ann, kind))[0]; return [p[0] * 100, -p[1] * 100]; };
+  let q = await toScreen(ann, ...(await spot('jelloshot')));
+  await ann.mouse.click(q.x, q.y, { button: 'right' });
+  await ann.getByText('Crush the cup').click();
+  check('a jello shot is squeezed out of its cup, on both screens', await until(async () => (await kinds(bob, 'jello')).length === 1 && (await kinds(bob, 'papercup')).length === 1 && !(await kinds(bob, 'jelloshot')).length));
+  await ann.waitForTimeout(1500);
+  await R(ann, (s) => s.spawn('knife', { x: 1700, y: 1700 }));
+  await ann.waitForTimeout(1500);
+  // The point leads the hand, so find out by how much: sweep across in rows.
+  const [jx, jy] = await spot('jello');
+  q = await toScreen(ann, ...(await spot('knife')));
+  await ann.mouse.move(q.x, q.y);
+  await ann.mouse.down();
+  for (let i = 0; i < 8 && (await kinds(ann, 'jello')).length < 2; i++) {
+    for (const x of i % 2 ? [jx + 400, jx - 250] : [jx - 250, jx + 400]) {
+      q = await toScreen(ann, x, jy + 30 + i * 35);
+      await ann.mouse.move(q.x, q.y, { steps: 25 });
+    }
+    await ann.waitForTimeout(150);
+  }
+  await ann.mouse.up();
+  check('a knife cuts jello in two', await until(async () => (await kinds(bob, 'jello')).length >= 2), await kinds(ann, 'jello'));
+  await R(ann, (s) => s.removeProps([...s.props.values()].filter((p) => p.kind === 'knife').map((p) => p.id)));
+  await ann.waitForTimeout(1500);
+  q = await toScreen(ann, ...(await spot('jello')));
+  await ann.mouse.click(q.x, q.y, { button: 'right' });
+  await ann.getByText('Take a bite').click();
+  await ann.keyboard.press('Escape');
+  check('…and a bite shows on both screens', await until(async () => (await kinds(bob, 'jello')).some((p) => p.fill < 0.8)), await kinds(bob, 'jello'));
+  await shot(ann, 'jello');
+  // Dumped out: the wheel turns it over in the hand.
+  await R(ann, (s) => s.spawn('jelloshot', { x: 1700, y: 1200 }));
+  await ann.waitForTimeout(1500);
+  const before = (await kinds(ann, 'jello')).length;
+  q = await toScreen(ann, ...(await looks(ann, 'jelloshot')));
+  await ann.mouse.move(q.x, q.y);
+  await ann.mouse.down();
+  await ann.mouse.move(q.x + 40, q.y - 40, { steps: 6 });
+  for (let i = 0; i < 14; i++) { await ann.mouse.wheel(0, 100); await ann.waitForTimeout(80); }
+  check('a jello shot turned over falls out of its cup', await until(async () => (await kinds(bob, 'jello')).length === before + 1 && (await kinds(bob, 'jelloshot')).some((p) => p.fill === 0), 6000), [await kinds(ann, 'jelloshot'), before]);
+  await shot(ann, 'dumped');
+  await ann.mouse.move(q.x + 40, q.y + 120, { steps: 10 });
+  await ann.waitForTimeout(400);
+  await ann.mouse.up();
+  await ann.waitForTimeout(1500);
+  await shot(ann, 'dumped2');
+  q = await toScreen(ann, ...(await spot('worm')));
+  await ann.mouse.move(q.x, q.y);
+  await ann.mouse.down();
+  const w = await toScreen(ann, 1200, 1000);
+  await ann.mouse.move(w.x, w.y, { steps: 15 });
+  await shot(ann, 'worm');
+  await ann.mouse.up();
+  await until(async () => (await propsOf(ann)).every((p) => p.state === 1));
+  check('soft things settle', (await propsOf(ann)).every((p) => p.state === 1 && p.p[2] > 0), await propsOf(ann));
+}
+// Into a cup and out again, without taking the cup along.
+for (const kind of ['worm', 'pong']) {
+  const one = async (k) => (await propsOf(ann)).find((p) => p.kind === k);
+  const point = async (p, dy = 0) => toScreen(ann, p[0] * 100, -p[1] * 100).then((q) => ({ x: q.x, y: q.y - dy }));
+  const carry = async (from, to) => {
+    await ann.mouse.move(from.x, from.y);
+    await ann.mouse.down();
+    await ann.mouse.move(to.x, to.y, { steps: 15 });
+    await ann.waitForTimeout(600);
+    await ann.mouse.up();
+    await ann.waitForTimeout(2500);
+  };
+  await R(ann, (s, _v, _g, kind) => { s.clearTable(); s.spawn('solo', { x: 1200, y: 1200 }); s.spawn(kind, { x: 1200, y: 1700 }); }, kind);
+  await ann.waitForTimeout(2000);
+  const cup = (await one('solo')).p;
+  await carry(await point((await one(kind)).p), await point(cup, 8));
+  const inCup = await one(kind);
+  const was = Math.hypot(inCup.p[0] - cup[0], inCup.p[1] - cup[1]);
+  await shot(ann, `${kind}-in`);
+  await carry(await toScreen(ann, ...(await looks(ann, kind))), await toScreen(ann, 1700, 1700));
+  const [out, after] = [await one(kind), await one('solo')];
+  const went = Math.hypot(out.p[0] - cup[0], out.p[1] - cup[1]);
+  check(`a ${kind} goes in a cup and comes out of it`, was < 1.6 && went > 3 && Math.hypot(after.p[0] - cup[0], after.p[1] - cup[1]) < 1 && after.p[2] < 2.6, { was, went, cup, after: after.p });
+}
 // Spill some, then light the spill.
 await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('rum', { x: 1200, y: 1200 }); });
 await ann.waitForTimeout(1500);
@@ -527,8 +628,13 @@ await ann.waitForTimeout(1500);
   // All over, until it takes.
   const lit = async () => (await state(bob)).fires.some((id) => id.startsWith('spill:'));
   let took = false;
+  let hand = [l[0] * 100, -l[1] * 100];
   for (let i = 0; i < 25 && !took; i++) {
-    q = await toScreen(ann, 1050 + (i % 5) * 150, 1150 + Math.floor(i / 5) * 130);
+    const [tx, ty] = await looks(ann, 'lighter', true);
+    const to = await ann.evaluate((i) => { const ps = window.__engine.puddles; const p = ps[i % ps.length]; return p && [p.x, p.y]; }, i >> 1);
+    if (!to) break;
+    hand = [hand[0] + to[0] - tx, hand[1] + to[1] - ty];
+    q = await toScreen(ann, ...hand);
     await ann.mouse.move(q.x, q.y, { steps: 5 });
     await ann.waitForTimeout(650);
     took = await lit();

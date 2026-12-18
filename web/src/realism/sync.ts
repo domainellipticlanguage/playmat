@@ -225,6 +225,17 @@ export function spawn(kind: string, at: { x: number; y: number }, throwing = { x
   sendProps([rec]);
 }
 
+/** Put down what something else has turned into, right where that is. */
+export function place(made: Pick<PropRec, 'id' | 'kind' | 'fill' | 'wear' | 'p' | 'q' | 'v'>[]): void {
+  if (!seated()) return;
+  const over = props.size + made.length - MAX_PROPS;
+  if (over > 0) removeProps([...props.keys()].slice(0, over));
+  const recs = made.map((m): PropRec => ({ ...m, claim: 1, n: 2, by: TAB, state: MOVING }));
+  for (const r of recs) props.set(r.id, r);
+  engineHooks.props?.(recs.map((r) => r.id));
+  sendProps(recs);
+}
+
 function dropProps(ids: string[]): void {
   for (const id of ids) {
     props.delete(id);

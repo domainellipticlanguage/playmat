@@ -7,7 +7,7 @@
  */
 import { useGame } from '../store';
 
-export type Noise = 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic' | 'scratch' | 'pong';
+export type Noise = 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic' | 'scratch' | 'pong' | 'squish';
 
 interface Ring {
   /** Pitch of the lowest partial, and the rest as multiples of it. */
@@ -147,6 +147,11 @@ export function render(ctx: BaseAudioContext, to: AudioNode, what: Noise, power:
     burst(ctx, to, at + 0.03, 'bandpass', 1300 * vary(0.3), 1, 0.07 * power, 0.035, 0.012);
     const hz = 560 * vary(0.4);
     if (Math.random() < 0.7) tone(ctx, to, at + 0.075 * vary(0.4), hz, 0.045 * power, 0.045, hz * 1.5);
+  } else if (what === 'squish') {
+    const hz = 210 * vary(0.3);
+    tone(ctx, to, at, hz, 0.2 * power, 0.09, hz * 0.5);
+    burst(ctx, to, at, 'bandpass', 900 * vary(0.3), 1.2, 0.28 * power, 0.07, 0.012);
+    burst(ctx, to, at + 0.05, 'lowpass', 500, 0.8, 0.2 * power, 0.05, 0.015);
   } else if (what === 'hic') {
     const hz = 520 * vary(0.2);
     tone(ctx, to, at, hz, 0.22 * power, 0.07, hz * 2.1);

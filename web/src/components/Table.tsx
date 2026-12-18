@@ -237,6 +237,7 @@ export function Table() {
   };
   const diceItems = [
     { label: 'Roll a d6', action: () => tableRoll(6) },
+    { label: 'Roll a d10', action: () => tableRoll(10) },
     { label: 'Roll a d20', action: () => tableRoll(20) },
     {
       label: 'Roll a dN…',

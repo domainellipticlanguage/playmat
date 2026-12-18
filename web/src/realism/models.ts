@@ -4,6 +4,7 @@
  * at mid-height.
  */
 import * as THREE from 'three';
+import { fish, jello, jelloshot, papercup, worm, type Jiggle, type Worm } from './soft';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildCat, type CatRig } from './cat';
 import { LIQUIDS, PROPS, type Shape } from './catalog';
@@ -62,6 +63,15 @@ export interface Model {
   /** Napkin: the sheet, whose vertex colors are what it has soaked up. */
   paper?: THREE.BufferGeometry;
   cat?: CatRig;
+  /** The squishy ones' soft parts (see soft.ts). */
+  worm?: Worm;
+  wobble?: Jiggle;
+  /** Jello: show this much of it left. */
+  bite?(left: number): void;
+  /** A jello shot: whether it's still in there, and how far it has slid out. */
+  filled?(left: number, slid: number): void;
+  /** Collision groups, if it passes through anything. */
+  layer?: number;
   /** Dice: the value on each face and which way that face points. */
   faces?: { value: number; normal: THREE.Vector3; up: THREE.Vector3 }[];
 }
@@ -69,7 +79,7 @@ export interface Model {
 const lathe = (p: Profile, half: number, seg = 40) =>
   new THREE.LatheGeometry(p.map(([r, z]) => new THREE.Vector2(r, z - half)), seg).rotateX(Math.PI / 2);
 
-function ringHull(p: Profile, half: number): Float32Array {
+export function ringHull(p: Profile, half: number): Float32Array {
   const out: number[] = [];
   for (const [r, z] of p) {
     for (let i = 0; i < 16; i++) {
@@ -147,6 +157,8 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
       froth: { value: 1 },
       /** Water: how see-through, and how hard it's bubbling. */
       solid: { value: 1 }, boil: { value: 0 }, time: { value: 0 },
+      /** 1: hardly any head, only islands of it. */
+      flat_: { value: 0 },
     },
     vertexShader: `
       varying vec3 vP; varying vec3 vN;
@@ -156,7 +168,7 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: `
-      uniform vec3 up, body, foam; uniform float level, head, froth, solid, boil, time;
+      uniform vec3 up, body, foam; uniform float level, head, froth, solid, boil, time, flat_;
       varying vec3 vP; varying vec3 vN;
       void main() {
         float depth = level - dot(vP, up);
@@ -164,7 +176,11 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
         bool top = !gl_FrontFacing;
         float bubbles = sin(vP.x * 31.0) * sin(vP.y * 29.0) * sin(vP.z * 27.0);
         vec3 c;
-        if (top) c = mix(body * 1.1, foam * (0.86 + 0.05 * bubbles), froth);
+        if (top) {
+          vec2 w = vP.xy * 2.3 + 0.7 * sin(vP.yx * 3.1);
+          float isle = smoothstep(0.35, 0.8, 0.5 * (sin(w.x * 1.7 + 1.0) * sin(w.y * 1.3) + sin(w.x * 0.9 - w.y * 1.9)) + 0.12 * bubbles);
+          c = mix(body * 1.1, foam * (0.86 + 0.05 * bubbles), froth * mix(1.0, isle * 0.75, flat_));
+        }
         else {
           vec3 n = normalize(vN);
           vec3 eye = normalize(cameraPosition - vP);
@@ -327,6 +343,8 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       liquidMat.depthWrite = false;
       liquidMat.uniforms.solid.value = shape === 'tumbler' ? 0.93 : 0.55;
     }
+    // From a keg, into plastic: you look down on beer, not on a head.
+    if (shape === 'solo') liquidMat.uniforms.flat_.value = 1;
     object.add(mesh(lathe(inner, half), liquidMat, false));
   }
 
@@ -1009,7 +1027,7 @@ function knife(): Model {
   object.add(mesh(at(0.05, 0), steel('#a9b0b6', 0.3)));
   object.add(mesh(at(0.09, 0.14), steel('#7d848b', 0.42)));
   return {
-    object, tip: new THREE.Vector3(2.15, -0.04, 0), half: 0.18, radius: 2.1,
+    object, tip: new THREE.Vector3(2.15, -0.04, 0), layer: 0x0008fffb, half: 0.18, radius: 2.1,
     hulls: [boxHull(1.1, 0.27, 0.18).map((v, i) => (i % 3 ? v : v - 1.1)), boxHull(1.0, 0.22, 0.05).map((v, i) => (i % 3 ? v : v + 1.05))],
     density: 2.5, bounce: 0.15, friction: 0.5,
   };
@@ -1083,11 +1101,15 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, grinder, bud };
+const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, bud };
 
 /** `id`: which cat. */
-export function buildModel(kind: string, id = ''): Model {
+export function buildModel(kind: string, id = '', wear = 0): Model {
   const { shape } = PROPS[kind];
+  if (shape === 'worm') return worm(id);
+  if (shape === 'jello') return jello(id, wear);
+  if (shape === 'jelloshot') return jelloshot(id);
+  if (shape === 'papercup') return papercup(id);
   if (shape === 'cat') return buildCat(id);
   return FOOD[shape]?.() ?? vessel(shape as keyof typeof PROFILES, kind);
 }

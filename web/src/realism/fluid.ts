@@ -427,7 +427,11 @@ export class Fluid {
     this.showMat.uniforms.eye.value.set(x, y, z);
   }
 
+  /** Told when there's none left. */
+  onClear?: () => void;
+
   clear(): void {
+    this.onClear?.();
     const before = this.r.getRenderTarget();
     for (const t of [...this.depth, ...this.flow]) {
       this.r.setRenderTarget(t);
