@@ -136,9 +136,6 @@ check('the other player sees the card get wet', await until(() => bob.locator('[
 await ann.waitForTimeout(3000);
 await shot(ann, '3-puddle');
 await shot(bob, '3-puddle-bob');
-const beads = (page) => page.evaluate(() => document.querySelector('[data-guid=tokA] .beads:not(.rolling)')?.style.getPropertyValue('--drop') ?? null);
-const drop = [await beads(ann), await beads(bob)];
-check('…with drops of beer on it, the same on both screens', !!drop[0] && drop[0] === drop[1] && !/255, ?255, ?255/.test(drop[0]), drop);
 
 // --- throw a card off the table ---
 const before = await ann.evaluate(() => window.__game.getState().cards.tokB);
@@ -680,6 +677,26 @@ for (const kind of ['worm', 'pong']) {
 // A cat and a ball.
 await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('cat', { x: 1200, y: 1200 }); s.spawn('pong', { x: 1500, y: 1400 }); });
 check('a cat plays with a ping pong ball', await until(() => ann.evaluate(() => [...window.__engine.entities.values()].some((e) => e.whim?.bats >= 2 && window.__engine.entities.get(e.whim.prey)?.model.ball)), 60_000), await propsOf(ann));
+// Fish beats ball.
+await R(ann, (s) => s.spawn('fish', { x: 600, y: 600 }));
+check('…until there is a fish', await until(async () => !(await propsOf(ann)).some((p) => p.kind === 'fish'), 20_000), await propsOf(ann));
+// A worm in a drink swells, and then everything comes to rest.
+await R(ann, (s) => {
+  s.clearTable();
+  s.spawn('pils', { x: 900, y: 1200 });
+});
+await ann.waitForTimeout(1500);
+await R(ann, (s) => s.place([{ id: 'soaker', kind: 'worm', fill: 0.15, wear: 0, p: [9, -12, 4], q: [0, 0, 0, 1], v: [0, 0, 0] }]));
+check('a gummy worm soaks up beer', await until(async () => (await propsOf(bob)).find((p) => p.id === 'soaker')?.fill === 0 && (await propsOf(bob)).find((p) => p.kind === 'pils').fill < 0.99, 20_000), await propsOf(bob));
+check('…and the engine goes to sleep, bubbles and all', await until(() => ann.evaluate(async () => {
+  const e = window.__engine;
+  let n = 0;
+  const { draw } = e;
+  e.draw = function () { n++; return draw.call(this); };
+  await new Promise((r) => setTimeout(r, 1000));
+  delete e.draw;
+  return n < 5;
+}), 70_000));
 // Drinks flung with the table don't come down on it.
 await R(ann, (s) => { s.clearTable(); s.dryEverything(); for (const x of [700, 1000, 1300, 1600]) s.spawn('energy', { x, y: 1200 }); });
 await ann.waitForTimeout(2000);

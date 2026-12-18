@@ -124,15 +124,20 @@ const MOVE = `
 const SHOW = `
   precision highp float; varying vec2 vUv; uniform sampler2D depth; uniform vec2 px; uniform vec3 eye; varying vec3 vP;
   uniform vec4 fizz[${MAX_FIZZ}]; uniform int nFizz; uniform float time;
-  // Bubbles that swell, burst, and come up again somewhere else.
-  float bubbles(vec2 p, float rate) {
-    vec2 id = floor(p);
-    float r = fract(sin(dot(id, vec2(127.1, 311.7))) * 43758.5);
-    float t = time * rate * (0.6 + r) + r * 9.0;
-    vec2 o = fract(sin(vec2(dot(id, vec2(269.5, 183.3)), dot(id, vec2(113.5, 271.9))) + floor(t) * 1.7) * 43758.5);
-    float size = 0.32 * sqrt(fract(t)) * (0.5 + 0.5 * o.x);
-    float d = length(fract(p) - 0.5 - (o - 0.5) * 0.4);
-    return smoothstep(size, size * 0.75, d) * (0.35 + 0.65 * smoothstep(size * 0.35, size * 0.85, d)) * step(0.25, o.y);
+  // Specks that come up, burst, and come up again somewhere else: anywhere at
+  // all, so look next door too. Kept to their own squares, they'd show a grid.
+  float bubbles(vec2 p, float rate, float many) {
+    float wide = fwidth(p.x) + fwidth(p.y);
+    float sum = 0.0;
+    for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
+      vec2 id = floor(p) + vec2(i, j);
+      float r = fract(sin(dot(id, vec2(127.1, 311.7))) * 43758.5);
+      float t = time * rate * (0.5 + r) + r * 9.0;
+      vec3 o = fract(sin(vec3(dot(id, vec2(269.5, 183.3)), dot(id, vec2(113.5, 271.9)), dot(id, vec2(71.7, 419.2))) + floor(t) * 1.7) * 43758.5);
+      float size = 0.1 + 0.14 * o.x * o.y;
+      sum += step(o.z, many) * smoothstep(size + wide * 0.4, size * 0.3, distance(p, id + o.xy)) * (1.0 - 0.7 * fract(t));
+    }
+    return min(sum, 1.0);
   }
   void main() {
     vec4 s = texture2D(depth, vUv);
@@ -169,7 +174,12 @@ const SHOW = `
     }
     if (white > 0.0) {
       vec2 p = vUv * ${TABLE.toFixed(1)};
-      white = min(1.0, bubbles(p / 17.0, 1.2) + bubbles(p / 10.0 + 31.0, 1.8)) * sqrt(white) * 0.6;
+      // It gathers in patches, and along the edge, and those go last.
+      vec2 w = p / 46.0;
+      float patch_ = 0.5 + 0.5 * sin(w.x + 1.7 * sin(w.y * 0.8 + 1.0)) * sin(w.y * 1.2 + 1.4 * sin(w.x * 0.7));
+      float edge = 1.0 - smoothstep(0.3, 1.0, soft);
+      float foam = smoothstep(1.0 - white, 1.5 - white, max(patch_ * 0.85, edge));
+      white = min(1.0, foam * 0.16 + (bubbles(p / 14.0, 1.5, 0.05 + 0.5 * foam) + 0.7 * bubbles(p / 8.5 + 31.3, 2.2, 0.04 + 0.5 * foam)) * 0.6) * smoothstep(0.0, 0.35, white);
       c = mix(c, vec3(0.95), white);
     }
     gl_FragColor = vec4(c, clamp(max(max(alpha + shade * 0.4, white), max(gloss.r, 0.0)), 0.0, 1.0)) * cover;

@@ -57,7 +57,7 @@ export interface Model {
   /** The bit that glows when somebody takes a hit. */
   ember?: THREE.MeshStandardMaterial;
   /** Joint: where the paper ends, and burning it back to somewhere. */
-  paperwork?: { end: number; burn(to: number, wear: number): void };
+  paperwork?: { end: number; burn(to: number): void };
   /** Bong: the smoke in the chamber. */
   chamber?: THREE.MeshBasicMaterial;
   /** Napkin: the sheet, whose vertex colors are what it has soaked up. */
@@ -161,18 +161,26 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
       flat_: { value: 0 },
       /** Carbonation: how much of it shows. `time` is how far it has risen. */
       fizz: { value: 0 },
+      /** How wide the glass is where the surface is. */
+      rim: { value: 1 },
     },
     vertexShader: `
-      varying vec3 vP; varying vec3 vN; varying vec3 vO;
+      uniform vec3 up; uniform float level;
+      varying vec3 vP; varying vec3 vN; varying vec3 vO; varying vec3 vEye; varying vec3 vUp; varying float vLevel;
       void main() {
         vO = position;
         vec4 w = modelMatrix * vec4(position, 1.0);
+        // The eye and the surface, as the glass sees them.
+        vec3 from = modelMatrix[3].xyz;
+        vEye = (cameraPosition - from) * mat3(modelMatrix);
+        vUp = up * mat3(modelMatrix);
+        vLevel = level - dot(from, up);
         vP = w.xyz; vN = mat3(modelMatrix) * normal;
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: `
-      uniform vec3 up, body, foam; uniform float level, head, froth, solid, boil, time, flat_, fizz;
-      varying vec3 vP; varying vec3 vN; varying vec3 vO;
+      uniform vec3 up, body, foam; uniform float level, head, froth, solid, boil, time, flat_, fizz, rim;
+      varying vec3 vP; varying vec3 vN; varying vec3 vO; varying vec3 vEye; varying vec3 vUp; varying float vLevel;
       void main() {
         float depth = level - dot(vP, up);
         if (depth < 0.0) discard;
@@ -210,30 +218,48 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
           c += boil * 0.4 * min(b, 1.0);
         }
         float bead = 0.0;
-        if (fizz > 0.0) {
-          // Up the inside of the glass in strings; at the surface, popping.
+        // Under a head of foam there's nothing to see from above.
+        bool capped = head > 0.0 && flat_ < 0.5;
+        if (fizz > 0.0 && top && !capped) {
+          // What's seen here is the far wall; the surface is where the line of
+          // sight crosses it. A collar of fine bubbles around the rim, and a few
+          // that come up in the middle, popping as fast as they come.
+          vec3 d = vO - vEye;
+          vec3 at = vEye + d * ((vLevel - dot(vEye, vUp)) / dot(d, vUp));
+          float collar = smoothstep(rim - 0.3, rim - 0.04, length(at.xy));
           for (int k = 0; k < 2; k++) {
-            float n = k == 0 ? 5.0 : 8.5;
-            vec2 at = top ? vO.xy * n : vec2((atan(vO.y, vO.x) + 3.14159) / 6.28319 * floor(n * 7.0), vO.z * n * 0.6);
-            vec2 r = fract(sin(vec2(dot(floor(top ? at : at.xx), vec2(127.1, 311.7)), dot(floor(top ? at : at.xx), vec2(269.5, 183.3)) + float(k))) * 43758.5);
-            vec2 q;
-            float size = 0.16 + 0.14 * r.y;
-            if (top) {
-              size *= 1.5 * fract(time * (0.6 + r.x) + r.y);
-              q = fract(at) - 0.5 - (r - 0.5) * 0.4;
-            } else {
-              float z = at.y - time * (1.6 + r.x * 1.6) + r.y * 7.0;
-              float one = fract(sin(floor(z) * 12.9898 + r.x * 78.233) * 43758.5);
-              size *= step(0.3, one);
-              q = vec2(fract(at.x) - 0.5 - (r.x - 0.5) * 0.4, fract(z) - 0.5 + (one - 0.5) * 0.4);
+            float cell = k == 0 ? 0.13 : 0.085;
+            vec2 p = at.xy / cell;
+            for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
+              vec2 id = floor(p) + vec2(i, j);
+              float r = fract(sin(dot(id, vec2(127.1, 311.7)) + float(k)) * 43758.5);
+              float t = time * (0.5 + r) + r * 9.0;
+              vec3 o = fract(sin(vec3(dot(id, vec2(269.5, 183.3)), dot(id, vec2(113.5, 271.9)), dot(id, vec2(71.7, 419.2))) + floor(t) * 1.7) * 43758.5);
+              float size = 0.13 + 0.1 * o.x;
+              bead += step(o.z, mix(0.05, 0.6, collar)) * smoothstep(size, size * 0.4, distance(p, id + o.xy)) * (1.0 - fract(t) * 0.5);
             }
-            float d = length(q);
-            bead += step(0.3, r.y) * smoothstep(size, size * 0.7, d) * (0.45 + 0.55 * smoothstep(size * 0.3, size * 0.85, d));
           }
+          c += 0.4 * min(bead, 1.0) * fizz;
+        } else if (fizz > 0.0 && !top && depth > head * froth * (1.0 - flat_)) {
+          // Strings of specks, each from its own spot on the glass.
+          float r = length(vO.xy);
+          float turn = (atan(vO.y, vO.x) + 3.14159) / 6.28319;
+          float col = turn * 30.0;
+          vec3 o = fract(sin(vec3(1.0, 2.0, 3.0) * (floor(col) * 12.9898 + 4.1)) * 43758.5);
+          float z = vO.z * 3.4 - time * (1.5 + o.x * 1.3) + o.y * 7.0;
+          float one = fract(sin(floor(z) * 78.233 + o.x * 37.7) * 43758.5);
+          vec2 q = vec2((fract(col) - 0.5 - (o.z - 0.5) * 0.6) * 6.28319 * r / 30.0 + 0.012 * sin(z * 2.0), (fract(z) - 0.5 - (one - 0.5) * 0.6) / 3.4);
+          float size = 0.028 + 0.016 * one;
+          bead = step(o.y, 0.42) * step(0.2, one) * smoothstep(size, size * 0.4, length(q));
+          // And some that only sit there.
+          vec2 g = vec2(turn * 44.0, vO.z * 4.5);
+          vec2 s = fract(sin(vec2(dot(floor(g), vec2(127.1, 311.7)), dot(floor(g), vec2(269.5, 183.3)))) * 43758.5);
+          q = (fract(g) - 0.5 - (s - 0.5) * 0.6) * vec2(6.28319 * r / 44.0, 1.0 / 4.5);
+          bead += step(fract(s.x * 17.3 + s.y), 0.16) * smoothstep(0.024, 0.01, length(q)) * 0.7;
           bead = min(bead, 1.0) * fizz;
-          c += 0.45 * bead;
+          c += 0.42 * bead;
         }
-        gl_FragColor = vec4(c, min(1.0, solid + bead * 0.35));
+        gl_FragColor = vec4(c, min(1.0, solid + bead * 0.3));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
@@ -378,6 +404,12 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     }
     // From a keg, into plastic: you look down on beer, not on a head.
     if (shape === 'solo') liquidMat.uniforms.flat_.value = 1;
+    const { rim } = liquidMat.uniforms;
+    liquidMat.userData.widen = (z: number) => {
+      const i = Math.max(1, inner.findIndex((p, n) => n > 0 && p[1] - half >= z));
+      const [[r0, z0], [r1, z1]] = [inner[i - 1], inner[i]];
+      rim.value = z1 > z0 ? r0 + (r1 - r0) * THREE.MathUtils.clamp((z + half - z0) / (z1 - z0), 0, 1) : r0;
+    };
     object.add(mesh(lathe(inner, half), liquidMat, false));
   }
 
@@ -484,10 +516,30 @@ function pretzel(): Model {
   ];
   const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p)));
   const object = new THREE.Group();
-  object.add(mesh(new THREE.TubeGeometry(curve, 110, 0.27, 12), solid('#8a4514', 0.42)));
-  const tip = new THREE.SphereGeometry(0.28, 12, 8);
-  for (const e of [pts[0], pts[pts.length - 1]]) object.add(mesh(tip.clone().translate(...e), solid('#8a4514', 0.42)));
-  const salt = new THREE.InstancedMesh(new THREE.BoxGeometry(0.085, 0.085, 0.085), solid('#fffdf5', 0.5), 90);
+  // Baked dry: a dull crust, darkest on top, pale where it sat on the tray and
+  // wherever it has blistered.
+  const crust = solid('#ffffff', 0.93, { vertexColors: true, envMapIntensity: 0.25 });
+  const [pale, brown, dark] = ['#c98a45', '#8f4f1d', '#6b3410'].map((c) => new THREE.Color(c));
+  const bake = (g: THREE.BufferGeometry) => {
+    roughen(g, 0.022, 9);
+    const p = g.attributes.position;
+    const n = g.attributes.normal;
+    const c = new THREE.Color();
+    const colors: number[] = [];
+    for (let i = 0; i < p.count; i++) {
+      const [x, y, z] = [p.getX(i), p.getY(i), p.getZ(i)];
+      const spots = lump(x, y, z, 3.1) * 0.6 + lump(x, y, z, 11) * 0.4;
+      c.copy(brown).lerp(dark, THREE.MathUtils.clamp(0.35 + n.getZ(i) * 0.4 + spots * 0.5, 0, 1));
+      c.lerp(pale, THREE.MathUtils.clamp(-n.getZ(i) * 0.9 + THREE.MathUtils.smoothstep(spots, 0.35, 0.75) * 0.55, 0, 1));
+      colors.push(c.r, c.g, c.b);
+    }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    return mesh(g, crust);
+  };
+  object.add(bake(new THREE.TubeGeometry(curve, 220, 0.27, 22)));
+  const tip = new THREE.SphereGeometry(0.28, 20, 14);
+  for (const e of [pts[0], pts[pts.length - 1]]) object.add(bake(tip.clone().translate(...e)));
+  const salt = new THREE.InstancedMesh(new THREE.BoxGeometry(0.085, 0.085, 0.085), solid('#f4f0e6', 0.85), 90);
   const m = new THREE.Matrix4();
   const at = new THREE.Vector3();
   for (let i = 0; i < 90; i++) {
@@ -939,6 +991,9 @@ function coin(): Model {
   };
 }
 
+/** Past here a joint is only twisted paper, which goes up in a flame. */
+export const TWIST = 1.32;
+
 function joint(): Model {
   const object = new THREE.Group();
   const mouth = -1.45;
@@ -964,23 +1019,23 @@ function joint(): Model {
   // The lit end, sized for a paper of radius 1 and moved along as it burns.
   const lit = new THREE.Group();
   lit.visible = false;
-  const ember = solid('#2a1a12', 1, { emissive: '#ff4d0c', emissiveIntensity: 0 });
+  const ember = solid('#2a1a12', 1, { emissive: '#ff3600', emissiveIntensity: 0 });
   const round = (r0: number, r1: number, len: number) => new THREE.CylinderGeometry(r1, r0, len, 20, 4).rotateZ(-Math.PI / 2).translate(len / 2, 0, 0);
-  lit.add(mesh(round(1.03, 0.98, 0.07), ember));
+  lit.add(mesh(round(1.06, 1, 0.13), ember));
   const ash = mesh(roughen(round(0.96, 0.72, 1), 0.1, 5), solid('#73706b', 1));
-  ash.position.x = 0.06;
+  ash.position.x = 0.12;
   lit.add(ash);
   object.add(lit);
 
   const paperwork = {
     end: 1.86,
-    burn(to: number, wear: number) {
-      // Ash hangs on a while, then drops off.
-      ash.scale.x = 0.06 + ((wear * 7) % 1) * 0.26;
-      if (Math.abs(to - paperwork.end) < 0.002) return;
+    burn(to: number) {
+      if (Math.abs(to - paperwork.end) < 1e-4) return;
       paperwork.end = to;
       const r = thick(to);
       lit.visible = true;
+      // What has burned is still there, as ash, until it's long enough to drop.
+      ash.scale.x = 0.04 + (to < TWIST ? (TWIST - to) % 0.34 : 0);
       lit.position.x = to;
       lit.scale.set(1, r, r);
       for (let i = 0; i < pos.count; i++) {

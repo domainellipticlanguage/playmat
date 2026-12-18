@@ -63,8 +63,6 @@ export interface Stain {
   wet?: number;
   /** Wet with something that burns: how blue. 0 or absent, and it's fireproof. */
   booze?: number;
-  /** The color of what wet it, 0xrrggbb. */
-  tint?: number;
   dust?: number;
   burnt?: number;
 }
@@ -88,7 +86,7 @@ type Msg =
   | { k: 'fire'; ids: string[] }
   | { k: 'out'; ids: string[] }
   | { k: 'cut'; cut: Cut }
-  | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[]; tints?: number[]; booze?: number[] }
+  | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[]; booze?: number[] }
   | { k: 'dry' }
   | { k: 'flip' }
   | { k: 'fling'; fling: Fling }
@@ -328,7 +326,7 @@ export function dryingSince(guid: string): number {
   return 0;
 }
 
-function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[], tints: unknown[] = [], booze: unknown[] = []): void {
+function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[], booze: unknown[] = []): void {
   useRealism.setState((s) => {
     const stains = { ...s.stains };
     for (const g of guids) {
@@ -338,8 +336,7 @@ function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[], tints: unkn
         else delete stains[g];
       }
       else {
-        const tint = tints[guids.indexOf(g)];
-        stains[g] = { ...stains[g], [what]: Date.now(), ...(typeof tint === 'number' && { tint: tint & 0xffffff }) };
+        stains[g] = { ...stains[g], [what]: Date.now() };
         const proof = booze[guids.indexOf(g)];
         if (what === 'wet') stains[g].booze = typeof proof === 'number' && proof > 0 ? Math.min(1, proof) : 0;
       }
@@ -351,7 +348,7 @@ function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[], tints: unkn
 /** Too wet to catch, and not with booze. */
 export const fireproof = (s: Stain | undefined): boolean => !!s?.wet && !s.booze;
 
-export function stain(what: 'wet' | 'dust' | 'clean', guids: string[], tints?: number[], booze?: number[]): void {
+export function stain(what: 'wet' | 'dust' | 'clean', guids: string[], booze?: number[]): void {
   const { stains, mode } = useRealism.getState();
   if (mode === 'off') return;
   const fresh = guids.filter((g, i) =>
@@ -359,10 +356,9 @@ export function stain(what: 'wet' | 'dust' | 'clean', guids: string[], tints?: n
       // Rum on a wet card makes it flammable, and water on a rummy one puts a stop to that.
       : !stains[g]?.[what] || (what === 'wet' && booze && !!stains[g].booze !== booze[i] > 0));
   if (!fresh.length) return;
-  const colors = tints && fresh.map((g) => tints[guids.indexOf(g)]);
   const proofs = booze && fresh.map((g) => booze[guids.indexOf(g)]);
-  applyStain(what, fresh, colors, proofs);
-  send({ k: 'stain', what, guids: fresh, ...(colors && { tints: colors }), ...(proofs?.some(Boolean) && { booze: proofs }) });
+  applyStain(what, fresh, proofs);
+  send({ k: 'stain', what, guids: fresh, ...(proofs?.some(Boolean) && { booze: proofs }) });
 }
 
 const setFires = (f: (fires: Record<string, number>) => void): void =>
@@ -551,7 +547,7 @@ fxHooks.receive = (ev) => {
       if (validCut(m.cut)) addCut(m.cut);
       break;
     case 'stain':
-      if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids, Array.isArray(m.tints) ? m.tints : [], Array.isArray(m.booze) ? m.booze : []);
+      if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids, Array.isArray(m.booze) ? m.booze : []);
       break;
     case 'fire':
     case 'out': {

@@ -63,8 +63,7 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
     { label: 'Put a soft drink here', children: put('drink', at, true) },
     { label: 'Put a smokeable here', children: put('smoke', at) },
     { label: 'Put a snack here', children: [...put('food', at), ...put('tool', at)] },
-    ...put('gear', at).map((i) => ({ ...i, label: `Put ${i.label.includes('🏓') ? 'a ping pong ball' : 'a pocket knife'} here` })),
-    { label: 'Put a cat here', keepOpen: true, action: () => spawn('cat', inside(at)) },
+    { label: 'Put something else here', children: [...put('pet', at), ...put('gear', at)] },
   ];
 }
 
@@ -78,9 +77,7 @@ export function snackItems(): CtxMenuItem[] {
     { label: 'Soft drinks', children: put('drink', undefined, true) },
     { label: 'Snacks', children: [...put('food'), ...put('tool')] },
     { label: 'Smokeables', children: put('smoke') },
-    { sep: true, label: '' },
-    ...put('pet'),
-    ...put('gear'),
+    { label: 'Miscellaneous', children: [...put('pet'), ...put('gear')] },
     { sep: true, label: '' },
     ...(Object.keys(fires).length ? [{ label: '🧯 Put out the fire', action: () => douse(Object.keys(useRealism.getState().fires)) }] : []),
     { label: 'Mop up, sand the table, fix the cards', action: dryEverything },

@@ -15,10 +15,10 @@ export interface Liquid {
 }
 
 export const LIQUIDS = {
-  lager: { absorb: [0.1, 0.42, 1.5], body: '#e8a21c', foam: '#fff6df' },
-  ipa: { absorb: [0.12, 0.62, 1.9], body: '#d97a14', foam: '#fff0d2' },
-  red: { absorb: [0.35, 1.5, 2.4], body: '#8e2f10', foam: '#f3dcbc' },
-  stout: { absorb: [1.7, 2.3, 2.8], body: '#1c0d06', foam: '#d9b98c' },
+  lager: { absorb: [0.1, 0.42, 1.5], body: '#e8a21c', foam: '#fff6df', fizz: true },
+  ipa: { absorb: [0.12, 0.62, 1.9], body: '#d97a14', foam: '#fff0d2', fizz: true },
+  red: { absorb: [0.35, 1.5, 2.4], body: '#8e2f10', foam: '#f3dcbc', fizz: true },
+  stout: { absorb: [1.7, 2.3, 2.8], body: '#1c0d06', foam: '#d9b98c', fizz: true },
   wine: { absorb: [0.55, 2.6, 1.9], body: '#5c0a1e', foam: null },
   rum: { absorb: [0.5, 1.35, 2.6], body: '#6a2400', foam: null },
   everclear: { absorb: [0.06, 0.04, 0.03], body: '#d5e2e8', foam: null },
@@ -95,7 +95,7 @@ export const PROPS: Record<string, PropKind> = {
   jelloshot: { label: '🍮 Jello shot', noun: 'a jello shot', shape: 'jelloshot', group: 'drink', proof: 0.3, burns: 9 },
   jello: { label: '🍮 Jello', noun: 'some jello', shape: 'jello', group: 'scrap', proof: 0.3 },
   papercup: { label: '🥤 Crushed cup', noun: 'a crushed paper cup', shape: 'papercup', group: 'scrap', burns: 6 },
-  joint: { label: '🚬 Joint', noun: 'a joint', shape: 'joint', group: 'smoke', puff: 'Take a hit', hits: 6 },
+  joint: { label: '🚬 Joint', noun: 'a joint', shape: 'joint', group: 'smoke', puff: 'Take a hit', hits: 10 },
   bong: { label: '🫧 Bong', noun: 'the bong', shape: 'bong', liquid: 'bongwater', group: 'smoke', puff: 'Take a hit', hits: 7 },
   bowl: { label: '🥣 Bowl', noun: 'a bowl', shape: 'bowl', group: 'smoke', puff: 'Take a hit', hits: 4 },
   lighter: { label: '🔥 Lighter', noun: 'a lighter', shape: 'lighter', group: 'smoke', puff: 'Flick it' },

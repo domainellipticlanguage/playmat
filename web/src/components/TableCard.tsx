@@ -23,7 +23,6 @@ import * as actions from '../actions';
 import { useGame } from '../store';
 import { withMenuClose } from './CardView';
 import { askBallot } from './TableDie';
-import { Beads } from '../realism/Beads';
 import { sideName } from '../realism/carve';
 import { CardCuts, useCardMishaps } from '../realism/RealismLayer';
 import { dryingSince, useRealism } from '../realism/sync';
@@ -381,13 +380,6 @@ export const TableCard = memo(function TableCard({
         {mishaps && <CardCuts guid={card.guid} side={sideKey} />}
       </div>
       <div className="owner-ring" style={{ borderColor: ownerColor }} />
-      {mishaps.includes(' soaked') && (
-        <Beads
-          guid={card.guid}
-          side={pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null}
-          lifted={!!(dragPos ?? remoteDrag)}
-        />
-      )}
       {Object.keys(card.counters).some((k) => k !== 'tax') && (
         <div className="counter-badges">
           {/* Commander tax rides along on the card but isn't a counter on the permanent. */}

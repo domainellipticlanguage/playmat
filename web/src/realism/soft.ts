@@ -32,6 +32,11 @@ export class Worm {
    * are what keep it from folding. */
   private readonly ties: number[][] = [];
   private placed = false;
+  /** How much it has soaked up, 0 to 1. */
+  private full = 0;
+  /** For how long nothing has happened to it. */
+  private still = 0;
+  private had = -1;
 
   /** How many beads, and how long. */
   private readonly n: number;
@@ -53,9 +58,17 @@ export class Worm {
   }
 
   /** True while it's still wriggling. `grip`: where it's held, from its middle. */
-  step(dt: number, at: THREE.Vector3, q: THREE.Quaternion, grip: THREE.Vector3 | null, glass: { x: number; y: number; z: number; wall: [number, number][]; lip: number } | null): boolean {
+  step(dt: number, soaked: number, resting: boolean, at: THREE.Vector3, q: THREE.Quaternion, grip: THREE.Vector3 | null, glass: { x: number; y: number; z: number; wall: [number, number][]; lip: number } | null): boolean {
     const { p, was, goal, rest, n } = this;
-    goal.forEach((g, i) => g.copy(rest[i]).applyQuaternion(q).add(at));
+    // Wedged in a glass it would strain against the sides for good.
+    this.still = resting && !grip && soaked === this.had ? this.still + dt : 0;
+    this.had = soaked;
+    if (this.still > 4) return false;
+    const before = this.full;
+    this.full = this.placed ? before + (soaked - before) * (1 - Math.exp(-dt * 1.5)) : soaked;
+    const longer = 1 + 0.22 * this.full;
+    const girth = GIRTH * (1 + 0.6 * this.full);
+    goal.forEach((g, i) => g.copy(rest[i]).multiplyScalar(longer).applyQuaternion(q).add(at));
     if (!this.placed || p[n >> 1].distanceTo(goal[n >> 1]) > 5) {
       this.placed = true;
       goal.forEach((g, i) => was[i].copy(p[i].copy(g)));
@@ -87,7 +100,7 @@ export class Worm {
         b.sub(d);
       };
       for (let pass = 0; pass < 8; pass++) {
-        this.ties.forEach((far, k) => far.forEach((want, i) => tie(p[i], p[i + k + 1], want, [1, 0.22, 0.1][k])));
+        this.ties.forEach((far, k) => far.forEach((want, i) => tie(p[i], p[i + k + 1], want * longer, [1, 0.22, 0.1][k])));
       }
       for (let i = 0; i < n; i++) {
         const b = p[i];
@@ -98,15 +111,15 @@ export class Worm {
           let k = 1;
           while (k < wall.length - 1 && b.z - glass.z > wall[k][1]) k++;
           const [[r0, z0], [r1, z1]] = [wall[k - 1], wall[k]];
-          const room = Math.max(0.05, r0 + (r1 - r0) * THREE.MathUtils.clamp((b.z - glass.z - z0) / (z1 - z0), 0, 1) - GIRTH - 0.06);
+          const room = Math.max(0.05, r0 + (r1 - r0) * THREE.MathUtils.clamp((b.z - glass.z - z0) / (z1 - z0), 0, 1) - girth - 0.06);
           if (off > room) b.set(glass.x + ((b.x - glass.x) * room) / off, glass.y + ((b.y - glass.y) * room) / off, b.z);
-          if (b.z < glass.z + wall[0][1] + GIRTH) {
-            b.z = glass.z + wall[0][1] + GIRTH;
+          if (b.z < glass.z + wall[0][1] + girth) {
+            b.z = glass.z + wall[0][1] + girth;
             was[i].lerp(b, 0.45);
           }
         }
-        if (b.z < GIRTH && b.z > -1.5 && b.x > 0 && b.x < 24 && b.y < 0 && b.y > -24) {
-          b.z = GIRTH;
+        if (b.z < girth && b.z > -1.5 && b.x > 0 && b.x < 24 && b.y < 0 && b.y > -24) {
+          b.z = girth;
           // Sticky.
           was[i].lerp(b, 0.45);
         }
@@ -114,7 +127,7 @@ export class Worm {
       }
     }
     this.draw(at, q.clone().invert(), p);
-    return fastest > 0.12;
+    return fastest > 0.12 || Math.abs(this.full - soaked) > 0.01;
   }
 
   /** Let go of: how the lump it hangs off would have to lie to be where the
@@ -168,7 +181,7 @@ export class Worm {
       // Round at the ends, thinner toward the tail, and finely ridged but for
       // its head.
       const ridge = THREE.MathUtils.smoothstep(t, 0.12, 0.17) * (1 - THREE.MathUtils.smoothstep(t, 0.95, 0.98));
-      const r = GIRTH * Math.sqrt(Math.max(0, 1 - Math.abs(t * 2 - 1) ** 16)) * (1 - 0.22 * t * t) * end * (1 - ridge * 0.05 * Math.cos(t * Math.PI * 2 * 24) ** 2);
+      const r = GIRTH * (1 + 0.6 * this.full) * Math.sqrt(Math.max(0, 1 - Math.abs(t * 2 - 1) ** 16)) * (1 - 0.22 * t * t) * end * (1 - ridge * 0.05 * Math.cos(t * Math.PI * 2 * 24) ** 2);
       for (let j = 0; j < SIDES; j++) {
         const a = (j / SIDES) * Math.PI * 2;
         const [x, y] = [Math.cos(a) * r, Math.sin(a) * r];

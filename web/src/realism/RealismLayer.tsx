@@ -129,14 +129,19 @@ export function CardCuts({ guid, side }: { guid: string; side: string }) {
   // Drawing a slit takes some working out; a card is rendered often.
   const key = mine.map((c) => c.id).join();
   const layers = useMemo(() => {
-    const lines = joined(mine.filter((c) => c.side === side));
-    return CUT_LAYERS.map(([name, wide, rough]) => [name, lines.map((pts) => slit(pts, wide, rough)).join('')]);
+    const here = joined(mine.filter((c) => c.side === side));
+    // From the other side it's the same cut in a mirror, only not as open.
+    const through = joined(mine.filter((c) => c.side !== side)).map((pts) => pts.map((v, i) => (i % 2 ? v : CARD_W - v)));
+    return CUT_LAYERS.map(([name, wide, rough]) => [
+      name, here.map((pts) => slit(pts, wide, rough)).join(''), through.map((pts) => slit(pts, wide * 0.5, rough)).join(''),
+    ]);
   }, [key, side]);
   if (!running || !mine.length) return null;
   return (
     <svg className="card-cuts" viewBox={`0 0 ${CARD_W} ${CARD_H}`}>
-      {layers.map(([k, d]) => (
+      {layers.map(([k, d, through]) => (
         <g key={k} className={k}>
+          <path className="through" d={through} />
           <path d={d} />
           <path className="live" />
         </g>
