@@ -1123,6 +1123,15 @@ export class Engine {
         if (speed > 0.4 || this.hold?.prop === e) this.claimAround(e.body.translation(), e.model.radius + speed * 0.05 + 0.1, e, this.hold?.prop === e ? Infinity : speed);
         const w = e.body.angvel();
         e.stillFor = speed < 0.6 && Math.hypot(w.x, w.y, w.z) < 0.5 && this.hold?.prop !== e ? e.stillFor + dt : 0;
+        // A glass on its round foot quivers, and walks. Not once it's put down
+        // and upright; anything that knocks it is quicker than this.
+        if (e.model.vessel && e.rec.state === RESTING && e.stillFor > 0.5) {
+          const r = e.body.rotation();
+          if (r.x * r.x + r.y * r.y < 2e-4) {
+            e.body.setLinvel({ x: 0, y: 0, z: v.z }, false);
+            e.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
+          }
+        }
         // The bottom of a heap can quiver forever without going anywhere.
         const at = e.body.translation();
         e.post.for += dt;
