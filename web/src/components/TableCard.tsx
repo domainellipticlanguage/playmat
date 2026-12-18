@@ -1,5 +1,6 @@
-import { memo } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { MtgCard } from 'mtg-crucible/react';
+import type { MtgCardDisplayData } from 'mtg-crucible';
 import type { CardState, PoolCard } from '@playmat/shared';
 import {
   cardRotations,
@@ -12,6 +13,8 @@ import {
   printedPT,
   hasRotationStates,
   useCustomDisplay,
+  sideShowing,
+  tapRotation,
   zRotation,
 } from '../cards';
 import { CARD_H, CARD_W, seatAngle } from '../view';
@@ -190,6 +193,54 @@ function groupMenuItemsFor(card: CardState, pool: PoolCard | undefined, n: numbe
   return items;
 }
 
+/** Half a flip: up onto its edge, or back down again. */
+const HALF_FLIP_MS = 140;
+
+/**
+ * Turning a card over. When `side` changes, the old face turns edge-on, the
+ * faces swap where you can't see it, and the new one turns flat. Only ever one
+ * face in the DOM: crucible can do this with both at once, but that takes a 3D
+ * rendering context per card, which .tcard flattens on purpose (styles.css).
+ * Returns the face to show right now.
+ */
+function useFlip(
+  el: React.RefObject<HTMLElement>,
+  side: string | null,
+  display: MtgCardDisplayData | null
+): MtgCardDisplayData | null {
+  const shown = useRef({ side, display });
+  const [, rerender] = useState(0);
+  const flipping = useRef(false);
+  // Not a flip: the card's data just arrived, or it has only been re-sleeved.
+  if (!flipping.current && (side === shown.current.side || !shown.current.side || !side)) shown.current = { side, display };
+  const latest = useRef({ side, display });
+  latest.current = { side, display };
+
+  useLayoutEffect(() => {
+    const node = el.current;
+    if (!node || side === shown.current.side || flipping.current) return;
+    flipping.current = true;
+    // Have the other side ready by the time it's needed.
+    if (display?.frontFaceImageUrl) new Image().src = display.frontFaceImageUrl;
+    const edge = 'perspective(1100px) rotateY(90deg)';
+    const turn = node.animate([{ transform: 'perspective(1100px) rotateY(0deg)' }, { transform: edge }], {
+      duration: HALF_FLIP_MS, easing: 'ease-in', fill: 'forwards',
+    });
+    turn.onfinish = () => {
+      shown.current = latest.current;
+      flipping.current = false;
+      rerender((n) => n + 1);
+      node.animate([{ transform: 'perspective(1100px) rotateY(-90deg)' }, { transform: 'perspective(1100px) rotateY(0deg)' }], {
+        duration: HALF_FLIP_MS, easing: 'ease-out',
+      });
+      turn.cancel();
+    };
+    // Only `side` starts a flip; a flip in progress lands on whatever is latest.
+  }, [side]);
+
+  return shown.current.display;
+}
+
 export const TableCard = memo(function TableCard({
   card,
   pool,
@@ -203,7 +254,7 @@ export const TableCard = memo(function TableCard({
   const pos = dragPos ?? remoteDrag ?? { x: card.x, y: card.y };
   const spectator = useGame((s) => s.session?.seat === null);
   const baseAngle = faceAngleOverride ?? seatAngle(seatOfController);
-  const angle = baseAngle + (card.tapped ? 90 : 0) + (pool ? zRotation(pool, card.rotIndex) : 0);
+  const angle = baseAngle + (card.tapped ? tapRotation(pool, card.rotIndex) : 0) + (pool ? zRotation(pool, card.rotIndex) : 0);
   const customDisplay = useCustomDisplay(pool);
   const creatureNow = !card.faceDown && isCreatureNow(card, pool, card.rotIndex);
   const base = card.basePT ?? printedPT(pool, card.rotIndex);
@@ -217,13 +268,15 @@ export const TableCard = memo(function TableCard({
       : null;
   const mishaps = useCardMishaps(card);
   const back = useSleeveUrl(card.ownerId);
-  const display =
+  const faceNow =
     pool?.custom && !card.faceDown
       ? customDisplay
       : pool
         ? displayDataFor(pool, card.rotIndex, card.faceDown, back)
         : null;
 
+  const frame = useRef<HTMLDivElement>(null);
+  const display = useFlip(frame, pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null, faceNow);
   const backFace = backFaceProps(display, undefined, { width: '100%', height: '100%' });
 
   return (
@@ -244,7 +297,7 @@ export const TableCard = memo(function TableCard({
       }
       onMouseLeave={() => useUI.getState().setHover(null)}
     >
-      <div className="cardframe" style={{ width: '100%', height: '100%' }}>
+      <div ref={frame} className="cardframe" style={{ width: '100%', height: '100%' }}>
         {display ? (
           <MtgCard
             card={backFace.card ?? display}

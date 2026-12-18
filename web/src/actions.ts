@@ -21,7 +21,7 @@ import { sendState as sendToNet } from './connection';
 import { nextSeq, useGame, cardName } from './store';
 import { BALLOT_H, BALLOT_W, CARD_H, CARD_W, DIE, TABLE, matRect, matSeatAt, matSlots, seatAngle } from './view';
 import { seatDefaultColor } from './colors';
-import { commanderArt } from './cards';
+import { commanderArt, tapRotation } from './cards';
 import { type ZonePos, handGuids, libraryGuids, orderAt, zoneCards } from './zones';
 
 // ---------------------------------------------------------------------------
@@ -1053,13 +1053,14 @@ function sweepDice(guid: string): StateEvent[] {
 
 /**
  * Events swinging a card's dice round with it as it taps (a quarter turn
- * clockwise about its center) or untaps, so they stay on the card.
+ * about its center, clockwise unless it's a battle) or untaps, so they stay on the card.
  */
 function diceTurned(host: CardState, tapped: boolean): StateEvent[] {
+  const clockwise = tapRotation(ctx().s.pool[host.guid], host.rotIndex) > 0 === tapped;
   return diceOn(host.guid).map((d) => {
     const dx = d.x - host.x;
     const dy = d.y - host.y;
-    return cardEvent({ ...d, x: host.x + (tapped ? -dy : dy), y: host.y + (tapped ? dx : -dx) });
+    return cardEvent({ ...d, x: host.x + (clockwise ? -dy : dy), y: host.y + (clockwise ? dx : -dx) });
   });
 }
 

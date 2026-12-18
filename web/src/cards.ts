@@ -354,6 +354,26 @@ export function zRotation(pool: PoolCard, rotIndex: number): number {
   return rotationAt(pool, rotIndex).z;
 }
 
+/**
+ * How far tapping turns a card, on top of zRotation. A card that enters
+ * sideways (a battle) turns back upright; another quarter turn the usual way
+ * would leave it upside down.
+ */
+export function tapRotation(pool: PoolCard | undefined, rotIndex: number): number {
+  if (!pool) return 90;
+  const entersSideways = Math.abs(cardRotations(pool)[0].z) % 180 === 90;
+  const z = zRotation(pool, rotIndex);
+  return entersSideways && Math.abs(z) % 180 === 90 ? -z : 90;
+}
+
+/**
+ * Which physical side of the card is showing. Changes exactly when the card
+ * has been turned over, as opposed to turned around (or re-sleeved).
+ */
+export function sideShowing(pool: PoolCard, rotIndex: number, faceDown: boolean): string {
+  return faceDown ? 'back' : faceAt(pool, rotIndex)?.img ?? 'custom';
+}
+
 const searchTextCache = new Map<string, string | undefined>();
 
 /**
