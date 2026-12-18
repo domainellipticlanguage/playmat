@@ -58,6 +58,8 @@ interface Prop {
   post: { p: THREE.Vector3; for: number };
   /** Napkins: wet underneath until about this time. */
   soakingUntil: number;
+  /** Worms: the glass it's in. */
+  inside?: Prop | null;
   /** Dice: in the middle of a roll worth announcing. */
   rolling: boolean;
   /** Somebody else's die that's been going fast enough to be a roll. */
@@ -845,6 +847,34 @@ export class Engine {
     return null;
   }
 
+  /** A worm in a glass leaves by the top. It's a small thing and the bottom is
+   * thin: pick the glass up smartly, and it would be through it. */
+  private keepIn(e: Prop): void {
+    const p = e.body.translation();
+    const g = (e.inside &&= this.entities.get(e.inside.rec.id) ?? null) ?? this.glassAround(p, e);
+    if (!g) return;
+    const { cup, zLip } = g.model.vessel!;
+    const at = g.body.translation();
+    const r = g.body.rotation();
+    const turn = new THREE.Quaternion(r.x, r.y, r.z, r.w);
+    const q = new THREE.Vector3(p.x - at.x, p.y - at.y, p.z - at.z).applyQuaternion(turn.clone().invert());
+    e.inside = q.z < zLip && q.length() < 12 ? g : null;
+    if (!e.inside) return;
+    const { wall } = cup!;
+    let k = 1;
+    while (k < wall.length - 1 && q.z > wall[k][1]) k++;
+    const [[r0, z0], [r1, z1]] = [wall[k - 1], wall[k]];
+    const room = r0 + (r1 - r0) * THREE.MathUtils.clamp((q.z - z0) / (z1 - z0), 0, 1);
+    const off = Math.hypot(q.x, q.y);
+    const low = q.z < wall[0][1] + 0.1;
+    if (!low && off < room) return;
+    if (off > room - 0.2) q.multiply(new THREE.Vector3((room - 0.2) / off, (room - 0.2) / off, 1));
+    if (low) q.z = wall[0][1] + 0.22;
+    q.applyQuaternion(turn);
+    e.body.setTranslation({ x: at.x + q.x, y: at.y + q.y, z: at.z + q.z }, true);
+    e.body.setLinvel(g.body.linvel(), true);
+  }
+
   /** What's in a drink sinks, or bobs. */
   private steep(e: Prop, dt: number): void {
     const p = e.body.translation();
@@ -1082,6 +1112,10 @@ export class Engine {
     for (const e of this.entities.values()) {
       if (this.mine(e)) {
         if (e.body.isSleeping()) continue;
+        if (e.model.worm) {
+          if (this.hold?.prop === e) e.inside = null;
+          else this.keepIn(e);
+        }
         if (!e.model.vessel && !e.whim && this.hold?.prop !== e) this.steep(e, dt);
         if (e.model.filled && e.rec.fill > 0.5) this.loosen(e, dt);
         const v = e.body.linvel();
@@ -2854,10 +2888,10 @@ export class Engine {
       let lively = false;
       if (worm) {
         const held = this.hold?.prop === e ? this.hold.grip : e.rec.state === HELD ? tmpV.set(0, 0, 0) : null;
-        const glass = held ? null : this.glassAround(e.shownP, e);
+        const glass = held ? null : e.inside && this.entities.has(e.inside.rec.id) ? e.inside : this.glassAround(e.shownP, e);
         const v = glass?.model.vessel;
         if (e.rec.fill > 0 && !held) this.swell(e, glass, dt, now);
-        lively = worm.step(dt, 1 - e.rec.fill, e.rec.state === RESTING, e.shownP, e.shownQ, held?.clone() ?? null, glass && v ? { x: glass.shownP.x, y: glass.shownP.y, z: glass.shownP.z, wall: v.cup!.wall, lip: glass.shownP.z + v.zLip } : null);
+        lively = worm.step(dt, 1 - e.rec.fill, e.rec.state === RESTING, e.shownP, e.shownQ, held?.clone() ?? null, glass && v ? { at: glass.shownP, q: glass.shownQ, wall: v.cup!.wall, lip: v.zLip } : null);
       }
       if (bite && e.bitten !== e.rec.fill) {
         bite(e.rec.fill);

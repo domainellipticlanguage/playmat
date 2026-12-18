@@ -58,7 +58,7 @@ export class Worm {
   }
 
   /** True while it's still wriggling. `grip`: where it's held, from its middle. */
-  step(dt: number, soaked: number, resting: boolean, at: THREE.Vector3, q: THREE.Quaternion, grip: THREE.Vector3 | null, glass: { x: number; y: number; z: number; wall: [number, number][]; lip: number } | null): boolean {
+  step(dt: number, soaked: number, resting: boolean, at: THREE.Vector3, q: THREE.Quaternion, grip: THREE.Vector3 | null, glass: { at: THREE.Vector3; q: THREE.Quaternion; wall: [number, number][]; lip: number } | null): boolean {
     const { p, was, goal, rest, n } = this;
     // Wedged in a glass it would strain against the sides for good.
     this.still = resting && !grip && soaked === this.had ? this.still + dt : 0;
@@ -76,6 +76,7 @@ export class Worm {
     const pinch = grip ? Math.round(THREE.MathUtils.clamp(grip.x / this.long + 0.5, 0, 1) * (n - 1)) : 0;
     const steps = Math.min(10, Math.max(1, Math.round(dt * 120)));
     const d = new THREE.Vector3();
+    const back = (glass?.q ?? q).clone().invert();
     let fastest = 0;
     const speed = p.map(() => new THREE.Vector3());
     for (let s = 0; s < steps; s++) {
@@ -104,18 +105,22 @@ export class Worm {
       }
       for (let i = 0; i < n; i++) {
         const b = p[i];
-        if (glass && b.z < glass.lip) {
-          const off = Math.hypot(b.x - glass.x, b.y - glass.y);
-          // It narrows on the way down.
+        if (glass) {
+          // As the glass sees it, however it's being held.
+          d.copy(b).sub(glass.at).applyQuaternion(back);
           const { wall } = glass;
-          let k = 1;
-          while (k < wall.length - 1 && b.z - glass.z > wall[k][1]) k++;
-          const [[r0, z0], [r1, z1]] = [wall[k - 1], wall[k]];
-          const room = Math.max(0.05, r0 + (r1 - r0) * THREE.MathUtils.clamp((b.z - glass.z - z0) / (z1 - z0), 0, 1) - girth - 0.06);
-          if (off > room) b.set(glass.x + ((b.x - glass.x) * room) / off, glass.y + ((b.y - glass.y) * room) / off, b.z);
-          if (b.z < glass.z + wall[0][1] + girth) {
-            b.z = glass.z + wall[0][1] + girth;
-            was[i].lerp(b, 0.45);
+          if (d.z < glass.lip) {
+            const off = Math.hypot(d.x, d.y);
+            // It narrows on the way down.
+            let k = 1;
+            while (k < wall.length - 1 && d.z > wall[k][1]) k++;
+            const [[r0, z0], [r1, z1]] = [wall[k - 1], wall[k]];
+            const room = Math.max(0.05, r0 + (r1 - r0) * THREE.MathUtils.clamp((d.z - z0) / (z1 - z0), 0, 1) - girth - 0.06);
+            const low = d.z < wall[0][1] + girth;
+            if (off > room) [d.x, d.y] = [(d.x * room) / off, (d.y * room) / off];
+            if (low) d.z = wall[0][1] + girth;
+            if (low || off > room) b.copy(d.applyQuaternion(glass.q).add(glass.at));
+            if (low) was[i].lerp(b, 0.45);
           }
         }
         if (b.z < girth && b.z > -1.5 && b.x > 0 && b.x < 24 && b.y < 0 && b.y > -24) {
