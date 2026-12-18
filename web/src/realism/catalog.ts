@@ -1,0 +1,53 @@
+/** What you can put on the table in realistic mode. Looks live in models.ts. */
+
+export type Shape = 'bottle' | 'can' | 'pint' | 'stein' | 'wine' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd20';
+
+export interface Liquid {
+  /** How strongly a film of it absorbs red, green and blue. */
+  absorb: [number, number, number];
+  /** Color of a glassful. */
+  body: string;
+  /** Head color, or null for something that doesn't foam. */
+  foam: string | null;
+}
+
+export const LIQUIDS = {
+  lager: { absorb: [0.1, 0.42, 1.5], body: '#e8a21c', foam: '#fff6df' },
+  ipa: { absorb: [0.12, 0.62, 1.9], body: '#d97a14', foam: '#fff0d2' },
+  red: { absorb: [0.35, 1.5, 2.4], body: '#8e2f10', foam: '#f3dcbc' },
+  stout: { absorb: [1.7, 2.3, 2.8], body: '#1c0d06', foam: '#d9b98c' },
+  wine: { absorb: [0.55, 2.6, 1.9], body: '#5c0a1e', foam: null },
+} satisfies Record<string, Liquid>;
+
+export interface PropKind {
+  /** As it reads in a menu. */
+  label: string;
+  /** As it reads mid-sentence: "knocked a pint of stout off the table". */
+  noun: string;
+  shape: Shape;
+  liquid?: keyof typeof LIQUIDS;
+  /** Printed on the bottle or can. */
+  brand?: [string, string];
+  glass?: string;
+  group: 'drink' | 'food' | 'dice' | 'tool';
+}
+
+export const PROPS: Record<string, PropKind> = {
+  lager: { label: '🍺 Bottle of lager', noun: 'a lager', shape: 'bottle', liquid: 'lager', brand: ['Llanowar', 'LAGER'], glass: '#6b3410', group: 'drink' },
+  ipa: { label: '🍺 Bottle of IPA', noun: 'an IPA', shape: 'bottle', liquid: 'ipa', brand: ['Goblin', 'I.P.A.'], glass: '#1f5c2c', group: 'drink' },
+  can: { label: '🥫 Can of red ale', noun: 'a red ale', shape: 'can', liquid: 'red', brand: ['Shivan', 'RED ALE'], group: 'drink' },
+  pils: { label: '🍺 Pint of pilsner', noun: 'a pint of pilsner', shape: 'pint', liquid: 'lager', group: 'drink' },
+  stout: { label: '🍺 Pint of stout', noun: 'a pint of stout', shape: 'pint', liquid: 'stout', group: 'drink' },
+  stein: { label: '🍻 Stein', noun: 'an entire stein', shape: 'stein', liquid: 'ipa', group: 'drink' },
+  wine: { label: '🍷 Glass of red wine', noun: 'a glass of red wine', shape: 'wine', liquid: 'wine', group: 'drink' },
+  pretzel: { label: '🥨 Pretzel', noun: 'a pretzel', shape: 'pretzel', group: 'food' },
+  cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food' },
+  chip: { label: '🥔 Potato chip', noun: 'a chip', shape: 'chip', group: 'food' },
+  pizza: { label: '🍕 Slice of pizza', noun: 'a slice of pizza', shape: 'pizza', group: 'food' },
+  d6: { label: '🎲 d6', noun: 'a d6', shape: 'd6', group: 'dice' },
+  d20: { label: '🎲 d20', noun: 'a d20', shape: 'd20', group: 'dice' },
+  napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool' },
+};
+
+/** Table limit. Past this the oldest prop gets cleared away. */
+export const MAX_PROPS = 48;

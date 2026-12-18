@@ -1,0 +1,450 @@
+/**
+ * Every prop, built in code: no meshes or textures to download. Units are
+ * physics units (100 table units; a card is 2.6 wide), z up, with the origin
+ * at mid-height.
+ */
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { LIQUIDS, PROPS, type Shape } from './catalog';
+
+/** [radius, height above the base] */
+type Profile = [number, number][];
+
+export interface Vessel {
+  /** Base and rim heights, relative to the origin. */
+  zBase: number;
+  zLip: number;
+  lipR: number;
+  /** Inside radius, for judging how liquid lies when tipped over. */
+  r: number;
+  /** Highest and lowest the liquid sits when upright. */
+  zFull: number;
+  zEmpty: number;
+  /** How much a full one pours out, in table-units² of puddle. */
+  volume: number;
+  /** Flow limit: a bottle glugs, a pint dumps. */
+  flow: number;
+}
+
+export interface Model {
+  object: THREE.Group;
+  half: number;
+  radius: number;
+  /** Convex hulls (flat xyz lists) that make up the solid. */
+  hulls: Float32Array[];
+  /** Extra weight in the base, so glasses stand up. */
+  ballast?: { z: number; r: number };
+  density: number;
+  bounce: number;
+  friction: number;
+  vessel?: Vessel;
+  liquid?: THREE.ShaderMaterial;
+  /** Dice: the value on each face and which way that face points. */
+  faces?: { value: number; normal: THREE.Vector3 }[];
+}
+
+const lathe = (p: Profile, half: number, seg = 40) =>
+  new THREE.LatheGeometry(p.map(([r, z]) => new THREE.Vector2(r, z - half)), seg).rotateX(Math.PI / 2);
+
+function ringHull(p: Profile, half: number): Float32Array {
+  const out: number[] = [];
+  for (const [r, z] of p) {
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      out.push(Math.cos(a) * r, Math.sin(a) * r, z - half);
+    }
+  }
+  return new Float32Array(out);
+}
+
+const boxHull = (x: number, y: number, z: number) =>
+  new Float32Array([-1, 1].flatMap((a) => [-1, 1].flatMap((b) => [-1, 1].flatMap((c) => [a * x, b * y, c * z]))));
+
+function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  draw(c.getContext('2d')!);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** Cheap deterministic wobble for lumpy food. */
+const lump = (x: number, y: number, z: number, f: number) =>
+  Math.sin(x * f + 1.3) * Math.sin(y * f * 1.1 + 4.1) * Math.sin(z * f * 0.9 + 2.2);
+
+function roughen(g: THREE.BufferGeometry, amount: number, freq: number): THREE.BufferGeometry {
+  const p = g.attributes.position as THREE.BufferAttribute;
+  const n = g.attributes.normal as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const d = amount * (lump(p.getX(i), p.getY(i), p.getZ(i), freq) + 0.5 * lump(p.getZ(i), p.getX(i), p.getY(i), freq * 2.3));
+    p.setXYZ(i, p.getX(i) + n.getX(i) * d, p.getY(i) + n.getY(i) * d, p.getZ(i) + n.getZ(i) * d);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+const solid = (color: string, roughness = 0.8, extra: THREE.MeshStandardMaterialParameters = {}) =>
+  new THREE.MeshStandardMaterial({ color, roughness, ...extra });
+
+const glassMaterial = (color: string, opacity: number) =>
+  new THREE.MeshPhysicalMaterial({
+    color, opacity, transparent: true, roughness: 0.04, metalness: 0, envMapIntensity: 1.3,
+    clearcoat: 1, clearcoatRoughness: 0.03, side: THREE.DoubleSide, depthWrite: false,
+  });
+
+function mesh(g: THREE.BufferGeometry, m: THREE.Material | THREE.Material[], shadow = true): THREE.Mesh {
+  const o = new THREE.Mesh(g, m);
+  o.castShadow = shadow;
+  o.receiveShadow = shadow;
+  return o;
+}
+
+/**
+ * The drink in the glass: a solid the shape of the inside, cut off at a plane
+ * that stays (roughly) level while the glass tilts and sloshes. Back faces
+ * seen through the cut stand in for the surface.
+ */
+function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: {
+      up: { value: new THREE.Vector3(0, 0, 1) },
+      level: { value: 0 },
+      body: { value: new THREE.Color(body) },
+      foam: { value: new THREE.Color(foam ?? body).multiplyScalar(foam ? 1 : 1.5) },
+      head: { value: foam ? 0.42 : 0 },
+      /** The head goes as the glass does. */
+      froth: { value: 1 },
+    },
+    vertexShader: `
+      varying vec3 vP; varying vec3 vN;
+      void main() {
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vP = w.xyz; vN = mat3(modelMatrix) * normal;
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: `
+      uniform vec3 up, body, foam; uniform float level, head, froth;
+      varying vec3 vP; varying vec3 vN;
+      void main() {
+        float depth = level - dot(vP, up);
+        if (depth < 0.0) discard;
+        bool top = !gl_FrontFacing;
+        float bubbles = sin(vP.x * 31.0) * sin(vP.y * 29.0) * sin(vP.z * 27.0);
+        vec3 c;
+        if (top) c = mix(body * 1.25, foam * (0.94 + 0.06 * bubbles), froth);
+        else {
+          float light = 0.62 + 0.38 * max(dot(normalize(vN), normalize(vec3(0.4, 0.5, 0.8))), 0.0);
+          // Lit from behind, so it glows toward the top like a real pint.
+          light += 0.35 * exp(-depth * 0.6);
+          c = mix(body * light, foam * (0.9 + 0.1 * bubbles), froth * (1.0 - smoothstep(head * 0.8, head + 0.001, depth)));
+        }
+        gl_FragColor = vec4(c, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+const PROFILES: Record<'bottle' | 'can' | 'pint' | 'stein' | 'wine', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
+  bottle: {
+    out: [[0, 0.12], [1.05, 0], [1.12, 0.06], [1.15, 0.25], [1.15, 4.3], [1.05, 4.9], [0.72, 5.5], [0.5, 6.1], [0.44, 7.2], [0.52, 7.24], [0.52, 7.5], [0.46, 7.6], [0.38, 7.6]],
+    hulls: [[0, 6], [5, 13]],
+    inner: [[0, 0.22], [1.0, 0.22], [1.07, 0.4], [1.07, 4.3], [0.97, 4.85], [0.64, 5.45], [0.42, 6.1], [0.37, 7.5], [0, 7.5]],
+  },
+  can: {
+    out: [[0, 0.2], [0.85, 0.15], [0.98, 0], [1.25, 0.35], [1.25, 4.3], [1.02, 4.65], [1.04, 4.75], [0.98, 4.72], [0.94, 4.6], [0, 4.6]],
+    hulls: [[0, 10]],
+    inner: [[0, 0.3], [1, 0.3], [1, 4.5], [0, 4.5]],
+  },
+  pint: {
+    out: [[0, 0.02], [1.1, 0], [1.2, 0.1], [1.32, 2.6], [1.62, 3.9], [1.66, 4.4], [1.6, 5.5], [1.54, 5.5]],
+    hulls: [[0, 8]],
+    inner: [[0, 0.32], [1.1, 0.32], [1.22, 2.6], [1.52, 3.9], [1.56, 4.4], [1.5, 5.5], [0, 5.5]],
+  },
+  stein: {
+    out: [[0, 0.05], [1.5, 0], [1.68, 0.15], [1.6, 0.5], [1.55, 4.6], [1.62, 4.8], [1.52, 4.85]],
+    hulls: [[0, 7]],
+    inner: [[0, 0.45], [1.42, 0.45], [1.44, 4.8], [0, 4.8]],
+  },
+  wine: {
+    out: [[0, 0.08], [1.25, 0], [1.25, 0.06], [0.3, 0.2], [0.12, 0.5], [0.11, 2.7], [0.4, 3.0], [1.15, 3.6], [1.45, 4.5], [1.35, 5.6], [1.12, 6.6], [1.08, 6.6]],
+    hulls: [[0, 3], [3, 7], [6, 12]],
+    inner: [[0, 2.95], [0.4, 3.08], [1.1, 3.66], [1.39, 4.5], [1.29, 5.6], [1.06, 6.6], [0, 6.6]],
+  },
+};
+
+function label(brand: [string, string], paper: string, ink: string): THREE.CanvasTexture {
+  return canvasTexture(1024, 384, (g) => {
+    g.fillStyle = paper;
+    g.fillRect(0, 0, 1024, 384);
+    g.strokeStyle = ink;
+    g.lineWidth = 10;
+    g.strokeRect(-20, 18, 1064, 348);
+    g.fillStyle = ink;
+    g.textAlign = 'center';
+    // Printed twice, so a name faces you whichever way it lands.
+    for (const x of [256, 768]) {
+      g.font = 'italic 700 92px Georgia, serif';
+      g.fillText(brand[0], x, 170, 440);
+      g.font = '700 76px Georgia, serif';
+      g.fillText(brand[1], x, 278, 400);
+      g.font = '400 30px Georgia, serif';
+      g.fillText('— drink responsibly, block poorly —', x, 332, 420);
+    }
+  });
+}
+
+function vessel(shape: keyof typeof PROFILES, kind: string): Model {
+  const spec = PROPS[kind];
+  const { out, hulls, inner } = PROFILES[shape];
+  const h = Math.max(...out.map((p) => p[1]));
+  const half = h / 2;
+  const object = new THREE.Group();
+  const liquid = LIQUIDS[spec.liquid!];
+
+  let liquidMat: THREE.ShaderMaterial | undefined;
+  if (shape !== 'can') {
+    // Through colored glass, beer is mostly the color of the glass.
+    const tint = (c: string) => (spec.glass ? `#${new THREE.Color(c).lerp(new THREE.Color(spec.glass), 0.78).getHexString()}` : c);
+    liquidMat = liquidMaterial(tint(liquid.body), liquid.foam && tint(liquid.foam));
+    object.add(mesh(lathe(inner, half), liquidMat, false));
+  }
+
+  if (shape === 'can') {
+    const art = label(spec.brand!, '#a3201c', '#f3dfb4');
+    object.add(mesh(lathe(out, half), solid('#a4a8ac', 0.38, { metalness: 0.9 })));
+    object.add(mesh(new THREE.CylinderGeometry(1.262, 1.262, 3.9, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.33 - half), solid('#ffffff', 0.35, { map: art, metalness: 0.35 })));
+    object.add(mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.03, 20).rotateX(Math.PI / 2).scale(1, 1.35, 1).translate(0, 0.48, 4.63 - half), solid('#0b0b0b', 1)));
+  } else {
+    const glass = glassMaterial(spec.glass ?? '#e8f2f5', spec.glass ? 0.62 : 0.2);
+    const body = mesh(lathe(out, half, 48), glass);
+    body.renderOrder = 3;
+    body.receiveShadow = false;
+    object.add(body);
+    if (shape === 'bottle') {
+      const art = label(spec.brand!, spec.glass === '#1f5c2c' ? '#d9e3c4' : '#efe3c2', spec.glass === '#1f5c2c' ? '#8d1f14' : '#2d4a21');
+      const paper = mesh(new THREE.CylinderGeometry(1.165, 1.165, 2.5, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.75, { map: art }));
+      paper.renderOrder = 4;
+      object.add(paper);
+    } else {
+      // A bright rim: it's what makes a clear glass read as glass.
+      const [lipR, lipZ] = out[out.length - 1];
+      const rim = mesh(new THREE.TorusGeometry(lipR + 0.03, 0.045, 8, 48).translate(0, 0, lipZ - half), glassMaterial('#ffffff', 0.55), false);
+      rim.renderOrder = 5;
+      object.add(rim);
+    }
+    if (shape === 'stein') {
+      const path = new THREE.CatmullRomCurve3(
+        [[1.5, 4.0], [2.3, 4.05], [2.75, 3.4], [2.75, 1.9], [2.3, 1.15], [1.5, 1.1]].map(([x, z]) => new THREE.Vector3(x, 0, z - half))
+      );
+      const handle = mesh(new THREE.TubeGeometry(path, 32, 0.24, 12), glassMaterial('#e8f2f5', 0.4));
+      handle.renderOrder = 4;
+      object.add(handle);
+    }
+  }
+
+  const [lipR, lipZ] = shape === 'can' ? [0.75, 4.6] : out[out.length - 1];
+  const zTop = { bottle: 6.2, can: 4.3, pint: 5.1, stein: 4.5, wine: 4.9 }[shape];
+  return {
+    object, half, radius: Math.hypot(half, out.reduce((m, p) => Math.max(m, p[0]), 0)),
+    hulls: [
+      ...hulls.map(([a, b]) => ringHull(out.slice(a, b), half)),
+      ...(shape === 'stein' ? [boxHull(0.5, 0.2, 1.5).map((v, i) => (i % 3 === 0 ? v + 2.4 : i % 3 === 2 ? v + 2.6 - half : v)) as Float32Array] : []),
+    ],
+    ballast: { z: 0.35 - half, r: shape === 'wine' ? 1.1 : 0.9 },
+    density: 1, bounce: 0.12, friction: 0.55,
+    liquid: liquidMat,
+    vessel: {
+      zBase: -half, zLip: lipZ - half, lipR,
+      r: shape === 'wine' ? 1.2 : inner[inner.length >> 1][0],
+      zEmpty: inner[0][1] - half, zFull: zTop - half,
+      volume: { bottle: 330_000, can: 330_000, pint: 480_000, stein: 640_000, wine: 190_000 }[shape],
+      flow: { bottle: 0.28, can: 0.3, pint: 1.5, stein: 1.6, wine: 1.1 }[shape],
+    },
+  };
+}
+
+function pretzel(): Model {
+  const pts: [number, number, number][] = [
+    [-0.75, -0.95, 0.2], [-0.2, -0.2, 0.16], [0.2, 0.15, -0.14], [0.75, 0.85, 0], [1.4, 0.7, 0], [1.5, -0.2, 0], [0.95, -0.95, 0],
+    [0, -1.2, 0], [-0.95, -0.95, 0], [-1.5, -0.2, 0], [-1.4, 0.7, 0], [-0.75, 0.85, 0], [-0.2, 0.15, 0.14], [0.2, -0.2, 0.2], [0.75, -0.95, 0.2],
+  ];
+  const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p)));
+  const object = new THREE.Group();
+  object.add(mesh(new THREE.TubeGeometry(curve, 110, 0.27, 12), solid('#8a4514', 0.42)));
+  const tip = new THREE.SphereGeometry(0.28, 12, 8);
+  for (const e of [pts[0], pts[pts.length - 1]]) object.add(mesh(tip.clone().translate(...e), solid('#8a4514', 0.42)));
+  const salt = new THREE.InstancedMesh(new THREE.BoxGeometry(0.085, 0.085, 0.085), solid('#fffdf5', 0.5), 90);
+  const m = new THREE.Matrix4();
+  const at = new THREE.Vector3();
+  for (let i = 0; i < 90; i++) {
+    curve.getPointAt(((i * 0.618) % 1) * 0.98 + 0.01, at);
+    const a = ((i * 2.399) % 2.2) - 1.1;
+    const side = i * 1.7;
+    at.add(new THREE.Vector3(Math.sin(a) * 0.27 * Math.cos(side), Math.sin(a) * 0.27 * Math.sin(side), Math.cos(a) * 0.28));
+    m.makeRotationFromEuler(new THREE.Euler(i, i * 2, i * 3)).setPosition(at);
+    salt.setMatrixAt(i, m);
+  }
+  object.add(salt);
+  return {
+    object, half: 0.3, radius: 1.8,
+    hulls: [ringHull([[1.35, 0], [1.6, 0.25], [1.35, 0.56]], 0.28).map((v, i) => (i % 3 === 1 ? v * 0.8 - 0.1 : v)) as Float32Array],
+    density: 0.5, bounce: 0.25, friction: 0.7,
+  };
+}
+
+function cheeto(): Model {
+  const curve = new THREE.CatmullRomCurve3([[-1, -0.12, 0], [-0.4, 0.14, 0], [0.3, -0.05, 0], [1, 0.16, 0]].map((p) => new THREE.Vector3(...(p as [number, number, number]))));
+  const g = new THREE.TubeGeometry(curve, 48, 0.24, 14);
+  // Taper the ends into nubs.
+  const p = g.attributes.position as THREE.BufferAttribute;
+  const c = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    const t = Math.floor(i / 15) / 48;
+    curve.getPointAt(t, c);
+    const k = Math.sqrt(Math.max(0, 1 - Math.pow(Math.abs(t * 2 - 1), 7)));
+    p.setXYZ(i, c.x + (p.getX(i) - c.x) * k, c.y + (p.getY(i) - c.y) * k, c.z + (p.getZ(i) - c.z) * k);
+  }
+  const object = new THREE.Group();
+  object.add(mesh(roughen(g, 0.09, 9), solid('#f46a06', 1)));
+  return { object, half: 0.26, radius: 1.1, hulls: [boxHull(0.95, 0.17, 0.17), boxHull(0.8, 0.25, 0.25)], density: 0.15, bounce: 0.3, friction: 0.9 };
+}
+
+function chip(): Model {
+  const ring = new THREE.RingGeometry(0.001, 1.15, 40, 10);
+  const p = ring.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i) * 0.82;
+    p.setXYZ(i, x, y, 0.13 * x * x - 0.15 * y * y + 0.02 * Math.sin(x * 9 + y * 4));
+  }
+  ring.computeVertexNormals();
+  const object = new THREE.Group();
+  object.add(mesh(ring, solid('#e9b94c', 0.6, { side: THREE.DoubleSide })));
+  return { object, half: 0.15, radius: 1.2, hulls: [boxHull(1, 0.8, 0.17)], density: 0.15, bounce: 0.2, friction: 0.6 };
+}
+
+function pizza(): Model {
+  const object = new THREE.Group();
+  const wedge = (w: number, top: number) => new THREE.Shape([new THREE.Vector2(0, -2.5), new THREE.Vector2(w, top), new THREE.Vector2(w * 0.5, top + 0.22), new THREE.Vector2(-w * 0.5, top + 0.22), new THREE.Vector2(-w, top)]);
+  const slab = (w: number, top: number, depth: number, z: number, color: string, rough: number) =>
+    object.add(mesh(new THREE.ExtrudeGeometry(wedge(w, top), { depth, bevelSize: 0.04, bevelThickness: 0.04, bevelSegments: 2 }).translate(0, 0, z), solid(color, rough)));
+  slab(1.6, 1.7, 0.1, -0.17, '#c98b42', 0.9);
+  slab(1.5, 1.5, 0.04, -0.03, '#b5301a', 0.5);
+  slab(1.38, 1.42, 0.06, 0.03, '#eab23c', 0.6);
+  const crust = new THREE.CatmullRomCurve3([[-1.65, 1.65], [-0.8, 1.95], [0.8, 1.95], [1.65, 1.65]].map(([x, y]) => new THREE.Vector3(x, y, 0)));
+  object.add(mesh(roughen(new THREE.TubeGeometry(crust, 30, 0.27, 12), 0.05, 6), solid('#b8742c', 0.8)));
+  for (const e of [-1.65, 1.65]) object.add(mesh(new THREE.SphereGeometry(0.26, 12, 8).translate(e, 1.65, 0), solid('#b8742c', 0.8)));
+  for (const [x, y] of [[-0.6, 0.85], [0.6, 0.95], [0.05, -0.1], [0.02, -1.3]]) {
+    object.add(mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.07, 24).rotateX(Math.PI / 2).translate(x * (y < -1 ? 0.5 : 1), y, 0.14), solid('#96160f', 0.6)));
+  }
+  return { object, half: 0.25, radius: 2.6, hulls: [new Float32Array([-0.2, 0.2].flatMap((z) => [[0, -2.5], [-1.7, 1.6], [1.7, 1.6], [-0.8, 2.1], [0.8, 2.1]].flatMap(([x, y]) => [x, y, z])))], density: 0.4, bounce: 0.05, friction: 0.9 };
+}
+
+function napkin(): Model {
+  const g = new THREE.PlaneGeometry(3.2, 3.2, 28, 28);
+  const p = g.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    p.setZ(i, 0.07 * Math.sin(x * 2.1 + y) + 0.05 * Math.sin(y * 3.3 - x * 1.7) + 0.06 * Math.pow(Math.max(Math.abs(x), Math.abs(y)) / 1.6, 4) * Math.sin(x * 5 + y * 4) + 0.13);
+  }
+  g.computeVertexNormals();
+  const object = new THREE.Group();
+  object.add(mesh(g, solid('#f4f1ea', 0.95, { side: THREE.DoubleSide })));
+  return { object, half: 0.08, radius: 2.2, hulls: [boxHull(1.5, 1.5, 0.07)], density: 0.15, bounce: 0, friction: 0.8 };
+}
+
+function d6(): Model {
+  const s = 0.48;
+  const spots: Record<number, [number, number][]> = {
+    1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]], 4: [[-1, -1], [1, 1], [-1, 1], [1, -1]],
+    5: [[-1, -1], [1, 1], [-1, 1], [1, -1], [0, 0]], 6: [[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 0], [1, 1]],
+  };
+  const face = (n: number) =>
+    solid('#ffffff', 0.25, {
+      map: canvasTexture(128, 128, (g) => {
+        g.fillStyle = '#b01e23';
+        g.fillRect(0, 0, 128, 128);
+        g.fillStyle = '#fff8ea';
+        for (const [x, y] of spots[n]) {
+          g.beginPath();
+          g.arc(64 + x * 32, 64 + y * 32, 12, 0, 7);
+          g.fill();
+        }
+      }),
+    });
+  // Box faces come in +x −x +y −y +z −z order; opposite faces add up to 7.
+  const values = [1, 6, 2, 5, 3, 4];
+  const axes: [number, number, number][] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  const object = new THREE.Group();
+  object.add(mesh(new RoundedBoxGeometry(s * 2, s * 2, s * 2, 3, 0.11), values.map(face)));
+  return {
+    object, half: s, radius: 0.85, hulls: [boxHull(s, s, s)], density: 1.2, bounce: 0.35, friction: 0.45,
+    faces: values.map((value, i) => ({ value, normal: new THREE.Vector3(...axes[i]) })),
+  };
+}
+
+function d20(): Model {
+  const g = new THREE.IcosahedronGeometry(0.82, 0);
+  const p = g.attributes.position as THREE.BufferAttribute;
+  const centers = Array.from({ length: 20 }, (_, i) =>
+    new THREE.Vector3().fromBufferAttribute(p, i * 3).add(new THREE.Vector3().fromBufferAttribute(p, i * 3 + 1)).add(new THREE.Vector3().fromBufferAttribute(p, i * 3 + 2)).normalize()
+  );
+  // Number the faces so opposite ones add up to 21.
+  const order = [1, 13, 7, 17, 5, 11, 3, 15, 9, 19];
+  const values = new Array<number>(20).fill(0);
+  let next = 0;
+  centers.forEach((c, i) => {
+    if (values[i]) return;
+    values[i] = order[next++];
+    values[centers.findIndex((o) => o.dot(c) < -0.99)] = 21 - values[i];
+  });
+  const cell = 128;
+  const art = canvasTexture(cell * 5, cell * 4, (ctx) => {
+    ctx.fillStyle = '#20306e';
+    ctx.fillRect(0, 0, cell * 5, cell * 4);
+    ctx.fillStyle = '#f4e3ae';
+    ctx.font = '700 46px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    values.forEach((v, i) => ctx.fillText(v === 6 || v === 9 ? `${v}.` : String(v), ((i % 5) + 0.5) * cell, (Math.floor(i / 5) + 0.5) * cell));
+  });
+  const uv = new Float32Array(120);
+  for (let i = 0; i < 20; i++) {
+    const cx = ((i % 5) + 0.5) / 5;
+    const cy = 1 - (Math.floor(i / 5) + 0.5) / 4;
+    [[0, 0.48], [-0.416, -0.24], [0.416, -0.24]].forEach(([u, v], k) => {
+      uv[(i * 3 + k) * 2] = cx + u / 5;
+      uv[(i * 3 + k) * 2 + 1] = cy + v / 4;
+    });
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  const object = new THREE.Group();
+  object.add(mesh(g, solid('#ffffff', 0.22, { map: art, flatShading: true })));
+  return {
+    object, half: 0.65, radius: 0.85, hulls: [new Float32Array(p.array)], density: 1.2, bounce: 0.35, friction: 0.45,
+    faces: values.map((value, i) => ({ value, normal: centers[i] })),
+  };
+}
+
+const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d20 };
+
+export function buildModel(kind: string): Model {
+  const { shape } = PROPS[kind];
+  return FOOD[shape]?.() ?? vessel(shape as keyof typeof PROFILES, kind);
+}
+
+export function disposeModel(m: Model): void {
+  m.object.traverse((o) => {
+    const x = o as THREE.Mesh;
+    x.geometry?.dispose();
+    for (const mat of [x.material ?? []].flat()) {
+      (mat as THREE.MeshStandardMaterial).map?.dispose();
+      mat.dispose();
+    }
+  });
+}

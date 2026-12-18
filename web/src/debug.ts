@@ -6,7 +6,7 @@
  * them stream.
  */
 
-const NOISY = new Set(['cursor', 'drag', 'presence']);
+const NOISY = new Set(['cursor', 'drag', 'presence', 'fx']);
 
 export function logWire(
   dir: 'send' | 'recv',

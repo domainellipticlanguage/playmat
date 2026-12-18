@@ -85,17 +85,17 @@ async function setupRoom(ctx) {
   await page.waitForTimeout(750);
   const armed = (await page.locator('.press-armed').count()) === 1;
   await touch('touchEnd', []);
-  await page.locator('.ctx-menu').waitFor({ timeout: 2000 }).catch(() => {});
-  const menuUp = (await page.locator('.ctx-menu').count()) === 1;
+  await page.locator('.ctx-menu:not(.sub)').waitFor({ timeout: 2000 }).catch(() => {});
+  const menuUp = (await page.locator('.ctx-menu:not(.sub)').count()) === 1;
   const hasUntap = menuUp && (await page.getByText('Untap all').count()) > 0;
   check('long-press arms (ring cue shows)', armed);
   check('release after long-press opens table menu', menuUp && hasUntap);
   // Menu must not close itself instantly; dismiss it with a tap elsewhere.
   await page.waitForTimeout(300);
-  check('menu survives its own opening tap', (await page.locator('.ctx-menu').count()) === 1);
+  check('menu survives its own opening tap', (await page.locator('.ctx-menu:not(.sub)').count()) === 1);
   await page.touchscreen.tap(210, 700);
   await page.waitForTimeout(300);
-  check('tap elsewhere closes the menu', (await page.locator('.ctx-menu').count()) === 0);
+  check('tap elsewhere closes the menu', (await page.locator('.ctx-menu:not(.sub)').count()) === 0);
 
   // Long-press then drag → marquee selects the two cards, no menu.
   const boxes = [];
@@ -117,7 +117,7 @@ async function setupRoom(ctx) {
   const selCount = await page.locator('.tcard.selected').count();
   check('long-press + drag shows marquee rect', rectShown);
   check('marquee selected both cards', selCount === 2, `selected=${selCount}`);
-  check('no menu after marquee', (await page.locator('.ctx-menu').count()) === 0);
+  check('no menu after marquee', (await page.locator('.ctx-menu:not(.sub)').count()) === 0);
 
   // Long-press a card → its crucible menu opens (drag abandoned).
   const cardPos = await center(page.locator('.tcard').first());
@@ -223,7 +223,7 @@ async function setupRoom(ctx) {
   // Right-click on the felt still opens the table menu.
   await page.mouse.click(500, 300, { button: 'right' });
   await page.waitForTimeout(300);
-  check('right-click still opens table menu', (await page.locator('.ctx-menu').count()) === 1);
+  check('right-click still opens table menu', (await page.locator('.ctx-menu:not(.sub)').count()) === 1);
   await page.keyboard.press('Escape');
 
   // ---- dragPansTable pref: plain drag pans again, shift+drag marquees ----

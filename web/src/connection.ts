@@ -20,6 +20,16 @@ import { EventsClient } from './transport';
 import { persisted, type StoredSession } from './session';
 import { useGame } from './store';
 
+/**
+ * Where realistic mode plugs in (it registers itself; see realism/sync.ts).
+ * A hook rather than an import so the core never depends on the toy.
+ */
+export const fxHooks: {
+  receive?: (ev: Extract<EphemeralEvent, { t: 'fx' }>) => void;
+  /** Connected (or reconnected) to this room and synced. */
+  ready?: (roomCode: string) => void;
+} = {};
+
 let client: EventsClient | null = null;
 let presenceTimer: ReturnType<typeof setInterval> | null = null;
 let pruneTimer: ReturnType<typeof setInterval> | null = null;
@@ -196,6 +206,10 @@ export async function startSession(session: StoredSession): Promise<void> {
     }),
     client.subscribe(ephemeralChannel(session.roomCode), (ev) => {
       logWire('recv', 'ephemeral', [ev]);
+      if ((ev as EphemeralEvent).t === 'fx') {
+        fxHooks.receive?.(ev as Extract<EphemeralEvent, { t: 'fx' }>);
+        return;
+      }
       useGame.getState().applyEphemeral(ev as EphemeralEvent);
     }),
   ]);
@@ -209,6 +223,7 @@ export async function startSession(session: StoredSession): Promise<void> {
   }
   useGame.getState().applySnapshot(snap);
   adoptExistingSetup();
+  fxHooks.ready?.(session.roomCode);
 
   // Publish identity (color/playmat ride on PlayerState) right away: until
   // the first publish, everyone renders seat-default colors, so a player with
@@ -224,6 +239,7 @@ export async function startSession(session: StoredSession): Promise<void> {
       .then((s) => {
         useGame.getState().applySnapshot(s);
         adoptExistingSetup();
+        fxHooks.ready?.(session.roomCode);
       })
       .catch(() => undefined);
   });

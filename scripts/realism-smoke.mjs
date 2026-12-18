@@ -1,0 +1,237 @@
+#!/usr/bin/env node
+/**
+ * Realistic mode check (headless; needs `npm run dev`): two players, one room.
+ * Mode, props, spills, wet cards, thrown cards, carvings and dice reach the
+ * other side; a latecomer is told what's on the table; a settled table goes
+ * quiet on the wire. SHOT=<dir> saves screenshots.
+ */
+import { chromium } from 'playwright';
+
+const BASE = process.env.PLAYMAT_URL ?? 'http://localhost:5173';
+const SHOT = process.env.SHOT;
+const results = [];
+const check = (name, ok, detail = '') => {
+  results.push(ok);
+  console.log(`${ok ? '  ✓' : '  ✗'} ${name}${!ok && detail !== '' ? ` — ${JSON.stringify(detail)}` : ''}`);
+};
+
+const browser = await chromium.launch({ args: ['--use-gl=angle', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const errors = [];
+async function player(name, code) {
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: Number(process.env.DPR ?? 1) });
+  // Software rendering is slow; don't let the speed governor bow out.
+  await ctx.addInitScript((q) => localStorage.setItem('playmat-realism-quality', q), process.env.QUALITY ?? '1');
+  const page = await ctx.newPage();
+  page.fx = 0;
+  page.on('pageerror', (e) => errors.push(`${name}: ${e}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(`${name}: ${m.text()}`);
+    if (m.text().startsWith('[wire] ⇡ send ephemeral/fx')) page.fx++;
+  });
+  await page.goto(code ? `${BASE}/?room=${code}` : BASE);
+  await page.getByPlaceholder('Your display name').fill(name);
+  await page.getByRole('button', { name: code ? /^Join/ : 'Create a room' }).first().click();
+  await page.locator('.battlefield-viewport').waitFor({ timeout: 15_000 });
+  await page.waitForFunction(() => window.__game.getState().synced);
+  await page.waitForTimeout(800);
+  if (!code) {
+    await page.locator('textarea').fill('12 Forest\n1 Ruin Crab');
+    await page.getByRole('button', { name: 'Resolve decklist' }).click();
+    const choose = page.getByRole('button', { name: /Choose this deck/ });
+    const keep = page.getByRole('button', { name: /^Keep/ });
+    await choose.or(keep).first().waitFor({ timeout: 25_000 });
+    if (await choose.isVisible().catch(() => false)) await choose.click();
+    await keep.click({ timeout: 15_000 });
+  }
+  await page.keyboard.press('Escape');
+  return page;
+}
+const R = (page, f, arg) =>
+  page.evaluate(async ([src, a]) => {
+    const sync = await import('/src/realism/sync.ts');
+    const view = await import('/src/view.ts');
+    return new Function('sync', 'view', 'game', 'a', `return (${src})(sync, view, game, a)`)(sync, view, window.__game, a);
+  }, [f.toString(), arg]);
+const propsOf = (page) => R(page, (sync) => [...sync.props.values()]);
+const until = async (f, ms = 15_000) => {
+  const t = Date.now();
+  let v;
+  while (Date.now() - t < ms) {
+    v = await f();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return v;
+};
+const shot = async (page, name) => SHOT && page.screenshot({ path: `${SHOT}/${name}.png` });
+const toScreen = (page, x, y) =>
+  R(page, (sync, view, game, a) => {
+    const r = document.querySelector('.battlefield-viewport').getBoundingClientRect();
+    const p = view.worldToScreen(view.liveView.current, a[0], a[1]);
+    return { x: p.x + r.left, y: p.y + r.top };
+  }, [x, y]);
+
+const ann = await player('Ann');
+const code = await ann.evaluate(() => window.__game.getState().session.roomCode);
+const bob = await player('Bob', code);
+
+// Something to spill on: two tokens, through the real action.
+const guids = await ann.evaluate(async () => {
+  const g = window.__game.getState();
+  const me = g.session.playerId;
+  const { sendState } = await import('/src/connection.ts');
+  const mk = (guid, x, y) => [
+    { t: 'pool', g: g.room.gameId, by: me, seq: Date.now(), chunk: guid === 'tokA' ? 900 : 901, nChunks: 1, cards: [{ guid, ownerId: me, isToken: true, custom: { name: guid, typeLine: 'Token Creature — Goblin', power: '1', toughness: '1' } }] },
+    { t: 'card', g: g.room.gameId, by: me, seq: 1, card: { guid, zone: 'battlefield', ownerId: me, controllerId: me, x, y, tapped: false, faceDown: false, faceIndex: 0, rotIndex: 0, counters: {}, order: 0 } },
+  ];
+  sendState([...mk('tokA', 1200, 1250), ...mk('tokB', 700, 1800)]);
+  return ['tokA', 'tokB'];
+});
+
+// --- turn it on, through the menu ---
+await ann.getByRole('button', { name: 'Game ▾' }).click();
+await ann.locator('.ctx-menu .item.has-sub', { hasText: 'Realistic mode' }).hover();
+await ann.locator('.ctx-menu.sub .item', { hasText: 'Full' }).click();
+check('mode reaches the other player', await until(() => R(bob, (s) => s.useRealism.getState().mode === 'full')));
+check('canvas shows for both', (await until(() => bob.locator('.realism-canvas').count())) === 1 && (await ann.locator('.realism-canvas').count()) === 1);
+await ann.waitForTimeout(2500);
+
+// --- put things down ---
+const spread = [['pils', 900, 1500], ['stout', 1500, 1500], ['ipa', 1800, 1200], ['lager', 600, 1200], ['can', 500, 1650], ['stein', 1900, 1700], ['wine', 1200, 1900],
+  ['pretzel', 1000, 800], ['cheeto', 1350, 750], ['cheeto', 1480, 820], ['chip', 1650, 800], ['pizza', 700, 700], ['napkin', 2050, 900]];
+for (const s of spread) {
+  await R(ann, (sync, v, g, a) => sync.spawn(a[0], { x: a[1], y: a[2] }), s);
+  await ann.waitForTimeout(40);
+}
+const settled = await until(async () => {
+  const p = await propsOf(bob);
+  return p.length === spread.length && p.every((x) => x.state === 1) && p;
+}, 25_000);
+check('13 props land, settle and reach the other player', !!settled, (await propsOf(bob)).map((p) => [p.kind, p.state, p.p[2]]));
+check('nothing sinks into the table', (await propsOf(ann)).every((p) => p.p[2] > 0.04), (await propsOf(ann)).map((p) => [p.kind, p.p[2]]));
+const upright = (await propsOf(ann)).filter((p) => ['pils', 'stout', 'ipa', 'lager', 'can', 'stein', 'wine'].includes(p.kind));
+check('glasses land on their feet', upright.every((p) => 1 - 2 * (p.q[0] ** 2 + p.q[1] ** 2) > 0.98 && p.fill > 0.9), upright.map((p) => [p.kind, p.fill, p.q]));
+await shot(ann, '1-props');
+await shot(bob, '1-props-bob');
+await ann.waitForTimeout(1500);
+const quiet = ann.fx;
+await ann.waitForTimeout(3000);
+check('a settled table sends nothing', ann.fx === quiet, ann.fx - quiet);
+
+// --- pick up a pint and pour it over a card ---
+const pint = (await propsOf(ann)).find((p) => p.kind === 'pils');
+let at = await toScreen(ann, pint.p[0] * 100, -pint.p[1] * 100);
+await ann.mouse.move(at.x, at.y - 8);
+await ann.mouse.down();
+const over = await toScreen(ann, 1080, 1230);
+await ann.mouse.move(over.x, over.y, { steps: 12 });
+await ann.waitForTimeout(500);
+await ann.keyboard.down('e');
+await ann.waitForTimeout(1300);
+await shot(ann, '2-pouring');
+await ann.waitForTimeout(1200);
+await ann.keyboard.up('e');
+check('tipping a pint empties it', await until(async () => (await propsOf(ann)).find((p) => p.id === pint.id).fill < 0.3), (await propsOf(ann)).find((p) => p.id === pint.id));
+await ann.mouse.up();
+check('the other player sees the card get wet', await until(() => bob.locator('[data-guid=tokA].soaked').count()));
+await ann.waitForTimeout(3000);
+await shot(ann, '3-puddle');
+await shot(bob, '3-puddle-bob');
+
+// --- throw a card off the table ---
+const before = await ann.evaluate(() => window.__game.getState().cards.tokB);
+at = await toScreen(ann, before.x, before.y);
+await ann.mouse.move(at.x, at.y);
+await ann.mouse.down();
+await ann.mouse.move(at.x - 20, at.y, { steps: 2 });
+for (let i = 1; i <= 6; i++) await ann.mouse.move(at.x - 20 - i * 28, at.y);
+await ann.mouse.up();
+await ann.waitForTimeout(1200);
+const after = await bob.evaluate(() => window.__game.getState().cards.tokB);
+check('a thrown card slides on and lands on the floor', after.x < 60, [before.x, after.x]);
+check('…and shows as on the floor', (await bob.locator('[data-guid=tokB].on-floor').count()) === 1);
+await ann.keyboard.press('Control+z');
+check('…and undo brings it back', await until(() => bob.evaluate((x) => window.__game.getState().cards.tokB.x === x, before.x)));
+
+// --- an ordinary drop stays put ---
+await ann.waitForTimeout(400);
+await ann.mouse.move(at.x, at.y);
+await ann.mouse.down();
+await ann.mouse.move(at.x + 60, at.y + 10, { steps: 10 });
+await ann.waitForTimeout(120);
+await ann.mouse.up();
+await ann.waitForTimeout(300);
+const placed = await ann.evaluate(() => window.__game.getState().cards.tokB);
+const want = await toScreen(ann, placed.x, placed.y);
+check('an ordinary drop lands where it was let go', Math.hypot(want.x - at.x - 60, want.y - at.y - 10) < 2, want);
+
+// --- carve ---
+await R(ann, (s) => s.useRealism.setState({ knife: true }));
+await ann.waitForTimeout(200);
+const path = [[250, 900], [250, 600], [350, 750], [450, 600], [450, 900]];
+let p0 = await toScreen(ann, ...path[0]);
+await ann.mouse.move(p0.x, p0.y);
+await ann.mouse.down();
+for (const q of path.slice(1)) {
+  p0 = await toScreen(ann, ...q);
+  await ann.mouse.move(p0.x, p0.y, { steps: 10 });
+}
+await ann.mouse.up();
+await ann.keyboard.press('Escape');
+check('carving reaches the other player', await until(() => R(bob, (s) => s.useRealism.getState().cuts.length > 0)));
+check('Escape puts the knife away', await R(ann, (s) => !s.useRealism.getState().knife));
+
+// --- dice ---
+await ann.getByRole('button', { name: '🍺 ▾' }).click();
+await ann.locator('.ctx-menu .item', { hasText: 'Throw a d20' }).click();
+const rolled = await until(() => bob.evaluate(() => window.__game.getState().log.map((l) => l.text).find((t) => /threw a d20/.test(t))), 20_000);
+check('a thrown d20 is read out to everyone', !!rolled, rolled);
+console.log(`    “${rolled}”`);
+await shot(ann, '4-all');
+
+// --- Bob grabs Ann's bottle ---
+const bottle = (await propsOf(bob)).find((p) => p.kind === 'ipa');
+at = await toScreen(bob, bottle.p[0] * 100, -bottle.p[1] * 100);
+await bob.mouse.move(at.x, at.y - 8);
+await bob.mouse.down();
+await bob.mouse.move(at.x + 90, at.y - 40, { steps: 10 });
+await bob.waitForTimeout(700);
+await bob.mouse.up();
+const moved = await until(async () => {
+  const a = (await propsOf(ann)).find((p) => p.id === bottle.id);
+  const b = (await propsOf(bob)).find((p) => p.id === bottle.id);
+  return b && a && b.state === 1 && a.state === 1 && Math.hypot(a.p[0] - bottle.p[0], a.p[1] - bottle.p[1]) > 1 && Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]) < 0.05;
+}, 20_000);
+check('another player can pick up my bottle, and we agree where it went', !!moved);
+
+// --- latecomer, refresh ---
+const cat = await player('Cat', code);
+const n = (await propsOf(ann)).length;
+check('a latecomer gets the whole table', await until(async () => (await propsOf(cat)).length === n && (await R(cat, (s) => s.useRealism.getState().cuts.length > 0 && !!s.useRealism.getState().stains.tokA))), [n, (await propsOf(cat)).length]);
+await cat.reload();
+check('…and again after a refresh', await until(async () => (await propsOf(cat).catch(() => [])).length === n));
+
+// --- not for me, thanks ---
+await cat.evaluate(() => window.__game.getState().setPrefs({ hideRealism: true }));
+check('one player can hide it', await until(async () => (await cat.locator('.realism-canvas').count()) === 0 && (await cat.locator('.soaked').count()) === 0));
+check('…without taking it from the rest', (await ann.locator('.realism-canvas').count()) === 1);
+
+// --- a machine that can't: the context dies, the game doesn't ---
+await bob.evaluate(() => document.querySelector('.realism-canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+check('losing the GPU just hides it', await until(async () => (await bob.locator('.realism-canvas').count()) === 0 && (await bob.locator('[data-guid=tokA]').count()) === 1));
+
+// --- put it all away ---
+await R(bob, (s) => s.clearTable());
+check('clearing the table clears it for everyone', await until(async () => (await propsOf(ann)).length === 0 && (await propsOf(cat)).length === 0));
+await R(ann, (s) => s.setMode('off'));
+// Off the table is a fine place for a card; it comes back when asked.
+await ann.evaluate(async () => (await import('/src/actions.ts')).moveCardsGroup([{ guid: 'tokB', x: -3000, y: 1500 }]));
+await ann.evaluate(async () => (await import('/src/actions.ts')).retrieveStrays());
+check('a stray card comes back to the table when asked', await until(() => bob.evaluate(() => window.__game.getState().cards.tokB.x === 95)));
+check('off is off', await until(async () => (await ann.locator('.realism-canvas').count()) === 0));
+check('no errors', errors.length === 0, errors.slice(0, 5));
+
+await browser.close();
+const failed = results.filter((r) => !r).length;
+console.log(failed ? `\n${failed} failed` : `\nAll ${results.length} passed`);
+process.exit(failed ? 1 : 0);

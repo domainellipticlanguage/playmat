@@ -10,10 +10,14 @@ import { TableCard } from './TableCard';
 import { MARKERS, TableDie, askBallot, dieMenuItems, voteMenuItem } from './TableDie';
 import { paletteColor } from '../colors';
 import { playmatImageUrl } from '../cards';
+import { CarvedTable, RealismLayer } from '../realism/RealismLayer';
+import { putHereItems } from '../realism/menu';
+import { throwCards } from '../realism/throw';
 import { cropAspect, cropBackground, parseArtCrop } from '../art';
 import {
   CARD_H,
   CARD_W,
+  REACH,
   TABLE,
   liveView,
   matRect,
@@ -72,6 +76,11 @@ export function PlaymatImage({ art, frame }: { art: string; frame?: PlaymatFrame
     </>
   );
 }
+
+const strayItem = () => {
+  const n = actions.strayCards().length;
+  return n ? [{ label: `Bring stray cards back to the table (${n})`, action: () => actions.retrieveStrays() }] : [];
+};
 
 /**
  * One player's mat: a rounded rect in world coordinates, their color on the
@@ -296,6 +305,16 @@ export function Battlefield() {
     longPressRef.current = null;
   };
 
+  const tableOffScreen = () => {
+    const r = viewportRef.current!.getBoundingClientRect();
+    const half = (TABLE / 2) * view.k;
+    return Math.abs(view.cx - r.width / 2) > r.width / 2 + half * 0.6 || Math.abs(view.cy - r.height / 2) > r.height / 2 + half * 0.6;
+  };
+  const centerTable = () => {
+    const r = viewportRef.current!.getBoundingClientRect();
+    setView((v) => ({ ...v, cx: r.width / 2, cy: r.height / 2 }));
+  };
+
   /** The background's table menu, at a screen point (right-click or touch release). */
   const openTableMenu = (clientX: number, clientY: number) => {
     if (!session || session.seat === null) return;
@@ -316,6 +335,8 @@ export function Battlefield() {
           ? [{ label: `Redo ${actions.redoLabel()}  (⇧⌘Z)`, action: () => actions.redoLast() }]
           : []),
         ...(actions.canUndo() || actions.canRedo() ? [{ sep: true, label: '' }] : []),
+        // Panned off into the void: the way home.
+        ...(tableOffScreen() ? [{ label: 'Back to the table', action: centerTable }, { sep: true, label: '' }] : []),
         { label: 'Untap all  (U)', action: () => actions.untapAll() },
         {
           label: 'Tap all',
@@ -323,6 +344,7 @@ export function Battlefield() {
         },
         { sep: true, label: '' },
         { label: 'Take turn — untap, upkeep, draw', action: () => actions.takeTurn() },
+        ...strayItem(),
         { label: 'Proliferate all counters', action: () => actions.proliferate() },
         { sep: true, label: '' },
         {
@@ -353,6 +375,7 @@ export function Battlefield() {
             if (text != null) actions.addBallot(world, text);
           },
         },
+        ...putHereItems(world),
         voteMenuItem(),
         ...(actions.hiddenBallotCount() > 0
           ? [
@@ -711,7 +734,7 @@ export function Battlefield() {
           // drop point, so peers' ghosts sit where the card will land while
           // the authoritative state event is still in flight.
           publishDrag(drag.guids[0], dragPositions[drag.guids[0]], true);
-          actions.moveCardsGroup(moves);
+          actions.moveCardsGroup(throwCards(moves));
         }
       }
       if (session) sendEphemeral({ t: 'dragend', by: session.playerId, guid: drag.guids[0], ts: Date.now() });
@@ -751,12 +774,12 @@ export function Battlefield() {
     }
   };
 
-  /** Keep the table from being flung entirely off-screen. */
+  /** Pan as far as a card can be (REACH), and no further. */
   const clampView = (v: ViewTransform): ViewTransform => {
     const el = viewportRef.current;
     if (!el) return v;
     const r = el.getBoundingClientRect();
-    const reach = (TABLE / 2) * v.k + 40;
+    const reach = REACH * v.k;
     return {
       ...v,
       cx: Math.min(r.width / 2 + reach, Math.max(r.width / 2 - reach, v.cx)),
@@ -898,6 +921,7 @@ export function Battlefield() {
             pool={pool}
           />
         ))}
+        <CarvedTable />
         {battlefieldCards.filter((c) => !dragPositions[c.guid]).map(renderCard)}
         {Object.entries(cursors).map(([pid, cur]) => (
           <div
@@ -910,6 +934,7 @@ export function Battlefield() {
           </div>
         ))}
       </div>
+      <RealismLayer viewport={viewportRef} view={view} />
       {marquee && (
         <div
           className="marquee-rect"

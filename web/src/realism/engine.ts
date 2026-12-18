@@ -1,0 +1,1103 @@
+/**
+ * Realistic mode's physics and rendering: a transparent WebGL canvas laid over
+ * the (DOM) table. Loaded on demand, and only runs while something moves — a
+ * settled table costs nothing.
+ *
+ * The camera is a fixed eye above the table, set back toward my edge, with an
+ * off-axis projection arranged so the tabletop plane lands pixel-for-pixel on
+ * the DOM table at any pan or zoom. Things with height lean away from me, as
+ * they would if I were sitting there.
+ *
+ * Physics units are 100 table units; x right, y away from seat 0, z up.
+ */
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { CARD_W, TABLE, screenToWorld, type ViewTransform } from '../view';
+import { useGame } from '../store';
+import { useUI } from '../uiStore';
+import * as actions from '../actions';
+import { LIQUIDS, PROPS } from './catalog';
+import { Fluid } from './fluid';
+import { buildModel, disposeModel, type Model } from './models';
+import { carveLive } from './carve';
+import {
+  HELD, MOVING, RESTING, TAB, cutTable, engineHooks, props, removeProps, sendProps, stain, useRealism,
+  type Fling, type PropRec,
+} from './sync';
+
+const STEP = 1 / 120;
+/** Slower than true gravity at this scale, so falls and spills read well. */
+const GRAVITY = 160;
+const EYE_HEIGHT = 42;
+const EYE_BACK = 17;
+/** Below this a prop has fallen past the table and is gone. */
+const FLOOR = -28;
+const MAX_DROPS = 1600;
+/** A peer silent this long mid-motion has left; someone else picks it up. */
+const ABANDONED_MS = 3000;
+
+interface Prop {
+  rec: PropRec;
+  model: Model;
+  body: RAPIER.RigidBody;
+  heard: number;
+  sent: number;
+  /** Final pose still to be repeated (the channel may drop one). */
+  echoAt: number;
+  stillFor: number;
+  /** Dice: in the middle of a roll worth announcing. */
+  rolling: boolean;
+  slosh: { x: number; y: number; vx: number; vy: number; lastV: THREE.Vector3 };
+  pourDebt: number;
+  shownP: THREE.Vector3;
+  shownQ: THREE.Quaternion;
+}
+
+interface Hold {
+  prop: Prop;
+  pointerId: number;
+  /** Where the pointer is, viewport-local. */
+  at: { x: number; y: number };
+  start: { x: number; y: number };
+  offset: THREE.Vector3;
+  yaw: number;
+  tilt: number;
+  tipping: number;
+  moved: boolean;
+  menuTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface Drop {
+  p: THREE.Vector3;
+  v: THREE.Vector3;
+  amount: number;
+  absorb: readonly [number, number, number];
+  mine: boolean;
+}
+
+/** Crucible closes an open card menu on a document-level pointerdown, which the
+ * presses we swallow would never become. */
+const closeCardMenus = () => document.dispatchEvent(new PointerEvent('pointerdown'));
+
+const tmpV = new THREE.Vector3();
+const tmpQ = new THREE.Quaternion();
+const UP = new THREE.Vector3(0, 0, 1);
+
+export class Engine {
+  private readonly r: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.PerspectiveCamera();
+  private readonly sun = new THREE.DirectionalLight('#fff1dc', 1.9);
+  private readonly world = new RAPIER.World({ x: 0, y: 0, z: -GRAVITY });
+  private readonly entities = new Map<string, Prop>();
+  private fluid: Fluid | null = null;
+  private drops: Drop[] = [];
+  private readonly dropPoints: THREE.Points;
+  private flying: { body: RAPIER.RigidBody; from: THREE.Vector3; d: THREE.Vector3; t0: number; ms: number }[] = [];
+  private labels: { sprite: THREE.Sprite; until: number }[] = [];
+  private hold: Hold | null = null;
+  private cutting: { pointerId: number; pts: number[]; since: number } | null = null;
+  private view: ViewTransform = { k: 0.3, theta: 0, cx: 0, cy: 0 };
+  private readonly eye = new THREE.Vector3();
+  private readonly right = new THREE.Vector3(1, 0, 0);
+  private readonly away = new THREE.Vector3(0, 1, 0);
+  private size = { w: 1, h: 1 };
+  private raf = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private last = 0;
+  private behind = 0;
+  private busyUntil = 0;
+  private lastSend = 0;
+  private spilledUntil = 0;
+  private lastWetCheck = 0;
+  private lastMop = 0;
+  private dustyUntil = 0;
+  private quality = 2;
+  private running = false;
+  /** Time spent in slow frames, and in all of them, since last judged. */
+  private slow = 0;
+  private total = 0;
+  private dead = false;
+  private readonly cleanup: (() => void)[] = [];
+
+  static async create(host: HTMLElement, canvas: HTMLCanvasElement): Promise<Engine> {
+    await RAPIER.init();
+    return new Engine(host, canvas);
+  }
+
+  private constructor(private readonly host: HTMLElement, private readonly canvas: HTMLCanvasElement) {
+    this.world.numSolverIterations = 8;
+    this.r = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
+    this.r.setClearColor(0, 0);
+    this.r.toneMapping = THREE.NoToneMapping;
+
+    const pmrem = new THREE.PMREMGenerator(this.r);
+    const room = new RoomEnvironment();
+    this.scene.environment = pmrem.fromScene(room, 0.03).texture;
+    this.scene.environmentIntensity = 0.32;
+    room.dispose();
+    pmrem.dispose();
+
+    this.camera.matrixAutoUpdate = false;
+    this.camera.matrixWorldAutoUpdate = false;
+
+    this.sun.position.set(21, 1, 34);
+    this.sun.target.position.set(12, -12, 0);
+    Object.assign(this.sun.shadow.camera, { left: -18, right: 18, top: 18, bottom: -18, near: 5, far: 75 });
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.normalBias = 0.03;
+    this.sun.shadow.radius = 3;
+    this.scene.add(this.sun, this.sun.target);
+
+    // The DOM table is the table. Here it's a shadow catcher, plus an
+    // invisible slab that hides whatever falls off and behind it.
+    const shade = new THREE.Mesh(new THREE.PlaneGeometry(22.8, 22.8), new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false }));
+    shade.position.set(12, -12, 0.004);
+    shade.receiveShadow = true;
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(22.8, 22.8, 1), new THREE.MeshBasicMaterial({ colorWrite: false }));
+    slab.position.set(12, -12, -0.75);
+    slab.renderOrder = -1;
+    this.scene.add(shade, slab);
+    this.world.createCollider(RAPIER.ColliderDesc.cuboid(11.4, 11.4, 4).setTranslation(12, -12, -4).setFriction(0.6).setRestitution(0.2));
+
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_DROPS * 3), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(MAX_DROPS * 3), 3));
+    this.dropPoints = new THREE.Points(g, new THREE.ShaderMaterial({
+      uniforms: { scale: { value: 1 } },
+      vertexShader: `
+        attribute vec3 color; varying vec3 vC; uniform float scale;
+        void main() { vC = color; vec4 m = viewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * m; gl_PointSize = scale * 0.24 / -m.z; }`,
+      fragmentShader: `
+        varying vec3 vC;
+        void main() {
+          vec2 d = gl_PointCoord * 2.0 - 1.0; float r = dot(d, d);
+          if (r > 1.0) discard;
+          float shine = smoothstep(0.35, 0.0, length(d - vec2(0.3, -0.35)));
+          float a = 0.62 * (1.0 - r * r);
+          gl_FragColor = vec4(vC * 0.92 + shine * 0.35, a);
+        }`,
+      transparent: true, depthWrite: false,
+    }));
+    this.dropPoints.frustumCulled = false;
+    this.dropPoints.renderOrder = 2;
+    this.scene.add(this.dropPoints);
+
+    let forced: string | null = null;
+    try {
+      forced = localStorage.getItem('playmat-realism-quality');
+    } catch {
+      /* storage blocked */
+    }
+    const modest = (navigator.hardwareConcurrency ?? 8) <= 4 || matchMedia('(pointer: coarse)').matches;
+    this.locked = forced !== null;
+    this.setQuality(forced !== null ? Number(forced) : modest ? 1 : 2);
+
+    engineHooks.props = (ids) => ids.forEach((id) => this.take(id));
+    engineHooks.gone = (ids) => ids.forEach((id) => this.drop(id));
+    engineHooks.dry = () => {
+      this.fluid?.clear();
+      this.drops = [];
+      this.wake();
+    };
+    engineHooks.fling = (f, mine) => this.fling(f, mine);
+    this.cleanup.push(() => {
+      engineHooks.props = engineHooks.gone = engineHooks.dry = engineHooks.fling = undefined;
+    });
+    this.cleanup.push(useRealism.subscribe((s, was) => {
+      if (s.cuts !== was.cuts) this.fluid?.setCuts(s.cuts);
+    }));
+    // Orange fingers: whatever card I pick up next gets it.
+    this.cleanup.push(useUI.subscribe((s, was) => {
+      if (s.dragging && s.dragging !== was.dragging && performance.now() < this.dustyUntil) {
+        const c = useGame.getState().cards[s.dragging];
+        if (c && !c.die) stain('dust', [s.dragging]);
+      }
+    }));
+    for (const id of props.keys()) this.take(id);
+    this.listen();
+    this.wake(500);
+  }
+
+  private readonly locked: boolean;
+
+  /** 2: everything. 1: no shadows, coarser fluid. 0: no fluid. */
+  private setQuality(q: number): void {
+    this.quality = q;
+    this.r.setPixelRatio(Math.min(window.devicePixelRatio || 1, q === 2 ? 2 : 1));
+    this.r.shadowMap.enabled = q === 2;
+    this.r.shadowMap.type = THREE.PCFShadowMap;
+    this.sun.castShadow = q === 2;
+    const size = q === 2 ? 512 : q === 1 ? 256 : 0;
+    if (this.fluid?.size !== size) {
+      if (this.fluid) {
+        this.scene.remove(this.fluid.mesh);
+        this.fluid.dispose();
+        this.fluid = null;
+      }
+      if (size && Fluid.supported(this.r)) {
+        this.fluid = new Fluid(this.r, size);
+        this.fluid.setCuts(useRealism.getState().cuts);
+        this.scene.add(this.fluid.mesh);
+      }
+    }
+    this.resize(this.size.w, this.size.h);
+  }
+
+  resize(w: number, h: number): void {
+    this.size = { w: Math.max(1, w), h: Math.max(1, h) };
+    this.r.setSize(this.size.w, this.size.h, false);
+    this.setView(this.view);
+  }
+
+  /** Follow the table's pan/zoom, in the same frame as the DOM does. */
+  setView(v: ViewTransform): void {
+    this.view = v;
+    const { w, h } = this.size;
+    const at = (x: number, y: number) => {
+      const p = screenToWorld(v, x, y);
+      return new THREE.Vector3(p.x / 100, -p.y / 100, 0);
+    };
+    const tl = at(0, 0);
+    const tr = at(w, 0);
+    const bl = at(0, h);
+    this.right.copy(tr).sub(tl).normalize();
+    this.away.copy(tl).sub(bl).normalize();
+    this.eye.set(TABLE / 200, -TABLE / 200, EYE_HEIGHT).addScaledVector(this.away, -EYE_BACK);
+    this.camera.matrix.makeBasis(this.right, this.away, UP).setPosition(this.eye);
+    this.camera.matrixWorld.copy(this.camera.matrix);
+    this.camera.matrixWorldInverse.copy(this.camera.matrix).invert();
+    const near = 2;
+    const on = (p: THREE.Vector3, axis: THREE.Vector3) => (tmpV.copy(p).sub(this.eye).dot(axis) * near) / EYE_HEIGHT;
+    this.camera.projectionMatrix.makePerspective(on(tl, this.right), on(tr, this.right), on(tl, this.away), on(bl, this.away), near, 90);
+    this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert();
+    this.fluid?.setEye(this.eye.x, this.eye.y, this.eye.z);
+    (this.dropPoints.material as THREE.ShaderMaterial).uniforms.scale.value = v.k * 100 * EYE_HEIGHT * this.r.getPixelRatio();
+    if (this.entities.size || this.fluid?.present || this.drops.length) this.draw();
+  }
+
+  // --- props ----------------------------------------------------------------
+
+  /** The shared record changed (or appeared): follow it. */
+  private take(id: string): void {
+    const rec = props.get(id);
+    if (!rec) return;
+    let e = this.entities.get(id);
+    if (!e) {
+      const model = buildModel(rec.kind);
+      const mine = rec.by === TAB;
+      const body = this.world.createRigidBody(
+        (mine ? RAPIER.RigidBodyDesc.dynamic() : RAPIER.RigidBodyDesc.kinematicPositionBased())
+          .setTranslation(...rec.p)
+          .setRotation({ x: rec.q[0], y: rec.q[1], z: rec.q[2], w: rec.q[3] })
+          .setLinvel(...rec.v)
+          .setLinearDamping(0.15)
+          .setAngularDamping(model.vessel ? 1.8 : 0.7)
+          .setCcdEnabled(true)
+          // Thin things landing fast: see the table coming.
+          .setSoftCcdPrediction(1)
+      );
+      for (const hull of model.hulls) {
+        const c = RAPIER.ColliderDesc.convexHull(hull);
+        if (c) this.world.createCollider(c.setDensity(model.density).setFriction(model.friction).setRestitution(model.bounce), body);
+      }
+      if (model.ballast) {
+        const { z, r } = model.ballast;
+        this.world.createCollider(RAPIER.ColliderDesc.ball(Math.min(r, 0.34)).setTranslation(0, 0, z).setDensity(260), body);
+      }
+      e = {
+        rec, model, body, heard: performance.now(), sent: 0, echoAt: 0, stillFor: 0,
+        rolling: mine && !!model.faces,
+        slosh: { x: 0, y: 0, vx: 0, vy: 0, lastV: new THREE.Vector3() },
+        pourDebt: 0,
+        shownP: new THREE.Vector3(...rec.p), shownQ: new THREE.Quaternion(...rec.q),
+      };
+      if (mine && model.faces) this.tumble(e, 1);
+      // Things are set down, not dropped. (Dice are dropped.)
+      else if (mine && rec.n === 1) body.setTranslation({ x: rec.p[0], y: rec.p[1], z: model.half + 0.5 }, true);
+      this.entities.set(id, e);
+      this.scene.add(model.object);
+    } else {
+      const was = e.rec;
+      e.rec = rec;
+      e.heard = performance.now();
+      if (rec.by !== TAB) {
+        // Someone else has it now.
+        if (this.hold?.prop === e) this.letGo(false);
+        e.rolling = false;
+        if (e.body.isDynamic()) e.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+        if (e.model.faces && was.state !== RESTING && rec.state === RESTING) this.showRoll(e, new THREE.Quaternion(...rec.q), rec.p);
+      }
+    }
+    this.wake();
+  }
+
+  private drop(id: string): void {
+    const e = this.entities.get(id);
+    if (!e) return;
+    if (this.hold?.prop === e) this.letGo(false);
+    this.entities.delete(id);
+    this.scene.remove(e.model.object);
+    this.world.removeRigidBody(e.body);
+    disposeModel(e.model);
+    this.wake();
+  }
+
+  private mine(e: Prop): boolean {
+    return e.rec.by === TAB;
+  }
+
+  /** Take over simulating a prop: I touched it last. */
+  private claim(e: Prop): void {
+    if (this.mine(e) || useGame.getState().session?.seat == null) return;
+    e.rec = { ...e.rec, by: TAB, claim: e.rec.claim + 1, n: 0, state: MOVING };
+    props.set(e.rec.id, e.rec);
+    e.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+    e.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    e.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    e.stillFor = 0;
+    e.sent = 0;
+  }
+
+  /** Anything at rest near something of mine on the move becomes mine too,
+   * so a pile-up is simulated in one place. */
+  private claimAround(p: RAPIER.Vector, reach: number, self?: Prop): void {
+    for (const e of this.entities.values()) {
+      if (e === self || this.mine(e) || e.rec.state !== RESTING) continue;
+      const q = e.body.translation();
+      if (Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) < reach + e.model.radius) this.claim(e);
+    }
+  }
+
+  /**
+   * At rest, by our own reckoning. (Don't force Rapier's hand with sleep():
+   * a body put to sleep against one that's moving keeps falling, but stops
+   * colliding, and sinks through the table.)
+   */
+  private still(e: Prop): boolean {
+    if (e.rec.state !== RESTING) return e.body.isSleeping() || e.stillFor >= 0.35;
+    // Once announced, it's at rest until it has visibly gone somewhere.
+    const p = e.body.translation();
+    return Math.hypot(p.x - e.rec.p[0], p.y - e.rec.p[1], p.z - e.rec.p[2]) < 0.06;
+  }
+
+  private tumble(e: Prop, k: number): void {
+    const s = () => (Math.random() - 0.5) * 50 * k;
+    e.body.setRotation(new THREE.Quaternion().random(), true);
+    e.body.setAngvel({ x: s(), y: s(), z: s() }, true);
+  }
+
+  private step(dt: number): void {
+    const now = performance.now();
+    if (this.hold) this.steerHeld(this.hold, dt);
+
+    for (const e of this.entities.values()) {
+      if (this.mine(e)) {
+        if (e.body.isSleeping()) continue;
+        const v = e.body.linvel();
+        const speed = Math.hypot(v.x, v.y, v.z);
+        if (speed > 0.4 || this.hold?.prop === e) this.claimAround(e.body.translation(), e.model.radius + speed * 0.05 + 0.1, e);
+        const w = e.body.angvel();
+        e.stillFor = speed < 0.6 && Math.hypot(w.x, w.y, w.z) < 0.5 && this.hold?.prop !== e ? e.stillFor + dt : 0;
+      } else {
+        const { p, q, v, state } = e.rec;
+        // Guess ahead a little while it moves; ease onto the guess.
+        const ahead = state === RESTING ? 0 : Math.min(0.12, (now - e.heard) / 1000);
+        const ease = 1 - Math.exp(-dt * 16);
+        const at = e.body.translation();
+        const want = tmpV.set(p[0] + v[0] * ahead, p[1] + v[1] * ahead, p[2] + v[2] * ahead);
+        const jump = Math.hypot(want.x - at.x, want.y - at.y, want.z - at.z) > 12;
+        want.lerp(new THREE.Vector3(at.x, at.y, at.z), jump ? 0 : 1 - ease);
+        const r = e.body.rotation();
+        const turn = new THREE.Quaternion(r.x, r.y, r.z, r.w).slerp(tmpQ.set(...q), jump ? 1 : ease);
+        e.body.setNextKinematicTranslation(want);
+        e.body.setNextKinematicRotation(turn);
+      }
+    }
+
+    for (const f of this.flying) {
+      const t = Math.min(1, (now - f.t0) / f.ms);
+      const s = 1 - (1 - t) ** 2;
+      const p = { x: f.from.x + f.d.x * s, y: f.from.y + f.d.y * s, z: f.from.z };
+      f.body.setNextKinematicTranslation(p);
+      this.claimAround(p, 3.2);
+    }
+    this.flying = this.flying.filter((f) => {
+      if (now - f.t0 < f.ms) return true;
+      this.world.removeRigidBody(f.body);
+      return false;
+    });
+
+    this.world.timestep = dt;
+    this.world.step();
+
+    for (const d of this.drops) {
+      d.v.z -= GRAVITY * 0.55 * dt;
+      d.p.addScaledVector(d.v, dt);
+    }
+  }
+
+  /** Once a frame: pouring, landing drops, things coming to rest or falling. */
+  private settle(dt: number, now: number): void {
+    const fell: Prop[] = [];
+    for (const e of this.entities.values()) {
+      const p = e.body.translation();
+      const q = e.body.rotation();
+      e.shownP.set(p.x, p.y, p.z);
+      e.shownQ.set(q.x, q.y, q.z, q.w);
+      e.model.object.position.copy(e.shownP);
+      e.model.object.quaternion.copy(e.shownQ);
+      if (e.model.vessel) this.pour(e, dt, now);
+
+      if (this.mine(e)) {
+        if (p.z < FLOOR) {
+          fell.push(e);
+          continue;
+        }
+        const state = this.hold?.prop === e ? HELD : this.still(e) ? RESTING : MOVING;
+        if (state === RESTING && e.rec.state !== RESTING) {
+          this.publish(e, state, now);
+          e.echoAt = now + 700;
+          if (e.model.faces && e.rolling) {
+            e.rolling = false;
+            const { value, flat } = this.showRoll(e, e.shownQ, e.rec.p);
+            const die = PROPS[e.rec.kind].noun;
+            actions.logNote(flat ? `threw ${die}: ${value}` : `threw ${die}: it's cocked, roll again`);
+          }
+        } else if (state !== RESTING) {
+          e.rec = { ...e.rec, state };
+          props.set(e.rec.id, e.rec);
+        }
+      } else if (
+        e.rec.state !== RESTING && now - e.heard > ABANDONED_MS + (e.rec.id.charCodeAt(0) % 7) * 150 + Math.random() * 400
+      ) {
+        this.claim(e);
+      }
+    }
+    if (fell.length) {
+      for (const e of fell) {
+        const it = PROPS[e.rec.kind].noun;
+        if (e.model.vessel) actions.logNote(`knocked ${it} off the table`);
+        else if (e.rolling) actions.logNote(`threw ${it} clean off the table`);
+      }
+      removeProps(fell.map((e) => e.rec.id));
+    }
+
+    // One message for everything of mine that moved, at the drag-ghost rate.
+    const gap = 1000 / Math.min(12, Math.max(6, useGame.getState().prefs.cursorRate));
+    if (now - this.lastSend >= gap) {
+      const out: Prop[] = [];
+      for (const e of this.entities.values()) {
+        if (!this.mine(e)) continue;
+        const moved = e.rec.state === MOVING || (e.rec.state === HELD && (now - e.sent > 900 || Math.hypot(...this.velocity(e)) > 0.15 || this.hold?.tipping));
+        if (moved || (e.echoAt && now >= e.echoAt)) {
+          if (e.rec.state === RESTING) e.echoAt = 0;
+          out.push(e);
+        }
+      }
+      if (out.length) {
+        this.lastSend = now;
+        sendProps(out.map((e) => this.snapshot(e, e.rec.state, now)));
+      }
+    }
+    this.landDrops(now);
+  }
+
+  private velocity(e: Prop): [number, number, number] {
+    const v = e.body.linvel();
+    return [v.x, v.y, v.z];
+  }
+
+  private snapshot(e: Prop, state: number, now: number): PropRec {
+    const p = e.body.translation();
+    const q = e.body.rotation();
+    e.rec = { ...e.rec, n: e.rec.n + 1, state, p: [p.x, p.y, p.z], q: [q.x, q.y, q.z, q.w], v: state === RESTING ? [0, 0, 0] : this.velocity(e) };
+    props.set(e.rec.id, e.rec);
+    e.sent = now;
+    return e.rec;
+  }
+
+  private publish(e: Prop, state: number, now: number): void {
+    sendProps([this.snapshot(e, state, now)]);
+  }
+
+  /** Read a die and float the number over it for a moment. */
+  private showRoll(e: Prop, q: THREE.Quaternion, at: readonly [number, number, number]): { value: number; flat: boolean } {
+    let value = 0;
+    let best = -1;
+    for (const f of e.model.faces!) {
+      const up = tmpV.copy(f.normal).applyQuaternion(q).z;
+      if (up > best) {
+        best = up;
+        value = f.value;
+      }
+    }
+    const flat = best > 0.96;
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d')!;
+    g.font = '700 84px Georgia, serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineWidth = 12;
+    g.strokeStyle = 'rgba(0,0,0,.85)';
+    g.fillStyle = '#f0c95c';
+    const text = flat ? String(value) : '?';
+    g.strokeText(text, 64, 68);
+    g.fillText(text, 64, 68);
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map, depthTest: false }));
+    sprite.scale.setScalar(2.2);
+    sprite.position.set(at[0], at[1], 2.4);
+    sprite.renderOrder = 20;
+    this.scene.add(sprite);
+    this.labels.push({ sprite, until: performance.now() + 3000 });
+    return { value, flat };
+  }
+
+  // --- drinks -----------------------------------------------------------------
+
+  /**
+   * Liquid in a glass, and out of it. Whether a glass pours depends only on
+   * its tilt and how full it is, so every client works it out for itself;
+   * only the owner's count of what's left is shared.
+   */
+  private pour(e: Prop, dt: number, now: number): void {
+    const { vessel } = e.model;
+    if (!vessel) return;
+    const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(e.shownQ);
+    const up = axis.z;
+    const lying = Math.sqrt(Math.max(0, 1 - up * up));
+    const fill = e.rec.fill;
+
+    // Slosh: the surface is a damped spring kicked by the glass's acceleration.
+    const s = e.slosh;
+    const v = new THREE.Vector3(...(this.mine(e) ? this.velocity(e) : e.rec.v));
+    if (dt > 0) {
+      const ax = THREE.MathUtils.clamp((v.x - s.lastV.x) / dt, -300, 300);
+      const ay = THREE.MathUtils.clamp((v.y - s.lastV.y) / dt, -300, 300);
+      const h = Math.min(dt, 1 / 30);
+      s.vx += (-170 * s.x - 5 * s.vx + ax * 0.5) * h;
+      s.vy += (-170 * s.y - 5 * s.vy + ay * 0.5) * h;
+      s.x = THREE.MathUtils.clamp(s.x + s.vx * h, -0.7, 0.7);
+      s.y = THREE.MathUtils.clamp(s.y + s.vy * h, -0.7, 0.7);
+      s.lastV.copy(v);
+    }
+    const level = (n: THREE.Vector3) => {
+      const mid = (vessel.zEmpty + vessel.zFull) / 2;
+      const along = mid + (vessel.zEmpty + fill * (vessel.zFull - vessel.zEmpty) - mid) * Math.abs(up);
+      return n.dot(tmpV.copy(axis).multiplyScalar(along).add(e.shownP)) + (fill * 2 - 1) * vessel.r * 0.8 * lying;
+    };
+    if (e.model.liquid) {
+      const n = e.model.liquid.uniforms.up.value as THREE.Vector3;
+      n.set(s.x, s.y, 1).normalize();
+      e.model.liquid.uniforms.froth.value = THREE.MathUtils.clamp(fill * 1.5 - 0.2, 0.12, 1);
+      e.model.liquid.uniforms.level.value = fill > 0.005 ? level(n) : -1e6;
+    }
+
+    if (fill <= 0) return;
+    // The lowest point of the rim. Liquid above it has nowhere to stay.
+    const down = new THREE.Vector3(0, 0, -1).addScaledVector(axis, up);
+    if (down.lengthSq() < 1e-6) return;
+    down.normalize();
+    const lip = new THREE.Vector3().copy(e.shownP).addScaledVector(axis, vessel.zLip).addScaledVector(down, vessel.lipR);
+    const over = level(UP) + Math.hypot(s.x, s.y) * vessel.lipR * 0.6 - lip.z;
+    if (over <= 0.02 || up > 0.97) return;
+
+    const rate = Math.min(1, over * 1.4) * vessel.flow;
+    const out = Math.min(fill, rate * dt);
+    e.rec = { ...e.rec, fill: fill - out < 0.004 ? 0 : fill - out };
+    props.set(e.rec.id, e.rec);
+    this.busyUntil = now + 400;
+    if (this.mine(e)) this.spilledUntil = now + 8000;
+
+    e.pourDebt += out * vessel.volume;
+    const each = 520;
+    const absorb = LIQUIDS[PROPS[e.rec.kind].liquid!].absorb;
+    while (e.pourDebt >= each && this.drops.length < MAX_DROPS) {
+      e.pourDebt -= each;
+      const j = () => (Math.random() - 0.5) * 0.34;
+      this.drops.push({
+        p: lip.clone().add(tmpV.set(j(), j(), j())),
+        v: v.clone().multiplyScalar(0.8).addScaledVector(axis, 2 + over * 2.5 * Math.max(0.2, lying)).add(tmpV.set(j() * 5, j() * 5, j() * 3)),
+        amount: each, absorb, mine: this.mine(e),
+      });
+    }
+  }
+
+  private landDrops(now: number): void {
+    if (!this.drops.length) return;
+    const full = useRealism.getState().mode === 'full';
+    this.drops = this.drops.filter((d) => {
+      const x = d.p.x * 100;
+      const y = -d.p.y * 100;
+      const on = x > 60 && y > 60 && x < TABLE - 60 && y < TABLE - 60;
+      if (d.p.z > 0.02 || (!on && d.p.z > FLOOR)) return true;
+      // Already past the table's edge and under it? Then it missed.
+      if (!on || d.p.z < -2) return false;
+      const c = THREE.MathUtils.clamp;
+      this.fluid?.splat({ x, y, amount: d.amount, vx: c(d.v.x / 25, -1, 1), vy: c(-d.v.y / 25, -1, 1), absorb: d.absorb });
+      if (!this.fluid && full && d.mine) this.soak((a, b) => Math.hypot(a - x, b - y) < 60);
+      return false;
+    });
+    this.busyUntil = Math.max(this.busyUntil, now + 300);
+  }
+
+  private soak(wet: (x: number, y: number) => boolean): void {
+    const hit: string[] = [];
+    for (const c of Object.values(useGame.getState().cards)) {
+      if (c.zone !== 'battlefield' || c.die) continue;
+      const spots = [[0, 0], [-60, -60], [60, -60], [-60, 60], [60, 60]];
+      if (spots.some(([dx, dy]) => wet(c.x + dx, c.y + dy))) hit.push(c.guid);
+    }
+    if (hit.length) stain('wet', hit);
+  }
+
+  /** My spill, my call on which cards got wet (see sync.ts). */
+  private checkCards(now: number): void {
+    if (useRealism.getState().mode !== 'full') return;
+    if (this.fluid?.present && now < this.spilledUntil && now - this.lastWetCheck > 600) {
+      this.lastWetCheck = now;
+      void this.fluid.sample().then((wet) => !this.dead && this.soak(wet)).catch(() => undefined);
+    }
+    if (now - this.lastMop > 250) {
+      this.lastMop = now;
+      const { stains } = useRealism.getState();
+      const cards = useGame.getState().cards;
+      for (const e of this.entities.values()) {
+        if (PROPS[e.rec.kind].shape !== 'napkin' || !this.mine(e) || e.rec.state === RESTING) continue;
+        const { x, y } = e.shownP;
+        const wiped = Object.keys(stains).filter((g) => cards[g]?.zone === 'battlefield' && Math.hypot(cards[g].x - x * 100, cards[g].y + y * 100) < CARD_W * 0.7);
+        if (wiped.length) stain('clean', wiped);
+      }
+    }
+  }
+
+  // --- thrown cards -------------------------------------------------------------
+
+  /**
+   * The cards are already at their landing spot as far as the game is
+   * concerned; this plays the slide. The thrower's card also shoves props.
+   */
+  private fling(f: Fling, mine: boolean): void {
+    const ok = [f.dx, f.dy, f.ms, f.spin].every(Number.isFinite) && f.ms > 0 && f.ms < 5000;
+    if (!ok) return;
+    requestAnimationFrame(() => {
+      for (const g of f.guids.slice(0, 100)) {
+        const c = useGame.getState().cards[g];
+        if (!c) continue;
+        if (mine && !c.die) {
+          const from = new THREE.Vector3((c.x - f.dx) / 100, -(c.y - f.dy) / 100, 0.2);
+          const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(from.x, from.y, from.z));
+          this.world.createCollider(RAPIER.ColliderDesc.cuboid(1.3, 1.5, 0.18), body);
+          this.flying.push({ body, from, d: new THREE.Vector3(f.dx / 100, -f.dy / 100, 0), t0: performance.now(), ms: f.ms });
+        }
+      }
+      this.wake(f.ms);
+    });
+  }
+
+  // --- hands ----------------------------------------------------------------
+
+  private rayFrom(at: { x: number; y: number }): THREE.Ray {
+    const p = screenToWorld(this.view, at.x, at.y);
+    return new THREE.Ray(this.eye.clone(), new THREE.Vector3(p.x / 100, -p.y / 100, 0).sub(this.eye).normalize());
+  }
+
+  private onPlane(ray: THREE.Ray, z: number): THREE.Vector3 {
+    return ray.at((z - ray.origin.z) / ray.direction.z, new THREE.Vector3());
+  }
+
+  private pick(at: { x: number; y: number }): Prop | null {
+    const caster = new THREE.Raycaster();
+    caster.ray.copy(this.rayFrom(at));
+    let best: Prop | null = null;
+    let near = Infinity;
+    for (const e of this.entities.values()) {
+      if (caster.ray.distanceToPoint(e.shownP) > e.model.radius + 0.4) continue;
+      e.model.object.updateMatrixWorld();
+      let hit = caster.intersectObject(e.model.object, true)[0]?.distance ?? Infinity;
+      // Small things get a forgiving grab area.
+      if (hit === Infinity && e.model.radius < 1.3 && caster.ray.distanceToPoint(e.shownP) < 0.75) hit = this.eye.distanceTo(e.shownP) + 1;
+      if (hit < near) {
+        near = hit;
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  private holdHeight(e: Prop): number {
+    return e.model.half + (e.model.vessel ? 1.1 : e.model.faces ? 2.2 : PROPS[e.rec.kind].shape === 'napkin' ? 0.12 : 1);
+  }
+
+  private grab(e: Prop, ev: PointerEvent, at: { x: number; y: number }): void {
+    this.claim(e);
+    const ray = this.rayFrom(at);
+    const p = e.shownP;
+    const offset = p.clone().sub(this.onPlane(ray, p.z)).setZ(0);
+    const ahead = new THREE.Vector3(1, 0, 0).applyQuaternion(e.shownQ);
+    this.hold = {
+      prop: e, pointerId: ev.pointerId, at, start: at, offset, yaw: Math.atan2(ahead.y, ahead.x),
+      tilt: 0, tipping: 0, moved: false, menuTimer: null,
+    };
+    if (ev.pointerType !== 'mouse') {
+      this.hold.menuTimer = setTimeout(() => {
+        if (!this.hold || this.hold.moved) return;
+        this.letGo(true);
+        this.openMenu(e, ev.clientX, ev.clientY);
+      }, 500);
+    }
+    e.body.setGravityScale(0, true);
+    e.body.wakeUp();
+    const shape = PROPS[e.rec.kind].shape;
+    if (shape === 'cheeto') this.dustyUntil = performance.now() + 60_000;
+    if (shape === 'napkin') this.dustyUntil = 0;
+    this.wake();
+  }
+
+  private steerHeld(h: Hold, dt: number): void {
+    const { body, model } = h.prop;
+    h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
+    const height = this.holdHeight(h.prop) + (model.vessel ? Math.min(2.5, Math.abs(h.tilt) * 2) : 0);
+    const want = this.onPlane(this.rayFrom(h.at), height).add(h.offset);
+    const p = body.translation();
+    const pull = new THREE.Vector3(want.x - p.x, want.y - p.y, height - p.z).multiplyScalar(16).clampLength(0, 90);
+    body.setLinvel(pull, true);
+    if (model.faces) return;
+    // Keep it the right way up — plus however far I'm tipping it.
+    const aim = tmpQ.setFromAxisAngle(this.away, h.tilt).multiply(new THREE.Quaternion().setFromAxisAngle(UP, h.yaw));
+    const r = body.rotation();
+    const err = aim.multiply(new THREE.Quaternion(r.x, r.y, r.z, r.w).invert());
+    if (err.w < 0) err.set(-err.x, -err.y, -err.z, -err.w);
+    const angle = 2 * Math.acos(Math.min(1, err.w));
+    const k = angle < 1e-4 ? 0 : (angle / Math.sin(angle / 2)) * 14;
+    body.setAngvel(tmpV.set(err.x * k, err.y * k, err.z * k).clampLength(0, 25), true);
+  }
+
+  private letGo(release: boolean): void {
+    const h = this.hold;
+    if (!h) return;
+    this.hold = null;
+    if (h.menuTimer) clearTimeout(h.menuTimer);
+    if (this.host.hasPointerCapture(h.pointerId)) this.host.releasePointerCapture(h.pointerId);
+    const { body, model } = h.prop;
+    body.setGravityScale(1, true);
+    if (!release) return;
+    const v = body.linvel();
+    const speed = Math.hypot(v.x, v.y);
+    if (model.faces) {
+      if (speed > 5) {
+        h.prop.rolling = true;
+        this.tumble(h.prop, Math.min(1.5, speed / 18));
+      }
+    } else if (speed < 7) {
+      // Set down, not dropped.
+      body.setLinvel({ x: v.x * 0.25, y: v.y * 0.25, z: -5 }, true);
+      if (Math.abs(h.tilt) < 0.25) body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    } else {
+      const c = Math.min(1, 45 / speed);
+      body.setLinvel({ x: v.x * c, y: v.y * c, z: 6 }, true);
+      const s = () => (Math.random() - 0.5) * speed * 0.35;
+      body.setAngvel({ x: -v.y * 0.15 + s(), y: v.x * 0.15 + s(), z: s() }, true);
+    }
+  }
+
+  private openMenu(e: Prop, x: number, y: number): void {
+    const id = e.rec.id;
+    const { vessel } = e.model;
+    const change = (f: () => void) => () => {
+      if (!this.entities.has(id)) return;
+      this.claim(e);
+      e.body.wakeUp();
+      e.stillFor = 0;
+      f();
+      this.publish(e, MOVING, performance.now());
+      this.wake();
+    };
+    const refill = (fill: number) => change(() => {
+      e.rec = { ...e.rec, fill: Math.max(0, fill) };
+      props.set(id, e.rec);
+    });
+    const { group } = PROPS[e.rec.kind];
+    useUI.getState().openCtxMenu({
+      x, y,
+      items: [
+        ...(vessel
+          ? [
+              { label: 'Take a sip', action: refill(e.rec.fill - 0.15) },
+              { label: 'Chug it', action: refill(0) },
+              { label: 'Refill', action: refill(1) },
+              {
+                label: 'Stand it up',
+                action: change(() => {
+                  const p = e.body.translation();
+                  e.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+                  e.body.setTranslation({ x: p.x, y: p.y, z: e.model.half + 0.05 }, true);
+                  e.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+                  e.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+                }),
+              },
+              {
+                label: 'Knock it over',
+                action: change(() => {
+                  const a = Math.random() * Math.PI * 2;
+                  e.body.setLinvel({ x: Math.cos(a) * 3, y: Math.sin(a) * 3, z: 2 }, true);
+                  e.body.setAngvel({ x: -Math.sin(a) * 9, y: Math.cos(a) * 9, z: 0 }, true);
+                }),
+              },
+            ]
+          : []),
+        ...(group === 'dice'
+          ? [{
+              label: 'Roll it',
+              action: change(() => {
+                e.rolling = true;
+                e.body.setLinvel({ x: (Math.random() - 0.5) * 16, y: (Math.random() - 0.5) * 16, z: 28 }, true);
+                this.tumble(e, 1);
+              }),
+            }]
+          : []),
+        { label: group === 'food' ? 'Eat it' : 'Take it away', action: () => removeProps([id]) },
+      ],
+    });
+  }
+
+  private listen(): void {
+    if (useGame.getState().session?.seat == null) return;
+    const { host } = this;
+    const on = <K extends keyof HTMLElementEventMap>(type: K, f: (e: HTMLElementEventMap[K]) => void) => {
+      const opts = { capture: true, passive: false };
+      host.addEventListener(type, f as EventListener, opts);
+      this.cleanup.push(() => host.removeEventListener(type, f as EventListener, opts));
+    };
+    const local = (e: MouseEvent) => {
+      const r = host.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    const mine = (e: Event) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const inMenu = (e: Event) => !!(e.target as HTMLElement).closest?.('.mtg-card-menu, .ctx-menu');
+
+    on('pointerdown', (e) => {
+      if (this.hold || this.cutting) return mine(e);
+      if (useUI.getState().ctxMenu || inMenu(e) || e.button !== 0 || e.altKey || host.classList.contains('space-pan')) return;
+      const at = local(e);
+      if (useRealism.getState().knife) {
+        mine(e);
+        const p = screenToWorld(this.view, at.x, at.y);
+        this.cutting = { pointerId: e.pointerId, pts: [p.x, p.y], since: performance.now() };
+        host.setPointerCapture(e.pointerId);
+        return;
+      }
+      const hit = this.pick(at);
+      if (!hit) return;
+      mine(e);
+      closeCardMenus();
+      useUI.getState().setHover(null);
+      host.setPointerCapture(e.pointerId);
+      this.grab(hit, e, at);
+    });
+    on('pointermove', (e) => {
+      const at = local(e);
+      const h = this.hold;
+      if (h?.pointerId === e.pointerId) {
+        h.at = at;
+        if (Math.hypot(at.x - h.start.x, at.y - h.start.y) > 8) h.moved = true;
+        this.wake();
+      } else if (this.cutting?.pointerId === e.pointerId) {
+        this.cut(screenToWorld(this.view, at.x, at.y));
+      } else if (!e.buttons) {
+        host.classList.toggle('over-prop', !useRealism.getState().knife && !!this.pick(at));
+      }
+    });
+    const up = (e: PointerEvent) => {
+      if (this.hold?.pointerId === e.pointerId) this.letGo(true);
+      if (this.cutting?.pointerId === e.pointerId) {
+        cutTable(this.cutting.pts);
+        this.cutting = null;
+      }
+    };
+    on('pointerup', up);
+    on('pointercancel', up);
+    on('lostpointercapture', up);
+    on('wheel', (e) => {
+      if (!this.hold) return;
+      mine(e);
+      this.hold.tilt = THREE.MathUtils.clamp(this.hold.tilt + e.deltaY * 0.004, -2.6, 2.6);
+      this.wake();
+    });
+    on('contextmenu', (e) => {
+      if (inMenu(e)) return;
+      if (this.hold) return mine(e);
+      const hit = this.pick(local(e));
+      if (!hit) return;
+      mine(e);
+      closeCardMenus();
+      this.openMenu(hit, e.clientX, e.clientY);
+    });
+
+    const key = (e: KeyboardEvent) => {
+      const dir = { q: -1, e: 1 }[e.key.toLowerCase()];
+      if (this.hold && dir) {
+        this.hold.tipping = e.type === 'keydown' ? dir : 0;
+        this.wake();
+        e.preventDefault();
+        e.stopPropagation();
+      } else if (e.key === 'Escape' && e.type === 'keydown') useRealism.setState({ knife: false });
+    };
+    const opts = { capture: true };
+    window.addEventListener('keydown', key, opts);
+    window.addEventListener('keyup', key, opts);
+    this.cleanup.push(() => {
+      window.removeEventListener('keydown', key, opts);
+      window.removeEventListener('keyup', key, opts);
+      host.classList.remove('over-prop');
+    });
+    const lost = (e: Event) => {
+      e.preventDefault();
+      useRealism.setState({ unavailable: 'the graphics driver gave up' });
+    };
+    this.canvas.addEventListener('webglcontextlost', lost);
+    this.cleanup.push(() => this.canvas.removeEventListener('webglcontextlost', lost));
+  }
+
+  private cut(p: { x: number; y: number }): void {
+    const c = this.cutting!;
+    const x = THREE.MathUtils.clamp(p.x, 64, TABLE - 64);
+    const y = THREE.MathUtils.clamp(p.y, 64, TABLE - 64);
+    const n = c.pts.length;
+    if (Math.hypot(x - c.pts[n - 2], y - c.pts[n - 1]) < 7) return;
+    carveLive([c.pts[n - 2], c.pts[n - 1], x, y]);
+    c.pts.push(x, y);
+    // Sent in pieces as it goes, so the table watches you do it.
+    if (performance.now() - c.since > 250 || c.pts.length > 400) {
+      cutTable(c.pts);
+      c.pts = [x, y];
+      c.since = performance.now();
+    }
+  }
+
+  // --- the loop -------------------------------------------------------------
+
+  /** Something's happening: run until it stops. */
+  wake(ms = 400): void {
+    this.busyUntil = Math.max(this.busyUntil, performance.now() + ms);
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    if (!this.raf && !this.dead) this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private busy(now: number): boolean {
+    if (now < this.busyUntil || this.hold || this.drops.length || this.flying.length || this.labels.length) return true;
+    if (this.fluid?.present && this.fluid.lively(now)) return true;
+    for (const e of this.entities.values()) if (e.rec.state !== RESTING || e.echoAt) return true;
+    return false;
+  }
+
+  private readonly frame = (): void => {
+    this.raf = 0;
+    if (this.dead) return;
+    try {
+      const now = performance.now();
+      const gap = now - this.last;
+      this.last = now;
+      // The gap since an idle spell says nothing about speed.
+      const resumed = !this.running;
+      this.running = false;
+      this.watchSpeed(gap, resumed);
+      const dt = resumed ? 1 / 60 : Math.min(0.1, gap / 1000);
+
+      this.behind = Math.min(this.behind + dt, STEP * 8);
+      while (this.behind >= STEP) {
+        this.step(STEP);
+        this.behind -= STEP;
+      }
+      this.settle(dt, now);
+      this.stepFluid(now);
+      this.checkCards(now);
+      this.labels = this.labels.filter((l) => {
+        l.sprite.position.z += dt * 0.5;
+        (l.sprite.material as THREE.SpriteMaterial).opacity = Math.min(1, (l.until - now) / 600);
+        if (now < l.until) return true;
+        this.scene.remove(l.sprite);
+        l.sprite.material.map?.dispose();
+        l.sprite.material.dispose();
+        return false;
+      });
+      this.draw();
+
+      if (this.busy(now)) {
+        this.running = true;
+        this.raf = requestAnimationFrame(this.frame);
+      }
+      else if (this.fluid?.present) this.idleTimer = setTimeout(this.frame, Fluid.IDLE_MS);
+    } catch (err) {
+      // A toy must never take the game down with it.
+      console.error('[realism]', err);
+      useRealism.setState({ unavailable: 'it crashed' });
+    }
+  };
+
+  private stepFluid(now: number): void {
+    if (!this.fluid) return;
+    const walls: [number, number, number][] = [];
+    const mops: [number, number, number][] = [];
+    let wiping = false;
+    for (const e of this.entities.values()) {
+      const { x, y, z } = e.shownP;
+      if (e.model.vessel && Math.abs(z - e.model.half) < 0.12) walls.push([x * 100, -y * 100, e.model.vessel.r * 92]);
+      if (PROPS[e.rec.kind].shape === 'napkin' && z > -0.5 && z < 1.2) {
+        mops.push([x * 100, -y * 100, 165]);
+        wiping ||= e.rec.state !== RESTING;
+      }
+    }
+    this.fluid.step(now, walls, mops, wiping);
+  }
+
+  /** Step down, and finally bow out, if this machine can't keep up. */
+  private watchSpeed(gap: number, resumed: boolean): void {
+    if (this.locked || resumed || document.hidden) return;
+    // One long hitch (a tab switch, a big image) isn't a verdict.
+    const t = Math.min(gap, 400);
+    this.total += t;
+    if (gap > (this.quality > 0 ? 30 : 55)) this.slow += t;
+    if (this.total < 2500) return;
+    const struggling = this.slow > this.total * 0.65;
+    this.slow = this.total = 0;
+    if (!struggling) return;
+    if (this.quality > 0) this.setQuality(this.quality - 1);
+    else useRealism.setState({ unavailable: 'this computer was struggling with it' });
+  }
+
+  private draw(): void {
+    const g = this.dropPoints.geometry;
+    this.drops.forEach((d, i) => {
+      g.attributes.position.setXYZ(i, d.p.x, d.p.y, d.p.z);
+      g.attributes.color.setXYZ(i, Math.exp(-d.absorb[0] * 0.6), Math.exp(-d.absorb[1] * 0.6), Math.exp(-d.absorb[2] * 0.6));
+    });
+    g.setDrawRange(0, this.drops.length);
+    g.attributes.position.needsUpdate = g.attributes.color.needsUpdate = true;
+    this.r.render(this.scene, this.camera);
+  }
+
+  dispose(): void {
+    if (this.dead) return;
+    this.dead = true;
+    cancelAnimationFrame(this.raf);
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.letGo(false);
+    for (const f of this.cleanup) f();
+    for (const e of this.entities.values()) disposeModel(e.model);
+    this.entities.clear();
+    this.fluid?.dispose();
+    this.scene.environment?.dispose();
+    this.world.free();
+    this.r.dispose();
+  }
+}

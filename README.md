@@ -109,6 +109,21 @@ tap-to-expand collapsed trays), keyboard shortcuts (D draw, U untap, T tap,
 N select all mine — plus hover-targeted: M mills the library under the cursor,
 P plays the hovered hand card, shift for face down).
 
+## Realistic mode
+
+Game ▾ → Realistic mode puts beer, snacks and throwable dice on the table, for
+everyone at it. *Full* also lets cards get wet, get Cheeto dust on them, and be
+thrown; there's a knife for carving the table. Wheel (or Q/E) while holding a
+glass to pour.
+
+It lives in `web/src/realism/` and stays out of the game: nothing is stored
+server-side and the protocol knows only an opaque `fx` event on the ephemeral
+channel. Whoever touched a prop last simulates it (Rapier) and sends its pose
+while it moves; spills are a GPU fluid simulation each client runs for itself.
+Three.js and Rapier load the first time it's switched on, the models are built
+in code, and a machine that can't keep up drops quality and then hides it.
+`node scripts/realism-smoke.mjs` checks it with two browsers.
+
 ## Testing
 
 ```bash

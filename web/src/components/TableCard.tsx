@@ -20,6 +20,7 @@ import * as actions from '../actions';
 import { useGame } from '../store';
 import { withMenuClose } from './CardView';
 import { askBallot } from './TableDie';
+import { useCardMishaps } from '../realism/RealismLayer';
 
 export interface TableCardProps {
   card: CardState;
@@ -214,6 +215,7 @@ export const TableCard = memo(function TableCard({
       ? // Animated with no P/T given yet: show ?/? rather than nothing.
         effectivePT({ name: '', img: '', power: base?.p ?? '?', toughness: base?.t ?? '?' }, card.counters)
       : null;
+  const mishaps = useCardMishaps(card);
   const back = useSleeveUrl(card.ownerId);
   const display =
     pool?.custom && !card.faceDown
@@ -226,7 +228,7 @@ export const TableCard = memo(function TableCard({
 
   return (
     <div
-      className={`tcard${dragPos ? ' dragging' : ''}${remoteDrag ? ' remote-drag' : ''}${selCount > 0 ? ' selected' : ''}`}
+      className={`tcard${dragPos ? ' dragging' : ''}${remoteDrag ? ' remote-drag' : ''}${selCount > 0 ? ' selected' : ''}${mishaps}`}
       data-guid={card.guid}
       style={{
         width: CARD_W,

@@ -1,0 +1,113 @@
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import type { CardState } from '@playmat/shared';
+import { useGame } from '../store';
+import { TABLE, type ViewTransform } from '../view';
+import { CARVE_PX, drawCuts, setCarveCanvas } from './carve';
+import type { Engine } from './engine';
+import { engineHooks, onFloor, useRealism } from './sync';
+import { animateFling } from './throw';
+
+/** Is realistic mode on here: at this table, and not hidden by me? */
+function useRunning(): boolean {
+  const on = useRealism((s) => s.mode !== 'off' && !s.unavailable);
+  const hidden = useGame((s) => s.prefs.hideRealism);
+  return on && !hidden;
+}
+
+/** The props, over the table. Loads its libraries the first time it's needed. */
+export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivElement>; view: ViewTransform }) {
+  const running = useRunning();
+  // A new seat (or spectating) means new hands.
+  const who = useGame((s) => `${s.session?.roomCode}:${s.session?.playerId}:${s.session?.seat}`);
+  const knife = useRealism((s) => s.knife);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const engine = useRef<Engine | null>(null);
+  const viewNow = useRef(view);
+  viewNow.current = view;
+
+  useEffect(() => {
+    const host = viewport.current;
+    if (!running || !host || !canvas.current) return;
+    const el = canvas.current;
+    let gone = false;
+    let ro: ResizeObserver | null = null;
+    void import('./engine')
+      .then(({ Engine }) => (gone ? null : Engine.create(host, el)))
+      .then((e) => {
+        if (!e) return;
+        if (gone) return e.dispose();
+        engine.current = e;
+        const slide = engineHooks.fling;
+        engineHooks.fling = (f, mine) => {
+          animateFling(host, f);
+          slide?.(f, mine);
+        };
+        const fit = () => {
+          e.resize(host.clientWidth, host.clientHeight);
+          e.setView(viewNow.current);
+        };
+        fit();
+        ro = new ResizeObserver(fit);
+        ro.observe(host);
+      })
+      .catch((err) => {
+        console.error('[realism]', err);
+        useRealism.setState({ unavailable: 'this browser can’t draw it' });
+      });
+    return () => {
+      gone = true;
+      ro?.disconnect();
+      engine.current?.dispose();
+      engine.current = null;
+    };
+  }, [running, who, viewport]);
+
+  // Before paint, so the props and the table under them move as one.
+  useLayoutEffect(() => engine.current?.setView(view), [view]);
+
+  useEffect(() => {
+    const host = viewport.current;
+    host?.classList.toggle('carving', running && knife);
+    return () => host?.classList.remove('carving');
+  }, [running, knife, viewport]);
+
+  if (!running) return null;
+  return (
+    <>
+      {/* A canvas can't be given a second WebGL context once its first is gone. */}
+      <canvas key={who} ref={canvas} className="realism-canvas" />
+      {knife && (
+        <button className="small knife-chip" onPointerDown={(e) => e.stopPropagation()} onClick={() => useRealism.setState({ knife: false })}>
+          🔪 Drag to carve · done
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Scratches in the wood. Sits inside the world, under the cards. */
+export function CarvedTable() {
+  const running = useRunning();
+  const cuts = useRealism((s) => s.cuts);
+  const knife = useRealism((s) => s.knife);
+  const shown = running && (knife || cuts.length > 0);
+  const ref = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    if (!shown) return;
+    setCarveCanvas(ref.current);
+    return () => setCarveCanvas(null);
+  }, [shown]);
+  useLayoutEffect(() => {
+    if (shown) drawCuts(cuts);
+  }, [shown, cuts]);
+  return shown ? <canvas ref={ref} className="carved-table" width={CARVE_PX} height={CARVE_PX} style={{ width: TABLE, height: TABLE }} /> : null;
+}
+
+/** CSS classes for what has befallen a card: ' soaked', ' dusty', ' on-floor'. */
+export function useCardMishaps(card: CardState): string {
+  const full = useRealism((s) => s.mode === 'full' && !s.unavailable);
+  const stains = useRealism((s) => s.stains[card.guid]);
+  const hidden = useGame((s) => s.prefs.hideRealism);
+  if (!full || hidden) return '';
+  return `${stains?.wet ? ' soaked' : ''}${stains?.dust ? ' dusty' : ''}${onFloor(card) ? ' on-floor' : ''}`;
+}

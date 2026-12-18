@@ -1,0 +1,421 @@
+/**
+ * Realistic mode: shared state and the wire.
+ *
+ * This is a toy bolted onto the side of the table, and it is kept that way on
+ * purpose: none of it is game state. Everything travels as opaque `fx` events
+ * on the ephemeral channel, the server stores nothing, and whoever is already
+ * at the table tells newcomers what's on it. If everyone leaves, so does the
+ * beer (apart from a copy in this tab, so a refresh doesn't clear the table).
+ *
+ * What's synced, and why it's cheap:
+ * - Props: whoever touched one last simulates it and sends its pose ~10×/s
+ *   while it moves. At rest it costs nothing. Everyone else just follows.
+ * - Spills: nothing. Pouring follows from a glass's tilt and fill level, so
+ *   each client runs its own fluid and sees much the same puddle.
+ * - Wet cards: one flag per card, sent once, by whoever spilled — puddles
+ *   differ slightly between screens, and "your card is soaked" shouldn't.
+ */
+import { create } from 'zustand';
+import { useGame } from '../store';
+import { fxHooks, sendEphemeral } from '../connection';
+import * as actions from '../actions';
+import { TABLE } from '../view';
+import { MAX_PROPS, PROPS } from './catalog';
+
+/** off: the plain table. snacks: props only. full: cards join in. */
+export type Mode = 'off' | 'snacks' | 'full';
+
+/** Moving freely / come to rest / in somebody's hand. */
+export const MOVING = 0;
+export const RESTING = 1;
+export const HELD = 2;
+
+/** One prop, in physics units (100 table units; z up, y away from seat 0). */
+export interface PropRec {
+  id: string;
+  kind: string;
+  /** Number of times it has changed hands; the highest claim owns it. */
+  claim: number;
+  /** Update number within a claim. */
+  n: number;
+  /** Tab that simulates it. */
+  by: string;
+  state: number;
+  fill: number;
+  p: [number, number, number];
+  q: [number, number, number, number];
+  v: [number, number, number];
+}
+
+/** A knife cut: flat [x, y, x, y, …] in table units. */
+export interface Cut {
+  id: string;
+  pts: number[];
+}
+
+/** When each mishap befell a card (0/absent = it hasn't). */
+export interface Stain {
+  wet?: number;
+  dust?: number;
+}
+
+type Msg =
+  | { k: 'hello' }
+  | { k: 'mode'; mode: Mode; ts: number }
+  | { k: 'props'; p: unknown[][] }
+  | { k: 'gone'; ids: string[] }
+  | { k: 'cut'; cut: Cut }
+  | { k: 'sand' }
+  | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[] }
+  | { k: 'dry' }
+  | { k: 'fling'; fling: Fling }
+  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; stains: Record<string, Stain> };
+
+export interface Fling {
+  guids: string[];
+  /** Distance covered (table units); cards end at their committed position. */
+  dx: number;
+  dy: number;
+  ms: number;
+  spin: number;
+}
+
+/** This tab. Not the player id: a seat can be open in two tabs. */
+export const TAB = Math.random().toString(36).slice(2, 8);
+const newId = () => Math.random().toString(36).slice(2, 9);
+
+interface RealismStore {
+  mode: Mode;
+  modeTs: number;
+  /** Whether the pocket knife is out (mine, local). */
+  knife: boolean;
+  cuts: Cut[];
+  stains: Record<string, Stain>;
+  /** Set when this machine couldn't keep up or has no WebGL: props hidden. */
+  unavailable: string | null;
+}
+
+export const useRealism = create<RealismStore>(() => ({
+  mode: 'off',
+  modeTs: 0,
+  knife: false,
+  cuts: [],
+  stains: {},
+  unavailable: null,
+}));
+
+/** Every prop on the table. Read by the engine each frame, so not in React. */
+export const props = new Map<string, PropRec>();
+let gone = new Set<string>();
+
+/** The engine, when it's running, listens here. */
+export const engineHooks: {
+  props?: (ids: string[]) => void;
+  gone?: (ids: string[]) => void;
+  dry?: () => void;
+  fling?: (f: Fling, mine: boolean) => void;
+} = {};
+
+const seated = () => useGame.getState().session?.seat != null;
+const myId = () => useGame.getState().session?.playerId ?? '';
+
+function send(m: Msg): void {
+  if (!useGame.getState().session) return;
+  // Spectators may ask what's on the table, and nothing else.
+  if (!seated() && m.k !== 'hello') return;
+  sendEphemeral({ t: 'fx', by: myId(), m: { ...m, tab: TAB }, ts: Date.now() });
+  save();
+}
+
+// --- props ----------------------------------------------------------------
+
+const r2 = (x: number) => Math.round(x * 100) / 100;
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+
+function pack(r: PropRec): unknown[] {
+  return [r.id, r.kind, r.by, r.claim, r.n, r.state, r3(r.fill), ...r.p.map(r2), ...r.q.map(r3), ...r.v.map(r2)];
+}
+
+function unpack(a: unknown): PropRec | null {
+  if (!Array.isArray(a) || a.length !== 17) return null;
+  const [id, kind, by, ...n] = a;
+  if (typeof id !== 'string' || typeof by !== 'string' || typeof kind !== 'string' || !Object.hasOwn(PROPS, kind)) return null;
+  // One NaN would take down the whole physics world.
+  if (!n.every((x) => Number.isFinite(x) && Math.abs(x) < 1e9)) return null;
+  const len = Math.hypot(n[7], n[8], n[9], n[10]);
+  if (len < 0.1) return null;
+  return {
+    id, kind, by, claim: n[0], n: n[1], state: n[2], fill: Math.min(1, Math.max(0, n[3])),
+    p: [n[4], n[5], n[6]],
+    q: [n[7] / len, n[8] / len, n[9] / len, n[10] / len],
+    v: [n[11], n[12], n[13]],
+  };
+}
+
+const newer = (a: PropRec, b: PropRec | undefined) =>
+  !b || a.claim > b.claim || (a.claim === b.claim && (a.by === b.by ? a.n > b.n : a.by > b.by));
+
+function takeProps(list: unknown): void {
+  if (!Array.isArray(list)) return;
+  const changed: string[] = [];
+  for (const raw of list.slice(0, MAX_PROPS * 2)) {
+    const rec = unpack(raw);
+    if (!rec || gone.has(rec.id) || !newer(rec, props.get(rec.id))) continue;
+    props.set(rec.id, rec);
+    changed.push(rec.id);
+  }
+  if (changed.length) engineHooks.props?.(changed);
+}
+
+export function sendProps(recs: PropRec[]): void {
+  if (recs.length) send({ k: 'props', p: recs.map(pack) });
+}
+
+/**
+ * Put a new prop on the table at a table position, dropped from just above —
+ * or thrown, given a velocity (table units/s).
+ */
+export function spawn(kind: string, at: { x: number; y: number }, throwing = { x: 0, y: 0 }): void {
+  if (!seated()) return;
+  if (props.size >= MAX_PROPS) removeProps([props.keys().next().value!]);
+  const turn = Math.random() * Math.PI * 2;
+  const rec: PropRec = {
+    id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: 1,
+    p: [at.x / 100, -at.y / 100, 4.5],
+    q: [0, 0, Math.sin(turn / 2), Math.cos(turn / 2)],
+    v: [throwing.x / 100, -throwing.y / 100, 0],
+  };
+  props.set(rec.id, rec);
+  engineHooks.props?.([rec.id]);
+  sendProps([rec]);
+}
+
+function dropProps(ids: string[]): void {
+  for (const id of ids) {
+    props.delete(id);
+    gone.add(id);
+  }
+  engineHooks.gone?.(ids);
+}
+
+export function removeProps(ids: string[]): void {
+  if (!ids.length) return;
+  dropProps(ids);
+  send({ k: 'gone', ids });
+}
+
+// --- table and cards --------------------------------------------------------
+
+/** Anything whose middle is past the edge of the wood is on the floor. */
+export const onFloor = (c: { x: number; y: number }): boolean =>
+  c.x < 60 || c.y < 60 || c.x > TABLE - 60 || c.y > TABLE - 60;
+
+export function setMode(mode: Mode): void {
+  if (!seated() || mode === useRealism.getState().mode) return;
+  const ts = Math.max(Date.now(), useRealism.getState().modeTs + 1);
+  useRealism.setState({ mode, modeTs: ts, knife: false });
+  send({ k: 'mode', mode, ts });
+  actions.logNote(
+    mode === 'off' ? 'turned realistic mode off' : `turned on realistic mode${mode === 'snacks' ? ' (props only)' : ''}`
+  );
+}
+
+/** Scratches are cheap but not free; the oldest wear away past this. */
+const MAX_CUT_POINTS = 12_000;
+
+function addCut(cut: Cut): void {
+  useRealism.setState((s) => {
+    if (s.cuts.some((c) => c.id === cut.id)) return s;
+    const cuts = [...s.cuts, cut];
+    let total = cuts.reduce((n, c) => n + c.pts.length, 0);
+    while (total > MAX_CUT_POINTS) total -= cuts.shift()!.pts.length;
+    return { cuts };
+  });
+}
+
+const validCut = (c: Cut | undefined): c is Cut =>
+  !!c && typeof c.id === 'string' && Array.isArray(c.pts) && c.pts.length <= 1000 && c.pts.every((n) => Number.isFinite(n));
+
+export function cutTable(pts: number[]): void {
+  if (pts.length < 4) return;
+  const cut = { id: newId(), pts: pts.map(Math.round) };
+  addCut(cut);
+  send({ k: 'cut', cut });
+}
+
+export function sandTable(): void {
+  useRealism.setState({ cuts: [] });
+  send({ k: 'sand' });
+}
+
+function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
+  useRealism.setState((s) => {
+    const stains = { ...s.stains };
+    for (const g of guids) {
+      if (what === 'clean') delete stains[g];
+      else stains[g] = { ...stains[g], [what]: Date.now() };
+    }
+    return { stains };
+  });
+}
+
+export function stain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
+  const { stains, mode } = useRealism.getState();
+  if (mode !== 'full') return;
+  const fresh = guids.filter((g) => (what === 'clean' ? stains[g] : !stains[g]?.[what]));
+  if (!fresh.length) return;
+  applyStain(what, fresh);
+  send({ k: 'stain', what, guids: fresh });
+}
+
+/** Mop up every puddle and dry every card. */
+export function dryEverything(): void {
+  useRealism.setState({ stains: {} });
+  engineHooks.dry?.();
+  send({ k: 'dry' });
+}
+
+export function clearTable(): void {
+  removeProps([...props.keys()]);
+  dryEverything();
+}
+
+export function sendFling(fling: Fling): void {
+  engineHooks.fling?.(fling, true);
+  send({ k: 'fling', fling });
+}
+
+/** Cards dry out by themselves eventually. Cheeto dust is forever. */
+const DRY_MS = 5 * 60_000;
+setInterval(() => {
+  const { stains } = useRealism.getState();
+  const now = Date.now();
+  const dry = Object.keys(stains).filter((g) => stains[g].wet && now - stains[g].wet! > DRY_MS);
+  if (!dry.length) return;
+  useRealism.setState((s) => {
+    const next = { ...s.stains };
+    for (const g of dry) {
+      const { wet: _, ...rest } = next[g] ?? {};
+      if (rest.dust) next[g] = rest;
+      else delete next[g];
+    }
+    return { stains: next };
+  });
+}, 10_000);
+
+// --- joining, refreshing --------------------------------------------------
+
+function everything(): Extract<Msg, { k: 'full' }> {
+  const s = useRealism.getState();
+  return {
+    k: 'full', mode: s.mode, ts: s.modeTs, p: [...props.values()].map(pack),
+    gone: [...gone].slice(-200), cuts: s.cuts, stains: s.stains,
+  };
+}
+
+function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
+  if (Array.isArray(m.gone)) {
+    const dead = m.gone.filter((id) => typeof id === 'string' && !gone.has(id));
+    if (dead.length) dropProps(dead);
+  }
+  takeProps(m.p);
+  for (const c of Array.isArray(m.cuts) ? m.cuts : []) if (validCut(c)) addCut(c);
+  if (m.stains && typeof m.stains === 'object') useRealism.setState((s) => ({ stains: { ...m.stains, ...s.stains } }));
+  takeMode(m.mode, m.ts);
+}
+
+function takeMode(mode: Mode, ts: number): void {
+  if (!['off', 'snacks', 'full'].includes(mode) || !(ts > useRealism.getState().modeTs)) return;
+  useRealism.setState({ mode, modeTs: ts, ...(mode === 'full' ? {} : { knife: false }) });
+}
+
+let room = '';
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let replyTimer: ReturnType<typeof setTimeout> | null = null;
+let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+
+const cacheKey = () => `playmat-realism:${room}`;
+
+function save(): void {
+  if (saveTimer || !room) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try {
+      if (useRealism.getState().modeTs) sessionStorage.setItem(cacheKey(), JSON.stringify(everything()));
+    } catch {
+      /* full or blocked: a refresh clears the table, no harm done */
+    }
+  }, 1000);
+}
+
+fxHooks.ready = (roomCode) => {
+  if (roomCode !== room) {
+    engineHooks.gone?.([...props.keys()]);
+    if (saveTimer) clearTimeout(saveTimer);
+    if (replyTimer) clearTimeout(replyTimer);
+    saveTimer = replyTimer = null;
+    props.clear();
+    gone = new Set();
+    room = roomCode;
+    useRealism.setState({ mode: 'off', modeTs: 0, knife: false, cuts: [], stains: {} });
+  }
+  send({ k: 'hello' });
+  // Nobody answered: I'm alone here, so my own copy is the table.
+  if (restoreTimer) clearTimeout(restoreTimer);
+  restoreTimer = setTimeout(() => {
+    restoreTimer = null;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(cacheKey()) ?? 'null');
+      if (saved) takeEverything(saved);
+    } catch {
+      /* stale or malformed copy */
+    }
+  }, 1500);
+};
+
+fxHooks.receive = (ev) => {
+  const m = ev.m as (Msg & { tab?: string }) | null;
+  if (!m || m.tab === TAB) return;
+  switch (m.k) {
+    case 'hello':
+      // One answer is enough: wait a moment and stand down if a peer is faster.
+      if (!useRealism.getState().modeTs || replyTimer) return;
+      replyTimer = setTimeout(() => {
+        replyTimer = null;
+        send(everything());
+      }, 50 + Math.random() * 500);
+      return;
+    case 'full':
+      if (replyTimer) clearTimeout(replyTimer);
+      if (restoreTimer) clearTimeout(restoreTimer);
+      replyTimer = restoreTimer = null;
+      takeEverything(m);
+      break;
+    case 'mode':
+      takeMode(m.mode, m.ts);
+      break;
+    case 'props':
+      takeProps(m.p);
+      break;
+    case 'gone':
+      if (Array.isArray(m.ids)) dropProps(m.ids);
+      break;
+    case 'cut':
+      if (validCut(m.cut)) addCut(m.cut);
+      break;
+    case 'sand':
+      useRealism.setState({ cuts: [] });
+      break;
+    case 'stain':
+      if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids);
+      break;
+    case 'dry':
+      useRealism.setState({ stains: {} });
+      engineHooks.dry?.();
+      break;
+    case 'fling':
+      if (Array.isArray(m.fling?.guids)) engineHooks.fling?.(m.fling, false);
+      break;
+  }
+  save();
+};

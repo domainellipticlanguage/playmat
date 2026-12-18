@@ -1527,6 +1527,14 @@ function PrefsModal({ onClose }: { onClose: () => void }) {
         Big card preview on hover
       </label>
       <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <input
+          type="checkbox"
+          checked={prefs.hideRealism}
+          onChange={(e) => setPrefs({ hideRealism: e.target.checked })}
+        />
+        Hide realistic mode for me (beer, snacks and spills stay for everyone else)
+      </label>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         Cursor/drag broadcast rate: {prefs.cursorRate}/s
         <input
           type="range"

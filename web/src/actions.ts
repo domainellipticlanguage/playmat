@@ -66,6 +66,11 @@ function logEvent(entry: Omit<LogEntry, 'ts'>): StateEvent {
   return { t: 'log', g: gameId, by: me, seq: nextLogSeq(), entry: { ...entry, ts: Date.now() } };
 }
 
+/** Put a line in everyone's log: "<my name> <what>". */
+export function logNote(what: string): void {
+  sendState([logEvent({ kind: 'note', text: `${ctx().myName} ${what}` })]);
+}
+
 function roomEvent(room: RoomState): StateEvent {
   const { me } = ctx();
   return { t: 'room', g: room.gameId, by: me, seq: nextSeq('room'), room };
@@ -671,6 +676,22 @@ export const moveCardsGroup = undoable('move cards', (moves: { guid: string; x: 
   });
   sendState(events);
 });
+
+/** Battlefield cards lying entirely off the table. */
+export const strayCards = (): CardState[] =>
+  Object.values(ctx().s.cards).filter(
+    (c) => c.zone === 'battlefield' && !c.die?.on && Math.max(Math.abs(c.x - TABLE / 2), Math.abs(c.y - TABLE / 2)) > TABLE / 2 + CARD_H / 2
+  );
+
+/**
+ * Bring every stray back to the table's rim. Just short of the mats, so being
+ * tidied up never changes who controls a card.
+ */
+export function retrieveStrays(): void {
+  const rim = (n: number) => Math.min(TABLE - 95, Math.max(95, n));
+  const moves = strayCards().map((c) => ({ guid: c.guid, x: rim(c.x), y: rim(c.y) }));
+  if (moves.length) moveCardsGroup(moves);
+}
 
 export const tapCards = undoable(
   (_guids: string[], tapped: boolean) => (tapped ? 'tap' : 'untap'),

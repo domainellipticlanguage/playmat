@@ -13,6 +13,8 @@ import { ModalHost } from './Modals';
 import { ContextMenuHost } from './ContextMenu';
 import { voteMenuItem } from './TableDie';
 import { DiceOverlay, HoverPreview, LogPanel, TurnToast } from './Panels';
+import { realismModeItem, snackItems } from '../realism/menu';
+import { useRealism } from '../realism/sync';
 import { TABLE, liveView, screenToWorld } from '../view';
 
 function centerDropSpot() {
@@ -26,6 +28,8 @@ export function Table() {
   const synced = useGame((s) => s.synced);
   const room = useGame((s) => s.room);
   const pool = useGame((s) => s.pool);
+  const realismOn = useRealism((s) => s.mode !== 'off' && !s.unavailable);
+  const realismHidden = useGame((s) => s.prefs.hideRealism);
   const [showLog, setShowLog] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -252,6 +256,7 @@ export function Table() {
       : []),
     sep,
     { label: iHaveDeck ? 'Change deck…' : 'Choose deck…', action: () => ui.openModal({ kind: 'import' }) },
+    realismModeItem(),
     sep,
     {
       label: 'New game…',
@@ -370,6 +375,15 @@ export function Table() {
             <button className="small bar-wide" onClick={dropdown(gameItems)}>
               Game ▾
             </button>
+            {realismOn && !realismHidden && (
+              <button
+                className="small"
+                title="Realistic mode: things to put on the table"
+                onClick={(e) => dropdown(snackItems())(e)}
+              >
+                🍺 ▾
+              </button>
+            )}
             <button
               className="small bar-narrow"
               title="Tokens, dice, and game actions"

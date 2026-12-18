@@ -36,6 +36,8 @@ export interface Prefs {
   shareCursor: boolean;
   /** Show the big hover card preview. */
   hoverPreview: boolean;
+  /** Don't show realistic mode on this device, whatever the table has on. */
+  hideRealism: boolean;
   /** Teaching mode: continuously reveal my hand to the table. */
   showHandToTable: boolean;
   defaultLife: number;
@@ -122,6 +124,7 @@ const DEFAULT_PREFS: Prefs = {
   cursorRate: 8,
   shareCursor: false,
   hoverPreview: true,
+  hideRealism: false,
   showHandToTable: false,
   defaultLife: 40,
 };

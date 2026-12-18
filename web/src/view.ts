@@ -6,6 +6,12 @@
 
 /** World is a TABLE x TABLE square. */
 export const TABLE = 2400;
+/**
+ * How far from the table's center there's still somewhere to be. Boards spill
+ * off the table, so the view pans at least this far (and realistic mode never
+ * throws a card further).
+ */
+export const REACH = TABLE * 2;
 /** Card width in world units (height = ratio 1.4). Sized so a card is
  * readable at fit-to-screen zoom (~9 cards across the whole table). */
 export const CARD_W = 260;
