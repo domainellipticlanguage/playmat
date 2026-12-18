@@ -113,7 +113,8 @@ P plays the hovered hand card, shift for face down).
 
 Game ▾ → Realistic mode puts beer, snacks, smokeables and throwable dice on the
 table, for everyone at it. Cards get wet, get Cheeto dust on them, and can be
-thrown or set on fire; there's a knife for carving the table. Cold drinks leave
+thrown or set on fire; there's a pocket knife that carves
+the table, the mats and the cards. Cold drinks leave
 rings, cats push things off the edge, the table can be flipped, and glass that goes over the edge breaks. It makes noise, too (off
 switch in the 🍺 menu). Wheel (or Q/E) while holding a
 glass to pour, or drag it by the bottom to tip it over.

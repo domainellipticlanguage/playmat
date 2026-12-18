@@ -852,7 +852,7 @@ function joint(): Model {
   const ember = solid('#2a1a12', 1, { emissive: '#ff4d0c', emissiveIntensity: 0 });
   const round = (r0: number, r1: number, len: number) => new THREE.CylinderGeometry(r1, r0, len, 20, 4).rotateZ(-Math.PI / 2).translate(len / 2, 0, 0);
   lit.add(mesh(round(1.03, 0.98, 0.07), ember));
-  const ash = mesh(roughen(round(0.96, 0.72, 1), 0.1, 5), solid('#8f8b85', 1));
+  const ash = mesh(roughen(round(0.96, 0.72, 1), 0.1, 5), solid('#73706b', 1));
   ash.position.x = 0.06;
   lit.add(ash);
   object.add(lit);
@@ -912,6 +912,37 @@ function bowl(): Model {
     object, half: 0.5, radius: 2,
     hulls: [shifted(ringHull([[0.36, 0], [0.62, 0.5], [0.42, 1]], 0.5), -0.95, 0, 0), shifted(boxHull(1.2, 0.24, 0.24), 0.75, 0, -0.1)],
     density: 0.9, bounce: 0.15, friction: 0.6,
+  };
+}
+
+function knife(): Model {
+  const object = new THREE.Group();
+  const steel = (c: string, r: number) => solid(c, r, { metalness: 0.95 });
+  const part = (w: number, d: number, h: number, x: number, r: number, m: THREE.Material) =>
+    object.add(mesh(new RoundedBoxGeometry(w, d, h, 3, r).translate(x, 0, 0), m));
+  // Handle: brass at both ends, dark wood between, riveted.
+  part(2.15, 0.52, 0.34, -1.05, 0.15, solid('#5a2f17', 0.45));
+  part(0.4, 0.54, 0.36, -2.0, 0.13, steel('#c9a24a', 0.3));
+  part(0.42, 0.54, 0.36, -0.12, 0.08, steel('#c9a24a', 0.3));
+  for (const x of [-1.55, -0.65]) {
+    object.add(mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.37, 14).rotateX(Math.PI / 2).translate(x, 0, 0), steel('#d8b65e', 0.25)));
+  }
+  // Blade: spine toward +y, edge toward -y, clipped to a point.
+  const at = (dz: number, inset: number) => {
+    const s = new THREE.Shape();
+    s.moveTo(0.05, 0.2);
+    s.lineTo(1.25, 0.2);
+    s.quadraticCurveTo(1.7, 0.16, 2.15, -0.04);
+    s.quadraticCurveTo(1.8, -0.24 + inset, 1.35, -0.26 + inset);
+    s.lineTo(0.05, -0.24 + inset);
+    return new THREE.ExtrudeGeometry(s, { depth: dz, bevelEnabled: false, curveSegments: 12 }).translate(0, 0, -dz / 2);
+  };
+  object.add(mesh(at(0.05, 0), steel('#a9b0b6', 0.3)));
+  object.add(mesh(at(0.09, 0.14), steel('#7d848b', 0.42)));
+  return {
+    object, tip: new THREE.Vector3(2.15, -0.04, 0), half: 0.18, radius: 2.1,
+    hulls: [boxHull(1.1, 0.27, 0.18).map((v, i) => (i % 3 ? v : v - 1.1)), boxHull(1.0, 0.22, 0.05).map((v, i) => (i % 3 ? v : v + 1.05))],
+    density: 2.5, bounce: 0.15, friction: 0.5,
   };
 }
 
@@ -983,7 +1014,7 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, coin, joint, bowl, lighter, grinder, bud };
+const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, coin, joint, bowl, lighter, knife, grinder, bud };
 
 /** `id`: which cat. */
 export function buildModel(kind: string, id = ''): Model {

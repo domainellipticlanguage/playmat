@@ -17,13 +17,15 @@ import {
   tapRotation,
   zRotation,
 } from '../cards';
-import { CARD_H, CARD_W, seatAngle } from '../view';
+import { CARD_H, CARD_W, seatAngle, viewRotation } from '../view';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { useGame } from '../store';
 import { withMenuClose } from './CardView';
 import { askBallot } from './TableDie';
-import { useCardMishaps } from '../realism/RealismLayer';
+import { Beads } from '../realism/Beads';
+import { sideName } from '../realism/carve';
+import { CardCuts, useCardMishaps } from '../realism/RealismLayer';
 import { dryingSince, useRealism } from '../realism/sync';
 
 export interface TableCardProps {
@@ -294,6 +296,7 @@ export const TableCard = memo(function TableCard({
 }: TableCardProps) {
   const pos = dragPos ?? remoteDrag ?? { x: card.x, y: card.y };
   const spectator = useGame((s) => s.session?.seat === null);
+  const mySeat = useGame((s) => s.session?.seat ?? null);
   const baseAngle = faceAngleOverride ?? seatAngle(seatOfController);
   const angle = baseAngle + (card.tapped ? tapRotation(pool, card.rotIndex) : 0) + (pool ? zRotation(pool, card.rotIndex) : 0);
   const customDisplay = useCustomDisplay(pool);
@@ -324,6 +327,7 @@ export const TableCard = memo(function TableCard({
         ? displayDataFor(pool, card.rotIndex, card.faceDown, back)
         : null;
 
+  const sideKey = card.faceDown ? 'back' : sideName((pool && sideShowing(pool, card.rotIndex, false)) || 'front');
   const frame = useRef<HTMLDivElement>(null);
   const display = useFlip(frame, pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null, angle, faceNow);
   const backFace = backFaceProps(display, undefined, { width: '100%', height: '100%' });
@@ -332,6 +336,7 @@ export const TableCard = memo(function TableCard({
     <div
       className={`tcard${dragPos ? ' dragging' : ''}${remoteDrag ? ' remote-drag' : ''}${selCount > 0 ? ' selected' : ''}${mishaps}`}
       data-guid={card.guid}
+      data-side={mishaps ? sideKey : undefined}
       style={{
         width: CARD_W,
         height: CARD_H,
@@ -374,8 +379,17 @@ export const TableCard = memo(function TableCard({
         ) : (
           <div style={{ width: '100%', height: '100%', background: '#333' }} />
         )}
+        {mishaps && <CardCuts guid={card.guid} side={sideKey} />}
       </div>
       <div className="owner-ring" style={{ borderColor: ownerColor }} />
+      {mishaps.includes(' soaked') && (
+        <Beads
+          guid={card.guid}
+          side={pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null}
+          lifted={!!(dragPos ?? remoteDrag)}
+          down={-(angle + viewRotation(mySeat))}
+        />
+      )}
       {Object.keys(card.counters).some((k) => k !== 'tax') && (
         <div className="counter-badges">
           {/* Commander tax rides along on the card but isn't a counter on the permanent. */}

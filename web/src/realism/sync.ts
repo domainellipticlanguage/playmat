@@ -48,8 +48,12 @@ export interface PropRec {
   v: [number, number, number];
 }
 
-/** A knife cut: flat [x, y, x, y, …] in table units. */
+/** A knife cut: flat [x, y, x, y, …] in table units, or on a card, from its
+ * top left corner. */
 export interface Cut {
+  /** The card it's in, and which side of it. */
+  on?: string;
+  side?: string;
   id: string;
   pts: number[];
 }
@@ -57,6 +61,8 @@ export interface Cut {
 /** When each mishap befell a card (0/absent = it hasn't). */
 export interface Stain {
   wet?: number;
+  /** The color of what wet it, 0xrrggbb. */
+  tint?: number;
   dust?: number;
   burnt?: number;
 }
@@ -80,8 +86,7 @@ type Msg =
   | { k: 'fire'; ids: string[] }
   | { k: 'out'; ids: string[] }
   | { k: 'cut'; cut: Cut }
-  | { k: 'sand' }
-  | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[] }
+  | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[]; tints?: number[] }
   | { k: 'dry' }
   | { k: 'flip' }
   | { k: 'fling'; fling: Fling }
@@ -103,8 +108,8 @@ const newId = () => Math.random().toString(36).slice(2, 9);
 interface RealismStore {
   mode: Mode;
   modeTs: number;
-  /** Whether the pocket knife is out (mine, local). */
-  knife: boolean;
+  /** I have a knife in my hand. Local. */
+  knifeOut: boolean;
   cuts: Cut[];
   rings: Ring[];
   stains: Record<string, Stain>;
@@ -120,7 +125,7 @@ interface RealismStore {
 export const useRealism = create<RealismStore>(() => ({
   mode: 'off',
   modeTs: 0,
-  knife: false,
+  knifeOut: false,
   cuts: [],
   rings: [],
   stains: {},
@@ -261,7 +266,7 @@ export const onFloor = (c: { x: number; y: number }): boolean =>
 export function setMode(mode: Mode): void {
   if (!seated() || mode === useRealism.getState().mode) return;
   const ts = Math.max(Date.now(), useRealism.getState().modeTs + 1);
-  useRealism.setState({ mode, modeTs: ts, knife: false });
+  useRealism.setState({ mode, modeTs: ts });
   send({ k: 'mode', mode, ts });
   actions.logNote(
     mode === 'off' ? 'turned realistic mode off' : 'turned on realistic mode'
@@ -282,18 +287,16 @@ function addCut(cut: Cut): void {
 }
 
 const validCut = (c: Cut | undefined): c is Cut =>
-  !!c && typeof c.id === 'string' && Array.isArray(c.pts) && c.pts.length <= 1000 && c.pts.every((n) => Number.isFinite(n));
+  !!c && typeof c.id === 'string' && Array.isArray(c.pts) && c.pts.length <= 1000 && c.pts.every((n) => Number.isFinite(n)) &&
+  [c.on, c.side].every((s) => s === undefined || typeof s === 'string');
 
-export function cutTable(pts: number[]): void {
+export function carve(pts: number[], on?: { guid: string; side: string }): void {
   if (pts.length < 4) return;
-  const cut = { id: newId(), pts: pts.map(Math.round) };
+  // Cards are small, and looked at closely.
+  const k = on ? 4 : 1;
+  const cut: Cut = { id: newId(), pts: pts.map((n) => Math.round(n * k) / k), ...(on && { on: on.guid, side: on.side }) };
   addCut(cut);
   send({ k: 'cut', cut });
-}
-
-export function sandTable(): void {
-  useRealism.setState({ cuts: [] });
-  send({ k: 'sand' });
 }
 
 /** When cards last stopped being wet, so that they can be seen to dry. Each
@@ -312,7 +315,7 @@ export function dryingSince(guid: string): number {
   return 0;
 }
 
-function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
+function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[], tints: unknown[] = []): void {
   useRealism.setState((s) => {
     const stains = { ...s.stains };
     for (const g of guids) {
@@ -321,19 +324,23 @@ function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
         if (stains[g]?.burnt) stains[g] = { burnt: stains[g].burnt };
         else delete stains[g];
       }
-      else stains[g] = { ...stains[g], [what]: Date.now() };
+      else {
+        const tint = tints[guids.indexOf(g)];
+        stains[g] = { ...stains[g], [what]: Date.now(), ...(typeof tint === 'number' && { tint: tint & 0xffffff }) };
+      }
     }
     return { stains };
   });
 }
 
-export function stain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
+export function stain(what: 'wet' | 'dust' | 'clean', guids: string[], tints?: number[]): void {
   const { stains, mode } = useRealism.getState();
   if (mode === 'off') return;
   const fresh = guids.filter((g) => (what === 'clean' ? stains[g]?.wet || stains[g]?.dust : !stains[g]?.[what]));
   if (!fresh.length) return;
-  applyStain(what, fresh);
-  send({ k: 'stain', what, guids: fresh });
+  const colors = tints && fresh.map((g) => tints[guids.indexOf(g)]);
+  applyStain(what, fresh, colors);
+  send({ k: 'stain', what, guids: fresh, ...(colors && { tints: colors }) });
 }
 
 const setFires = (f: (fires: Record<string, number>) => void): void =>
@@ -386,7 +393,7 @@ export function wipeRings(x: number, y: number, reach: number): void {
 
 /** Mop up every puddle, put out every fire, and make every card good as new. */
 export function dryEverything(): void {
-  useRealism.setState({ stains: {}, fires: {}, rings: [] });
+  useRealism.setState({ stains: {}, fires: {}, rings: [], cuts: [] });
   engineHooks.dry?.();
   send({ k: 'dry' });
 }
@@ -441,7 +448,7 @@ function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
 
 function takeMode(mode: Mode, ts: number): void {
   if (!['off', 'on'].includes(mode) || !(ts > useRealism.getState().modeTs)) return;
-  useRealism.setState({ mode, modeTs: ts, ...(mode === 'on' ? {} : { knife: false }) });
+  useRealism.setState({ mode, modeTs: ts });
 }
 
 let room = '';
@@ -472,7 +479,7 @@ fxHooks.ready = (roomCode) => {
     props.clear();
     gone = new Set();
     room = roomCode;
-    useRealism.setState({ mode: 'off', modeTs: 0, knife: false, cuts: [], rings: [], stains: {}, fires: {} });
+    useRealism.setState({ mode: 'off', modeTs: 0, cuts: [], rings: [], stains: {}, fires: {} });
   }
   send({ k: 'hello' });
   // Nobody answered: I'm alone here, so my own copy is the table.
@@ -521,11 +528,8 @@ fxHooks.receive = (ev) => {
     case 'cut':
       if (validCut(m.cut)) addCut(m.cut);
       break;
-    case 'sand':
-      useRealism.setState({ cuts: [] });
-      break;
     case 'stain':
-      if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids);
+      if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids, Array.isArray(m.tints) ? m.tints : []);
       break;
     case 'fire':
     case 'out': {
@@ -535,7 +539,7 @@ fxHooks.receive = (ev) => {
       break;
     }
     case 'dry':
-      useRealism.setState({ stains: {}, fires: {}, rings: [] });
+      useRealism.setState({ stains: {}, fires: {}, rings: [], cuts: [] });
       engineHooks.dry?.();
       break;
     case 'flip':

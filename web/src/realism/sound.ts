@@ -1,5 +1,5 @@
 /**
- * Realistic mode's noises, synthesized: no files to load. Each client makes
+ * Realistic mode's noises, synthesized (but for the cats). Each client makes
  * its own from what it sees happen, so nothing about them is sent.
  *
  * Struck things ring at a few fixed, inharmonic pitches that die away at their
@@ -7,7 +7,7 @@
  */
 import { useGame } from '../store';
 
-export type Noise = 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic';
+export type Noise = 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic' | 'scratch';
 
 interface Ring {
   /** Pitch of the lowest partial, and the rest as multiples of it. */
@@ -77,109 +77,40 @@ function burst(ctx: BaseAudioContext, to: AudioNode, at: number, type: BiquadFil
 
 const vary = (k: number) => 1 + (Math.random() - 0.5) * k;
 
-/** [when, pitch] through the call, as fractions of its length and the cat's own pitch. */
-type Tune = [number, number][];
-const TUNES: { tune: Tune; secs: number; /** When the mouth is widest. */ open: number; trill?: boolean }[] = [
-  // The full me-ow.
-  { tune: [[0, 0.82], [0.25, 1.12], [0.5, 1.08], [1, 0.7]], secs: 0.72, open: 0.45 },
-  // Mew: small, and over quickly.
-  { tune: [[0, 1.12], [0.3, 1.3], [1, 1.0]], secs: 0.3, open: 0.35 },
-  // Mrrp? Rolled, and going up.
-  { tune: [[0, 0.68], [0.5, 0.8], [1, 1.25]], secs: 0.34, open: 0.8, trill: true },
-  // A complaint.
-  { tune: [[0, 0.95], [0.15, 1.1], [0.7, 0.98], [1, 0.62]], secs: 1.05, open: 0.3 },
-];
+/** Cats are the one thing here that's recorded (meows/SOURCES.md): nobody's
+ * fooled by a synthesized one. Fetched the first time a cat opens its mouth. */
+const CLIPS = import.meta.glob<string>('./meows/*.mp3', { eager: true, query: '?url', import: 'default' });
+const CATS = [...new Set(Object.keys(CLIPS).map((f) => f.slice(8).split('-')[0]))].filter((c) => !c.endsWith('.mp3'));
 
-interface Voice { hz: number; size: number; rasp: number; wobble: number; says: number[] }
-
-/** Every cat has its own, the same on every screen. */
-export function voiceOf(id: string): Voice {
+/** Which cat this one sounds like, and how much higher or lower: the same on
+ * every screen. */
+export function voiceOf(id: string): { clips: string[]; rate: number } {
   let h = 2166136261;
   for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
-  const next = () => {
-    h = (Math.imul(h ^ (h >>> 15), 2246822519) + 0x9e3779b9) >>> 0;
-    return h / 2 ** 32;
-  };
-  const high = next();
-  return {
-    // Kitten to tomcat; the big ones have the longer throats.
-    hz: 390 * 2 ** (high * 1.1),
-    size: 0.82 + high * 0.34 + (next() - 0.5) * 0.12,
-    rasp: next() ** 2,
-    wobble: next(),
-    // Two things it says, the first of them mostly.
-    says: [Math.floor(next() * 4), Math.floor(next() * 4)],
-  };
+  const cat = CATS[h % CATS.length];
+  return { clips: Object.keys(CLIPS).filter((f) => f.startsWith(`./meows/${cat}-`)), rate: 0.93 + ((h >>> 12) % 100) / 620 };
 }
 
-function meow(ctx: BaseAudioContext, to: AudioNode, power: number, at: number, v: Voice): void {
-  const { tune, secs: usual, open, trill } = TUNES[v.says[Math.random() < 0.7 ? 0 : 1]];
-  const secs = usual * vary(0.3);
-  const hz = v.hz * vary(0.1);
-  const end = at + secs;
-  const glide = (p: AudioParam, points: [number, number][]) =>
-    points.forEach(([t, to], i) => (i ? p.linearRampToValueAtTime(to, at + t * secs) : p.setValueAtTime(to, at)));
-
-  const throat = ctx.createGain();
-  // A voice wavers; a machine doesn't.
-  const waver = ctx.createOscillator();
-  const depth = ctx.createGain();
-  waver.frequency.value = 5.5 + v.wobble * 4;
-  depth.gain.value = hz * (0.008 + v.wobble * 0.02);
-  waver.connect(depth);
-  for (const [type, gain, off] of [['sawtooth', 0.3, 0], ['triangle', 0.55, 5]] as const) {
-    const o = ctx.createOscillator();
-    o.type = type;
-    o.detune.value = off;
-    glide(o.frequency, tune.map(([t, k]) => [t, hz * k]));
-    depth.connect(o.frequency);
+const decoded = new Map<string, Promise<AudioBuffer>>();
+function clip(ctx: BaseAudioContext, to: AudioNode, file: string, gain: number, rate: number): void {
+  let b = decoded.get(file);
+  if (!b) {
+    b = fetch(CLIPS[file]).then((r) => r.arrayBuffer()).then((raw) => ctx.decodeAudioData(raw));
+    decoded.set(file, b);
+    b.catch(() => decoded.delete(file));
+  }
+  const asked = performance.now();
+  void b.then((buffer) => {
+    // Took too long to arrive? The moment's gone.
+    if (performance.now() - asked > 1200) return;
+    const s = ctx.createBufferSource();
     const g = ctx.createGain();
+    s.buffer = buffer;
+    s.playbackRate.value = rate;
     g.gain.value = gain;
-    o.connect(g).connect(throat);
-    o.start(at);
-    o.stop(end + 0.02);
-  }
-  const breath = noise(ctx);
-  const air = ctx.createGain();
-  air.gain.value = 0.02 + v.rasp * 0.07;
-  breath.connect(air).connect(throat);
-  breath.start(at, Math.random() * 0.3);
-  breath.stop(end + 0.02);
-  waver.start(at);
-  waver.stop(end + 0.02);
-
-  // Rolled Rs, or a rough edge: the loudness flutters.
-  const flutter = trill ? 0.45 : v.rasp * 0.25;
-  const roll = ctx.createOscillator();
-  const rolled = ctx.createGain();
-  roll.frequency.value = trill ? 27 : 62;
-  glide(rolled.gain, [[0, flutter], [0.7, flutter * 0.7], [1, 0]]);
-  const rough = ctx.createGain();
-  rough.gain.value = 1 - flutter / 2;
-  roll.connect(rolled).connect(rough.gain);
-  roll.start(at);
-  roll.stop(end + 0.02);
-
-  // The mouth: shut on the m, wide on the vowel, closing to an oo. Resonances
-  // sit on top of the voice rather than cutting it to ribbons.
-  const mouth = ctx.createBiquadFilter();
-  mouth.type = 'lowpass';
-  mouth.Q.value = 0.7;
-  glide(mouth.frequency, [[0, 850], [open, 5200 * v.size], [1, 1000]]);
-  let last: AudioNode = throat.connect(rough).connect(mouth);
-  const vowel: [number, number, number, number][] = [[480, 1050, 560, 11], [2300, 1750, 950, 10], [3600, 3300, 2900, 5]];
-  for (const [shut, wide, oo, gain] of vowel) {
-    const f = ctx.createBiquadFilter();
-    f.type = 'peaking';
-    f.Q.value = 3;
-    f.gain.value = gain;
-    glide(f.frequency, [[0, shut * v.size], [open, wide * v.size], [1, oo * v.size]]);
-    last = last.connect(f);
-  }
-  const loud = ctx.createGain();
-  const peak = 0.26 * power;
-  glide(loud.gain, [[0, 0.0001], [0.12, peak * 0.5], [open, peak], [0.8, peak * 0.55], [1, 0.0001]]);
-  last.connect(loud).connect(to);
+    s.connect(g).connect(to);
+    s.start();
+  }).catch(() => undefined);
 }
 
 /** `power`, 0…1: how hard it was hit. */
@@ -204,22 +135,26 @@ export function render(ctx: BaseAudioContext, to: AudioNode, what: Noise, power:
     const hz = 260 + Math.random() * 420;
     tone(ctx, to, at, hz, 0.2 * power, 0.05 + Math.random() * 0.05, hz * (1.5 + Math.random() * 0.6));
   } else if (what === 'meow') {
-    meow(ctx, to, power, at, voiceOf(who));
+    const { clips, rate } = voiceOf(who);
+    clip(ctx, to, clips[Math.floor(Math.random() * clips.length)], 0.9 * power, rate * vary(0.06));
   } else if (what === 'crunch') {
     for (let i = 0; i < 5; i++) burst(ctx, to, at + i * 0.022 * vary(0.5), 'bandpass', 2100 * vary(0.5), 1.2, 0.3 * power, 0.012);
   } else if (what === 'lap') {
-    tone(ctx, to, at, 420 * vary(0.2), 0.1 * power, 0.035, 900);
-    burst(ctx, to, at, 'bandpass', 1500, 1.5, 0.12 * power, 0.02);
+    // The tongue's soft slap, then the little column of liquid it drew up
+    // falling back in.
+    burst(ctx, to, at, 'lowpass', 750 * vary(0.3), 0.6, 0.3 * power, 0.03, 0.008);
+    burst(ctx, to, at + 0.03, 'bandpass', 1300 * vary(0.3), 1, 0.07 * power, 0.035, 0.012);
+    const hz = 560 * vary(0.4);
+    if (Math.random() < 0.7) tone(ctx, to, at + 0.075 * vary(0.4), hz, 0.045 * power, 0.045, hz * 1.5);
   } else if (what === 'hic') {
     const hz = 520 * vary(0.2);
     tone(ctx, to, at, hz, 0.22 * power, 0.07, hz * 2.1);
     burst(ctx, to, at + 0.06, 'lowpass', 600, 0.8, 0.15 * power, 0.02);
   } else if (what === 'purr') {
-    // Twenty-five soft thuds a second, in and out with its breath.
-    for (let t = 0; t < 2.2; t += 0.04) {
-      const breath = 0.6 + 0.4 * Math.sin(t * 5.2);
-      burst(ctx, to, at + t * vary(0.01), 'lowpass', 210 + 70 * breath, 1.5, 0.5 * power * breath * Math.min(1, t * 4, (2.3 - t) * 3), 0.032, 0.004);
-    }
+    clip(ctx, to, './meows/purr.mp3', 1.1 * power, 1);
+  } else if (what === 'scratch') {
+    // A point dragged through something, catching as it goes.
+    for (let t = 0; t < 0.24; t += 0.012) burst(ctx, to, at + t * vary(0.3), 'bandpass', 2600 * vary(0.5), 1.1, (0.05 + Math.random() * 0.09) * power, 0.014, 0.003);
   } else if (what === 'boom') {
     tone(ctx, to, at, 95, 1.1 * power, 0.35, 42);
     burst(ctx, to, at, 'lowpass', 320, 0.8, 0.9 * power, 0.16);

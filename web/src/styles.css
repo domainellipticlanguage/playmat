@@ -1377,9 +1377,11 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
 .carved-table { position: absolute; left: 0; top: 0; pointer-events: none; }
 .battlefield-viewport.over-prop,
 .battlefield-viewport.over-prop [data-guid] { cursor: grab; }
-.battlefield-viewport.carving,
-.battlefield-viewport.carving [data-guid] { cursor: crosshair; }
-.knife-chip { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 27; }
+/* Carved into a card: raised lip, the white core, and the slit itself. */
+.card-cuts { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.card-cuts .lip { stroke: rgba(0, 0, 0, 0.45); stroke-width: 6.4; transform: translate(1px, 1.4px); }
+.card-cuts .core { stroke: #f4efe3; stroke-width: 4.8; }
+.card-cuts .slit { stroke: #1b1714; stroke-width: 1.8; transform: translate(-0.6px, -0.6px); }
 
 /* A soaked card. It's the shape that says wet: buckled (the #soggy filters in
    RealismLayer bend the card, soaked.svg lights the waves), with a tide line
@@ -1398,6 +1400,41 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
   background: url('./realism/soaked.svg') var(--soak, 0 0) / 125% 125% no-repeat;
   mix-blend-mode: hard-light;
   animation: soak-in 4s ease-out var(--soak-skip, 0ms) backwards;
+}
+/* Drops standing on it (Beads.tsx): a lens of whatever was spilled, dark where
+   the light goes in, bright where it comes out. */
+.beads {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  pointer-events: none;
+  animation: soak-in 4s ease-out var(--soak-skip, 0ms) backwards;
+}
+.beads i {
+  position: absolute;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 33% 28%, #fff 0 8%, transparent 15%),
+    radial-gradient(circle at 66% 74%, rgba(255, 255, 255, 0.5), transparent 48%),
+    radial-gradient(circle at 60% 66%, transparent 42%, rgba(0, 0, 0, 0.42) 74%),
+    var(--drop);
+  box-shadow: 1px 3px 4px rgba(0, 0, 0, 0.45);
+}
+.beads.rolling i {
+  animation: roll-off 900ms cubic-bezier(0.6, 0, 0.9, 0.6) both;
+}
+@keyframes roll-off {
+  from { transform: rotate(var(--down)) translateY(0) scaleY(1); }
+  30% { transform: rotate(var(--down)) translateY(8px) scaleY(1.25); }
+  to { transform: rotate(var(--down)) translateY(var(--run)) scaleY(1.7); }
+}
+.tcard.soaked.drying .beads {
+  opacity: 0;
+  animation: dry-out 5s ease-in var(--soak-skip, 0ms) backwards;
+}
+.tcard.burnt .beads {
+  display: none;
 }
 @keyframes soak-in {
   from { opacity: 0; }

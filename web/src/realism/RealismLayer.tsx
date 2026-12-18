@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import type { CardState } from '@playmat/shared';
 import { useGame } from '../store';
-import { TABLE, type ViewTransform } from '../view';
-import { CARVE_PX, drawCuts, setCarveCanvas } from './carve';
+import { CARD_H, CARD_W, TABLE, type ViewTransform } from '../view';
+import { CARVE_PX, drawCuts, pathOf, setCarveCanvas } from './carve';
 import type { Engine } from './engine';
 import { drawRings } from './rings';
 import { engineHooks, onFloor, useRealism, dryingSince } from './sync';
@@ -21,7 +21,6 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
   const running = useRunning();
   // A new seat (or spectating) means new hands.
   const who = useGame((s) => `${s.session?.roomCode}:${s.session?.playerId}:${s.session?.seat}`);
-  const knife = useRealism((s) => s.knife);
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<Engine | null>(null);
   const viewNow = useRef(view);
@@ -72,12 +71,6 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
   // Before paint, so the props and the table under them move as one.
   useLayoutEffect(() => engine.current?.setView(view), [view]);
 
-  useEffect(() => {
-    const host = viewport.current;
-    host?.classList.toggle('carving', running && knife);
-    return () => host?.classList.remove('carving');
-  }, [running, knife, viewport]);
-
   if (!running) return null;
   return (
     <>
@@ -93,11 +86,6 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
           </filter>
         ))}
       </svg>
-      {knife && (
-        <button className="small knife-chip" onPointerDown={(e) => e.stopPropagation()} onClick={() => useRealism.setState({ knife: false })}>
-          🔪 Drag to carve · done
-        </button>
-      )}
     </>
   );
 }
@@ -114,12 +102,13 @@ export function TableRings() {
   return shown ? <canvas ref={ref} className="carved-table ringed-table" width={CARVE_PX} height={CARVE_PX} style={{ width: TABLE, height: TABLE }} /> : null;
 }
 
-/** Scratches in the wood. Sits inside the world, under the cards. */
+/** Scratches in the wood and the mats. Sits inside the world, under the cards. */
 export function CarvedTable() {
   const running = useRunning();
   const cuts = useRealism((s) => s.cuts);
-  const knife = useRealism((s) => s.knife);
-  const shown = running && (knife || cuts.length > 0);
+  const seats = useGame((s) => s.players.map((p) => p.seat).sort().join());
+  const knife = useRealism((s) => s.knifeOut);
+  const shown = running && (knife || cuts.some((c) => !c.on));
   const ref = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     if (!shown) return;
@@ -127,9 +116,29 @@ export function CarvedTable() {
     return () => setCarveCanvas(null);
   }, [shown]);
   useLayoutEffect(() => {
-    if (shown) drawCuts(cuts);
-  }, [shown, cuts]);
+    if (shown) drawCuts(cuts, seats ? seats.split(',').map(Number) : []);
+  }, [shown, cuts, seats]);
   return shown ? <canvas ref={ref} className="carved-table" width={CARVE_PX} height={CARVE_PX} style={{ width: TABLE, height: TABLE }} /> : null;
+}
+
+/** What a knife has done to a card: the print parts, and the white core shows. */
+export function CardCuts({ guid, side }: { guid: string; side: string }) {
+  const running = useRunning();
+  const all = useRealism((s) => s.cuts);
+  if (!running) return null;
+  const mine = all.filter((c) => c.on === guid);
+  if (!mine.length) return null;
+  const d = mine.filter((c) => c.side === side).map((c) => pathOf(c.pts)).join('');
+  return (
+    <svg className="card-cuts" viewBox={`0 0 ${CARD_W} ${CARD_H}`}>
+      {['lip', 'core', 'slit'].map((k) => (
+        <g key={k} className={k}>
+          <path d={d} />
+          <path className="live" />
+        </g>
+      ))}
+    </svg>
+  );
 }
 
 /** CSS classes for what has befallen a card: ' soaked', ' dusty', ' on-floor'. */

@@ -1,7 +1,7 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
 export type Shape = 'bottle' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
-  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'grinder' | 'bud' | 'cat';
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'grinder' | 'bud' | 'cat';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -31,7 +31,9 @@ export const LIQUIDS = {
 } satisfies Record<string, Liquid>;
 
 /** Bong water after enough hits. */
-export const DIRTY: Liquid = { absorb: [0.85, 0.9, 1.05], body: '#5d5a50', foam: null };
+export const DIRTY: Liquid = { absorb: [0.7, 0.95, 1.6], body: '#4a3c1e', foam: null };
+/** And on the way there. */
+export const STALE = '#b0a860';
 
 export interface PropKind {
   /** As it reads in a menu. */
@@ -52,7 +54,7 @@ export interface PropKind {
   /** How far gone a cat is after one go at a puddle of it, 0 to 1; the other
    * way, below 0. */
   proof?: number;
-  group: 'drink' | 'food' | 'smoke' | 'dice' | 'tool' | 'pet';
+  group: 'drink' | 'food' | 'smoke' | 'dice' | 'tool' | 'gear' | 'pet';
   /** Its menu's way of using it: smoke, or a lighter's flame. */
   puff?: string;
   /** Hits before it's done (or, for a bong, as dirty as it gets). */
@@ -92,6 +94,7 @@ export const PROPS: Record<string, PropKind> = {
   coin: { label: '🪙 Coin', noun: 'a coin', shape: 'coin', group: 'dice' },
   d20: { label: '🎲 d20', noun: 'a d20', shape: 'd20', group: 'dice' },
   cat: { label: '🐈 Cat', noun: 'a cat', shape: 'cat', group: 'pet', puff: 'Pet it' },
+  knife: { label: '🔪 Pocket knife', noun: 'a pocket knife', shape: 'knife', group: 'gear' },
   napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool', burns: 6 },
 };
 

@@ -158,6 +158,7 @@ export class Fluid {
   private readonly moveMat: THREE.ShaderMaterial;
   private readonly showMat: THREE.ShaderMaterial;
   private readonly probeMat: THREE.ShaderMaterial;
+  private readonly leftMat: THREE.ShaderMaterial;
   private readonly splatScene = new THREE.Scene();
   private readonly splats: THREE.Points;
   private readonly splatMat: THREE.ShaderMaterial;
@@ -202,6 +203,11 @@ export class Fluid {
     this.flowMat = pass(FLOW);
     this.moveMat = pass(MOVE, { dry: { value: 0 } });
     this.probeMat = pass(`varying vec2 uv_; uniform sampler2D depth; void main() { vec4 s = texture2D(depth, uv_); gl_FragColor = vec4(s.r * 0.5, exp(-s.gba / max(s.r, 0.001))); }`);
+    this.leftMat = pass(`varying vec2 uv_; uniform sampler2D depth; void main() {
+      float most = 0.0;
+      for (int i = 0; i < 5; i++) for (int j = 0; j < 5; j++) most = max(most, texture2D(depth, uv_ + (vec2(i, j) - 2.0) / ${(5 * 96).toFixed(1)}).r);
+      gl_FragColor = vec4(most * 0.5);
+    }`);
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.flowMat);
     this.quad.frustumCulled = false;
     this.scene.add(this.quad);
@@ -285,6 +291,8 @@ export class Fluid {
   /** Milliseconds between steps once a puddle has settled. */
   static readonly IDLE_MS = 500;
   private drying = 0;
+  private lastLook = 0;
+  private gone = false;
 
   /**
    * Advance the puddles. Circles are [x, y, radius] in table units: `walls`
@@ -327,7 +335,11 @@ export class Fluid {
     this.r.setRenderTarget(before);
     this.r.autoClear = auto;
     this.showMat.uniforms.depth.value = this.depth[0].texture;
-    if (now - this.lastSplat > 8 * 60_000) this.clear();
+    // No deadline: it's over when it has all dried up.
+    if (!lively && now - this.lastLook > 5000) {
+      this.lastLook = now;
+      void this.anyLeft().then((left) => !left && !this.gone && this.lastSplat < now && this.clear()).catch(() => undefined);
+    }
   }
 
   private pass(m: THREE.ShaderMaterial, to: THREE.WebGLRenderTarget): void {
@@ -359,6 +371,20 @@ export class Fluid {
     this.r.render(this.splatScene, this.cam);
     this.lastSplat = now;
     this.mesh.visible = true;
+  }
+
+  /** Is there anything still to be seen? Takes the deepest of every few cells,
+   * so as not to overlook a lone drop. */
+  private async anyLeft(): Promise<boolean> {
+    const n = this.probe.width;
+    const before = this.r.getRenderTarget();
+    this.shared.depth.value = this.depth[0].texture;
+    this.pass(this.leftMat, this.probe);
+    this.r.setRenderTarget(before);
+    const px = new Uint8Array(n * n * 4);
+    await this.r.readRenderTargetPixelsAsync(this.probe, 0, 0, n, n, px);
+    for (let i = 0; i < px.length; i += 4) if (px[i] > 12) return true;
+    return false;
   }
 
   /**
@@ -400,8 +426,9 @@ export class Fluid {
   }
 
   dispose(): void {
+    this.gone = true;
     for (const t of [...this.depth, ...this.flow, this.probe]) t.dispose();
-    for (const m of [this.flowMat, this.moveMat, this.showMat, this.probeMat, this.splatMat]) m.dispose();
+    for (const m of [this.flowMat, this.moveMat, this.showMat, this.probeMat, this.leftMat, this.splatMat]) m.dispose();
     this.mesh.geometry.dispose();
     this.quad.geometry.dispose();
     this.splats.geometry.dispose();

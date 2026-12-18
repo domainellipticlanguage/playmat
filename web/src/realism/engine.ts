@@ -18,17 +18,17 @@ import { cardName, useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { dieShape } from '../components/TableDie';
-import { CARD_BURNS, DIRTY, LIQUIDS, PROPS, type Shape } from './catalog';
+import { CARD_BURNS, DIRTY, STALE, LIQUIDS, PROPS, type Shape } from './catalog';
 import { Fire, type Source } from './fire';
 import { Fluid } from './fluid';
 import { NAPKIN_CELLS, buildModel, disposeModel, type Model } from './models';
-import { carveLive } from './carve';
+import { carveCardLive, carveLive } from './carve';
 import { BACK, BAT, EAT, LEG_UP, LOAF, PAW, REACH, SIT, SOBER, STAND, drunkOf, poseOf, washing, wearOf, wiredOf } from './cat';
 import { GONE_MS } from './flip';
 import { GROUND, Shards } from './shards';
 import { play, wakeSound, type Noise } from './sound';
 import {
-  HELD, MOVING, RESTING, TAB, addRing, burnedOut, cutTable, dieOf, dieProp, douse, engineHooks, ignite, props, removeProps, sendProps, sendPuff, stain, useRealism, wipeRings,
+  HELD, MOVING, RESTING, TAB, addRing, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, props, removeProps, sendProps, sendPuff, stain, useRealism, wipeRings,
   type Fling, type PropRec,
 } from './sync';
 
@@ -183,7 +183,7 @@ const DRAW = 0.45;
 /** How long a lit joint lasts if nobody touches it. */
 const SMOULDER_MS = 300_000;
 /** A bong takes its time: three times as long to draw on, bubbling all the while. */
-const slowDraw = (e: { rec: PropRec }): number => (PROPS[e.rec.kind].shape === 'bong' ? 3 : 1);
+const slowDraw = (e: { rec: PropRec }): number => (PROPS[e.rec.kind].shape === 'bong' ? 2.4 : 1);
 const hitLasts = (e: { rec: PropRec }): number => HIT_MS * (1 + DRAW * (slowDraw(e) - 1));
 /** How far through a hit it is: 0 to DRAW breathing in, to 1 breathing out. */
 function hitPhase(e: { rec: PropRec; hitAt: number }, now: number): number {
@@ -201,7 +201,7 @@ const FULL_RING_MS = 90_000;
 /** What it sounds like when it hits something. Snacks don't. */
 const SOUNDS: Partial<Record<Shape, Noise>> = {
   bottle: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', shot: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
-  lighter: 'plastic', soda: 'plastic', bowl: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin',
+  lighter: 'plastic', knife: 'metal', soda: 'plastic', bowl: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin',
 };
 /** Goes to pieces on the floor. */
 const BREAKS = new Set<Shape>(['bottle', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl']);
@@ -251,7 +251,8 @@ export class Engine {
   private flying: { body: RAPIER.RigidBody; from: THREE.Vector3; d: THREE.Vector3; t0: number; ms: number }[] = [];
   private labels: { sprite: THREE.Sprite; until: number }[] = [];
   private hold: Hold | null = null;
-  private cutting: { pointerId: number; pts: number[]; since: number } | null = null;
+  /** What my knife is in, and the cut so far that hasn't been sent. */
+  private cutting: { on?: { guid: string; side: string }; pts: number[]; since: number } | null = null;
   private view: ViewTransform = { k: 0.3, theta: 0, cx: 0, cy: 0 };
   private readonly eye = new THREE.Vector3();
   private readonly right = new THREE.Vector3(1, 0, 0);
@@ -383,7 +384,10 @@ export class Engine {
       engineHooks.props = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.dry = engineHooks.fling = engineHooks.flip = undefined;
     });
     this.cleanup.push(useRealism.subscribe((s, was) => {
-      if (s.cuts !== was.cuts) this.fluid?.setCuts(s.cuts);
+      if (s.cuts !== was.cuts) {
+        this.fluid?.setCuts(s.cuts.filter((c) => !c.on));
+        if (s.cuts.length > was.cuts.length) play('scratch', 0.8);
+      }
       if (s.fires !== was.fires) this.wake();
     }));
     // Orange fingers: whatever card I pick up next gets it.
@@ -437,7 +441,7 @@ export class Engine {
       }
       if (size && Fluid.supported(this.r)) {
         this.fluid = new Fluid(this.r, size);
-        this.fluid.setCuts(useRealism.getState().cuts);
+        this.fluid.setCuts(useRealism.getState().cuts.filter((c) => !c.on));
         this.scene.add(this.fluid.mesh);
       }
     }
@@ -1204,7 +1208,7 @@ export class Engine {
     e.pourDebt += out * vessel.volume;
     const each = 520;
     const clean = LIQUIDS[PROPS[e.rec.kind].liquid!].absorb;
-    const absorb = clean.map((a, i) => a + (DIRTY.absorb[i] - a) * e.rec.wear) as [number, number, number];
+    const absorb = clean.map((a, i) => a + (DIRTY.absorb[i] - a) * Math.sqrt(e.rec.wear)) as [number, number, number];
     while (e.pourDebt >= each && this.drops.length < MAX_DROPS) {
       e.pourDebt -= each;
       const j = () => (Math.random() - 0.5) * 0.34;
@@ -1236,7 +1240,10 @@ export class Engine {
       const old = this.puddles.find((s) => Math.hypot(s.x - x, s.y - y) < 120);
       if (old) old.proof = Math.max(old.proof, d.proof);
       else if (this.puddles.push({ x, y, proof: d.proof }) > 60) this.puddles.shift();
-      if (!this.fluid && d.mine) this.soak((a, b) => Math.hypot(a - x, b - y) < 60);
+      if (!this.fluid && d.mine) {
+        const color = d.absorb.map((a) => Math.exp(-a));
+        this.soak((a, b) => (Math.hypot(a - x, b - y) < 60 ? color : null));
+      }
       return false;
     });
     this.busyUntil = Math.max(this.busyUntil, now + 300);
@@ -1270,29 +1277,34 @@ export class Engine {
     if (caught.length) this.light(caught);
   }
 
-  private soak(wet: (x: number, y: number) => boolean, only?: Set<string>): void {
+  /** `wet`: the color of what's lying there, if anything is. */
+  private soak(wet: (x: number, y: number) => readonly number[] | null, only?: Set<string>): void {
     const hit: string[] = [];
+    const tints: number[] = [];
     for (const c of Object.values(useGame.getState().cards)) {
       if (c.zone !== 'battlefield' || c.die || (only && !only.has(c.guid))) continue;
       // All over it, and near the edges: a corner in a puddle is enough.
       const { w, h } = this.cardSize(c.guid);
       const spots = [-0.4, 0, 0.4].flatMap((i) => [-0.4, 0, 0.4].map((j) => [i * w, j * h]));
-      if (spots.some(([dx, dy]) => wet(c.x + dx, c.y + dy))) hit.push(c.guid);
+      const found = spots.map(([dx, dy]) => wet(c.x + dx, c.y + dy)).find(Boolean);
+      if (!found) continue;
+      hit.push(c.guid);
+      tints.push(found.reduce((n, v) => n * 256 + Math.round(THREE.MathUtils.clamp(v, 0, 1) * 255), 0));
     }
-    if (hit.length) stain('wet', hit);
+    if (hit.length) stain('wet', hit, tints);
   }
 
   /** My spill, my call on which cards got wet (see sync.ts). */
   private checkCards(now: number): void {
     if (this.fluid?.present && now < this.spilledUntil && now - this.lastWetCheck > 600) {
       this.lastWetCheck = now;
-      void this.fluid.sample().then((at) => !this.dead && this.soak((x, y) => !!at(x, y))).catch(() => undefined);
+      void this.fluid.sample().then((at) => !this.dead && this.soak(at)).catch(() => undefined);
     }
     // Put down in an old one? That's for whoever has the card to say.
     if (this.fluid?.present && this.setDown.size && now > this.setDownAt + 200) {
       const cards = new Set(this.setDown);
       this.setDown.clear();
-      void this.fluid.sample().then((at) => !this.dead && this.soak((x, y) => !!at(x, y), cards)).catch(() => undefined);
+      void this.fluid.sample().then((at) => !this.dead && this.soak(at, cards)).catch(() => undefined);
     }
     if (now - this.lastMop > 250) {
       this.lastMop = now;
@@ -1420,7 +1432,7 @@ export class Engine {
         if (e.rec.state === HELD && this.hold?.prop === e) this.holdFlame(at, dt);
         continue;
       }
-      this.smoulder(e, t, at, out, now);
+      this.smoulder(e, t, at, out, now, dt);
     }
     if (!this.hold) this.heating.clear();
 
@@ -1499,7 +1511,7 @@ export class Engine {
   }
 
   /** A smokeable being smoked: t runs 0…1 over the hit. */
-  private smoulder(e: Prop, t: number, at: { x: number; y: number }, out: Source[], now: number): void {
+  private smoulder(e: Prop, t: number, at: { x: number; y: number }, out: Source[], now: number, dt: number): void {
     const { model, rec } = e;
     const hit = t < 1;
     const drawing = hit && t < DRAW;
@@ -1511,8 +1523,12 @@ export class Engine {
     // A joint stays lit (`fill` 0) between hits, and burns down by itself.
     const lit = !!model.paperwork && rec.fill < 0.5;
     if (model.paperwork && rec.wear > 0) {
+      // It creeps along, however hard the pull. (Unless I've only just got
+      // here, and it was well along already.)
       const { end } = model.paperwork;
-      model.paperwork.burn(end + (THREE.MathUtils.lerp(1.4, -1.1, rec.wear) - end) * 0.06, rec.wear);
+      const to = THREE.MathUtils.lerp(1.4, -1.1, rec.wear);
+      const late = end > 1.8 && end - to > 1;
+      if (late || lit) model.paperwork.burn(late ? to : Math.max(to, end - dt * 0.12), rec.wear);
     }
     if (lit) {
       if (!drawing) {
@@ -1529,9 +1545,15 @@ export class Engine {
     } else this.smouldering.delete(e);
     if (model.liquid) {
       const u = model.liquid.uniforms;
-      u.body.value.set(LIQUIDS.bongwater.body).lerp(tmpC.set(DIRTY.body), Math.sqrt(rec.wear));
+      // It seeps in while you draw. One hit turns it; after that it only gets worse.
+      const was: number = model.liquid.userData.murk ?? rec.wear;
+      const murk = (model.liquid.userData.murk = was + (rec.wear - was) * Math.min(1, dt * 0.8));
+      if (Math.abs(rec.wear - murk) > 0.004) this.busyUntil = Math.max(this.busyUntil, now + 100);
+      const w = Math.sqrt(murk);
+      if (w < 0.4) u.body.value.set(LIQUIDS.bongwater.body).lerp(tmpC.set(STALE), w / 0.4);
+      else u.body.value.set(STALE).lerp(tmpC.set(DIRTY.body), (w - 0.4) / 0.6);
       u.foam.value.copy(u.body.value).multiplyScalar(1.35);
-      u.solid.value = 0.55 + rec.wear * 0.4;
+      u.solid.value = 0.55 + w * 0.4;
       u.boil.value = drawing && rec.fill > 0.1 ? 1 : 0;
       if (u.boil.value && Math.random() < 0.4) play('bubble', 0.5 + Math.random() * 0.5, this.pan(e.shownP.x, e.shownP.y));
       u.time.value = (now / 1000) % 100;
@@ -1539,7 +1561,7 @@ export class Engine {
     if (model.chamber) model.chamber.opacity = !hit ? 0 : drawing ? (t / DRAW) * 0.72 : Math.max(0, 0.72 * (1 - (t - DRAW) / 0.2));
     if (!hit) {
       // Smoked right down.
-      if (lit && rec.wear >= 1 && this.mine(e)) removeProps([rec.id]);
+      if (lit && rec.wear >= 1 && model.paperwork!.end < -1.05 && this.mine(e)) removeProps([rec.id]);
       return;
     }
     if (drawing) out.push({ ...at, r: 14, heat: 0.12, smoke: 0.25 });
@@ -1833,6 +1855,7 @@ export class Engine {
    */
   private steerHeld(h: Hold, dt: number): void {
     const { body, model } = h.prop;
+    if (PROPS[h.prop.rec.kind].shape === 'knife') return this.steerKnife(h, dt);
     h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
     const low = h.tilt ? 0 : h.low;
     const free = h.moved ? low : 0;
@@ -1884,6 +1907,24 @@ export class Engine {
     const com = body.localCom();
     const reach = tmpV.set(com.x, com.y, com.z).sub(h.grip).applyQuaternion(turn);
     body.setLinvel(w.clone().cross(reach).add(pull), true);
+  }
+
+  /** A knife is held firmly, at one angle, with its point just in the table. */
+  private steerKnife(h: Hold, dt: number): void {
+    const { body, model } = h.prop;
+    const p = body.translation();
+    const r = body.rotation();
+    const turn = new THREE.Quaternion(r.x, r.y, r.z, r.w);
+    const want = this.knifeGrip();
+    const reach = h.grip.clone().sub(model.tip!).applyQuaternion(want).z + 0.04;
+    const hand = this.onPlane(this.rayFrom(h.at), reach).add(h.offset);
+    const to = hand.sub(h.grip.clone().applyQuaternion(want)).sub(tmpV.set(p.x, p.y, p.z));
+    body.setLinvel(to.multiplyScalar(22).clampLength(0, 120), true);
+    const off = want.multiply(turn.invert());
+    if (off.w < 0) off.set(-off.x, -off.y, -off.z, -off.w);
+    const angle = 2 * Math.acos(Math.min(1, off.w));
+    const spin = tmpV.set(off.x, off.y, off.z).normalize().multiplyScalar(Math.min(25, angle * 18));
+    body.setAngvel(angle < 1e-3 ? { x: 0, y: 0, z: 0 } : { x: spin.x, y: spin.y, z: spin.z }, true);
   }
 
   private letGo(release: boolean): void {
@@ -1994,17 +2035,9 @@ export class Engine {
 
     on('pointerdown', (e) => {
       wakeSound();
-      if (this.hold || this.cutting) return mine(e);
+      if (this.hold) return mine(e);
       if (inMenu(e) || e.button !== 0 || e.altKey || host.classList.contains('space-pan')) return;
       const at = local(e);
-      if (useRealism.getState().knife) {
-        mine(e);
-        useUI.getState().openCtxMenu(null);
-        const p = screenToWorld(this.view, at.x, at.y);
-        this.cutting = { pointerId: e.pointerId, pts: [p.x, p.y], since: performance.now() };
-        host.setPointerCapture(e.pointerId);
-        return;
-      }
       const hit = this.pick(at);
       if (!hit) return;
       mine(e);
@@ -2021,18 +2054,12 @@ export class Engine {
         h.at = at;
         if (Math.hypot(at.x - h.start.x, at.y - h.start.y) > 8) h.moved = true;
         this.wake();
-      } else if (this.cutting?.pointerId === e.pointerId) {
-        this.cut(screenToWorld(this.view, at.x, at.y));
       } else if (!e.buttons) {
-        host.classList.toggle('over-prop', !useRealism.getState().knife && !!this.pick(at));
+        host.classList.toggle('over-prop', !!this.pick(at));
       }
     });
     const up = (e: PointerEvent) => {
       if (this.hold?.pointerId === e.pointerId) this.letGo(true);
-      if (this.cutting?.pointerId === e.pointerId) {
-        cutTable(this.cutting.pts);
-        this.cutting = null;
-      }
     };
     on('pointerup', up);
     on('pointercancel', up);
@@ -2060,7 +2087,7 @@ export class Engine {
         this.wake();
         e.preventDefault();
         e.stopPropagation();
-      } else if (e.key === 'Escape' && e.type === 'keydown') useRealism.setState({ knife: false });
+      }
     };
     const opts = { capture: true };
     window.addEventListener('keydown', key, opts);
@@ -2078,20 +2105,64 @@ export class Engine {
     this.cleanup.push(() => this.canvas.removeEventListener('webglcontextlost', lost));
   }
 
-  private cut(p: { x: number; y: number }): void {
-    const c = this.cutting!;
-    const x = THREE.MathUtils.clamp(p.x, 64, TABLE - 64);
-    const y = THREE.MathUtils.clamp(p.y, 64, TABLE - 64);
+  /** The knife in my hand cuts whatever its point is in. */
+  private whittle(now: number): void {
+    const e = this.hold?.prop;
+    const out = !!e && PROPS[e.rec.kind].shape === 'knife';
+    if (out !== useRealism.getState().knifeOut) useRealism.setState({ knifeOut: out });
+    if (!out || !this.hold!.moved || e.shownQ.angleTo(this.knifeGrip()) > 0.35) return this.liftKnife();
+    const p = this.against(this.spot(e, e.model.tip!));
+    const card = this.cardUnder(p);
+    if (!card && !(p.x > 62 && p.y > 62 && p.x < TABLE - 62 && p.y < TABLE - 62)) return this.liftKnife();
+    const at = card ? card.at : p;
+    if (this.cutting?.on?.guid !== card?.guid || this.cutting?.on?.side !== card?.side) this.liftKnife();
+    const c = (this.cutting ??= { on: card ? { guid: card.guid, side: card.side } : undefined, pts: [at.x, at.y], since: now });
     const n = c.pts.length;
-    if (Math.hypot(x - c.pts[n - 2], y - c.pts[n - 1]) < 7) return;
-    carveLive([c.pts[n - 2], c.pts[n - 1], x, y]);
-    c.pts.push(x, y);
+    if (Math.hypot(at.x - c.pts[n - 2], at.y - c.pts[n - 1]) < (c.on ? 2.5 : 5)) return;
+    if (!c.on) carveLive([c.pts[n - 2], c.pts[n - 1], at.x, at.y]);
+    c.pts.push(at.x, at.y);
     // Sent in pieces as it goes, so the table watches you do it.
-    if (performance.now() - c.since > 250 || c.pts.length > 400) {
-      cutTable(c.pts);
-      c.pts = [x, y];
-      c.since = performance.now();
+    if (now - c.since > 250 || c.pts.length > 400) {
+      carve(c.pts, c.on);
+      c.pts = [at.x, at.y];
+      c.since = now;
     }
+    if (c.on) carveCardLive(c.on.guid, c.pts);
+  }
+
+  private liftKnife(): void {
+    const c = this.cutting;
+    this.cutting = null;
+    if (!c) return;
+    carve(c.pts, c.on);
+    if (c.on) carveCardLive(c.on.guid, []);
+  }
+
+  /** The top card at a spot on the table, and where on it that is. */
+  private cardUnder(p: { x: number; y: number }): { guid: string; side: string; at: { x: number; y: number } } | null {
+    let top = -Infinity;
+    let found: ReturnType<Engine['cardUnder']> = null;
+    const { cards } = useGame.getState();
+    for (const guid in cards) {
+      const c = cards[guid];
+      if (c.zone !== 'battlefield' || c.die || (c.z ?? 0) < top || Math.hypot(c.x - p.x, c.y - p.y) > CARD_H) continue;
+      const el = this.host.ownerDocument.querySelector<HTMLElement>(`.tcard[data-guid="${CSS.escape(guid)}"]`);
+      const a = (-Number(/rotate\((-?[\d.e-]+)deg/.exec(el?.style.transform ?? '')?.[1] ?? 0) * Math.PI) / 180;
+      const [dx, dy] = [p.x - c.x, p.y - c.y];
+      const at = { x: dx * Math.cos(a) - dy * Math.sin(a) + CARD_W / 2, y: dx * Math.sin(a) + dy * Math.cos(a) + CARD_H / 2 };
+      if (at.x < 0 || at.y < 0 || at.x > CARD_W || at.y > CARD_H) continue;
+      top = c.z ?? 0;
+      found = { guid, side: el?.dataset.side ?? 'front', at };
+    }
+    return found;
+  }
+
+  /** How a knife is held: pointing away from me and down, edge first. */
+  private knifeGrip(): THREE.Quaternion {
+    const yaw = Math.atan2(this.away.y, this.away.x) + 0.6;
+    return new THREE.Quaternion().setFromAxisAngle(UP, yaw)
+      .multiply(tmpQ.setFromAxisAngle(tmpV.set(0, 1, 0), 0.42))
+      .multiply(tmpQ.setFromAxisAngle(tmpV.set(1, 0, 0), 0.6));
   }
 
   // --- the loop -------------------------------------------------------------
@@ -2136,6 +2207,7 @@ export class Engine {
       this.checkCards(now);
       this.soakNapkins(now);
       this.burn(dt, now);
+      this.whittle(now);
       this.driftPuffs(dt, now);
       this.shards.step(dt, now);
       this.labels = this.labels.filter((l) => {

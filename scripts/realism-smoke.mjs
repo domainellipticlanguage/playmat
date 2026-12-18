@@ -136,6 +136,9 @@ check('the other player sees the card get wet', await until(() => bob.locator('[
 await ann.waitForTimeout(3000);
 await shot(ann, '3-puddle');
 await shot(bob, '3-puddle-bob');
+const beads = (page) => page.evaluate(() => document.querySelector('[data-guid=tokA] .beads:not(.rolling)')?.style.getPropertyValue('--drop') ?? null);
+const drop = [await beads(ann), await beads(bob)];
+check('…with drops of beer on it, the same on both screens', !!drop[0] && drop[0] === drop[1] && !/255, ?255, ?255/.test(drop[0]), drop);
 
 // --- throw a card off the table ---
 const before = await ann.evaluate(() => window.__game.getState().cards.tokB);
@@ -180,20 +183,30 @@ const want = await toScreen(ann, placed.x, placed.y);
 check('an ordinary drop lands where it was let go', Math.hypot(want.x - at.x - 60, want.y - at.y - 10) < 2, want);
 
 // --- carve ---
-await R(ann, (s) => s.useRealism.setState({ knife: true }));
-await ann.waitForTimeout(200);
-const path = [[250, 900], [250, 600], [350, 750], [450, 600], [450, 900]];
-let p0 = await toScreen(ann, ...path[0]);
-await ann.mouse.move(p0.x, p0.y);
-await ann.mouse.down();
-for (const q of path.slice(1)) {
-  p0 = await toScreen(ann, ...q);
-  await ann.mouse.move(p0.x, p0.y, { steps: 10 });
-}
-await ann.mouse.up();
-await ann.keyboard.press('Escape');
-check('carving reaches the other player', await until(() => R(bob, (s) => s.useRealism.getState().cuts.length > 0)));
-check('Escape puts the knife away', await R(ann, (s) => !s.useRealism.getState().knife));
+const cutsOf = (page) => R(page, (s) => s.useRealism.getState().cuts);
+const knifeTo = async (path) => {
+  const [x, y] = (await propsOf(ann)).find((p) => p.kind === 'knife').p;
+  // By the handle.
+  const grip = await ann.evaluate(async ([x, y]) => [x * 100, -y * 100], [x, y]);
+  let p0 = await toScreen(ann, ...grip);
+  await ann.mouse.move(p0.x, p0.y);
+  await ann.mouse.down();
+  for (const q of path) {
+    p0 = await toScreen(ann, ...q);
+    await ann.mouse.move(p0.x, p0.y, { steps: 14 });
+    await ann.waitForTimeout(120);
+  }
+  await ann.mouse.up();
+};
+await R(ann, (s) => s.spawn('knife', { x: 400, y: 1000 }));
+await ann.waitForTimeout(1500);
+await knifeTo([[400, 900], [400, 700], [550, 800], [650, 700], [650, 900]]);
+check('a knife carves the table, and the other player sees it', await until(async () => (await cutsOf(bob)).some((c) => !c.on)), (await cutsOf(ann)).length);
+const victim = await ann.evaluate(() => { const c = Object.values(window.__game.getState().cards).find((c) => c.guid === 'tokA'); return [c.x, c.y]; });
+await knifeTo([[victim[0] + 120, victim[1] + 180], [victim[0] - 60, victim[1] + 60], [victim[0] + 120, victim[1] + 20], [victim[0] - 30, victim[1] + 160]]);
+check('…and a card', await until(async () => (await cutsOf(bob)).some((c) => c.on === 'tokA') && (await bob.locator('[data-guid=tokA] .card-cuts').count()) === 1), (await cutsOf(ann)).map((c) => c.on));
+await shot(ann, 'carved');
+await R(ann, (s) => s.removeProps([...s.props.values()].filter((p) => p.kind === 'knife').map((p) => p.id)));
 
 // --- dice ---
 await ann.getByRole('button', { name: '🍺 ▾' }).click();
@@ -208,18 +221,26 @@ check('…and is an ordinary die on both screens', await until(async () => {
   const [a, b] = [await diceOf(ann), await diceOf(bob)];
   return a.length === 1 && rolled.endsWith(`d20: ${a[0][0]}`) && JSON.stringify(a) === JSON.stringify(b);
 }), [await diceOf(ann), await diceOf(bob)]);
-await ann.getByRole('button', { name: 'Dice ▾' }).click();
-await ann.locator('.ctx-menu .item', { hasText: 'Flip a coin' }).click();
-const flipped = await until(() => bob.evaluate(() => window.__game.getState().log.map((l) => l.text).find((t) => /flipped a coin: (heads|tails)/.test(t))), 20_000);
+const pocket = () => ann.evaluate(async () => {
+  const a = await import('/src/actions.ts');
+  a.removeDice(Object.values(window.__game.getState().cards).filter((c) => c.die?.sides === 2).map((c) => c.guid));
+});
+const called = (what) => bob.evaluate((w) => window.__game.getState().log.map((l) => l.text).filter((t) => new RegExp(w).test(t)), what);
+let flipped;
+// One in ten or so goes clean off the table, and says so. Flip again.
+for (let i = 1; i <= 4 && !flipped; i++) {
+  await ann.getByRole('button', { name: 'Dice ▾' }).click();
+  await ann.locator('.ctx-menu .item', { hasText: 'Flip a coin' }).click();
+  await until(async () => (await called('flipped a coin: (heads|tails)|a coin clean off')).length >= i, 20_000);
+  [flipped] = await called('flipped a coin: (heads|tails)');
+  if (!flipped) await pocket();
+}
 check('a flipped coin is called for everyone', !!flipped, flipped);
 check('…and lies there showing it', await until(async () => {
   const coins = (await diceOf(bob)).filter((d) => d[1] === 2);
   return coins.length === 1 && flipped.endsWith(coins[0][0] === 1 ? 'heads' : 'tails');
 }), await diceOf(bob));
-await ann.evaluate(async () => {
-  const a = await import('/src/actions.ts');
-  a.removeDice(Object.values(window.__game.getState().cards).filter((c) => c.die?.sides === 2).map((c) => c.guid));
-});
+await pocket();
 check('…drawn as a solid', (await ann.locator('.tdie.solid').count()) === 1);
 await ann.evaluate(async () => {
   const a = await import('/src/actions.ts');
