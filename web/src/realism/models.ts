@@ -128,6 +128,8 @@ export function mesh(g: THREE.BufferGeometry, m: THREE.Material | THREE.Material
 function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
+    // Far side first, then near, when it's see-through.
+    forceSinglePass: false,
     uniforms: {
       up: { value: new THREE.Vector3(0, 0, 1) },
       level: { value: 0 },
@@ -155,12 +157,18 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
         bool top = !gl_FrontFacing;
         float bubbles = sin(vP.x * 31.0) * sin(vP.y * 29.0) * sin(vP.z * 27.0);
         vec3 c;
-        if (top) c = mix(body * 1.25, foam * (0.94 + 0.06 * bubbles), froth);
+        if (top) c = mix(body * 1.1, foam * (0.86 + 0.05 * bubbles), froth);
         else {
-          float light = 0.62 + 0.38 * max(dot(normalize(vN), normalize(vec3(0.4, 0.5, 0.8))), 0.0);
-          // Lit from behind, so it glows toward the top like a real pint.
-          light += 0.35 * exp(-depth * 0.6);
-          c = mix(body * light, foam * (0.9 + 0.1 * bubbles), froth * (1.0 - smoothstep(head * 0.8, head + 0.001, depth)));
+          vec3 n = normalize(vN);
+          vec3 eye = normalize(cameraPosition - vP);
+          // The more of it you look through, the deeper the color: most in the
+          // middle and at the bottom, least at the sides.
+          float through = 0.75 + 0.55 * abs(dot(n.xy, normalize(eye.xy + 1e-4))) + 0.3 * (1.0 - exp(-depth * 0.4));
+          vec3 sun = normalize(vec3(0.4, 0.5, 0.8));
+          float light = 0.66 + 0.3 * max(dot(n, sun), 0.0) + 0.3 * exp(-depth * 0.6);
+          vec3 deep = pow(body, vec3(through)) * light;
+          float shine = pow(max(dot(n, normalize(sun + eye)), 0.0), 60.0) * 0.16;
+          c = shine + mix(deep, foam * (0.84 + 0.08 * bubbles), froth * (1.0 - smoothstep(head * 0.8, head + 0.001, depth)));
         }
         if (boil > 0.0) {
 // Two sizes of bubble, each in its own column at its own pace.
@@ -176,6 +184,7 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
           c += boil * 0.4 * min(b, 1.0);
         }
         gl_FragColor = vec4(c, solid);
+        #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });

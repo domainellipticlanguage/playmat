@@ -203,7 +203,7 @@ export class Engine {
   private readonly jostled = new Map<string, { at: number; n: number }>();
   private fluid: Fluid | null = null;
   private fire: Fire | null = null;
-  private readonly firelight = new THREE.PointLight('#ff8a2e', 0, 14, 1.4);
+  private readonly firelight = new THREE.PointLight('#ffab5c', 0, 14, 1.4);
   /** How long the lighter has been held to each thing. */
   private heating = new Map<string, number>();
   /** Fires I started, or that spread from them: mine to spread and put out. */
@@ -257,7 +257,9 @@ export class Engine {
     this.world.numSolverIterations = 8;
     this.r = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
     this.r.setClearColor(0, 0);
-    this.r.toneMapping = THREE.NoToneMapping;
+    // Highlights roll off like a photo's, rather than clipping to flat color.
+    this.r.toneMapping = THREE.NeutralToneMapping;
+    this.r.toneMappingExposure = 0.92;
 
     const pmrem = new THREE.PMREMGenerator(this.r);
     const room = new RoomEnvironment();

@@ -113,14 +113,15 @@ const SHOW = `
   void main() {
     vec4 g = texture2D(gas, vUv);
     float t = clamp(g.r, 0.0, 1.4);
-    // Dull red, through orange, to a yellow-white heart.
-    vec3 fire = vec3(1.0, 0.28, 0.03) * smoothstep(0.03, 0.3, t)
-              + vec3(0.15, 0.45, 0.05) * smoothstep(0.2, 0.6, t)
-              + vec3(0.0, 0.2, 0.42) * smoothstep(0.6, 1.1, t);
-    float glow = smoothstep(0.03, 0.45, t);
+    // Most of a flame is pale yellow; only its thin, cooling edge is orange.
+    vec3 fire = mix(vec3(0.8, 0.16, 0.01), vec3(1.0, 0.42, 0.05), smoothstep(0.03, 0.2, t));
+    fire = mix(fire, vec3(1.0, 0.68, 0.2), smoothstep(0.18, 0.5, t));
+    fire = mix(fire, vec3(1.0, 0.9, 0.58), smoothstep(0.55, 1.15, t));
+    float glow = smoothstep(0.02, 0.32, t);
+    fire *= glow;
     float a = (1.0 - exp(-g.g * 1.5)) * 0.72;
-    vec3 smoke = mix(vec3(0.78, 0.79, 0.8), vec3(0.42, 0.41, 0.4), clamp(g.g - 0.35, 0.0, 1.0)) + vec3(0.5, 0.2, 0.04) * glow;
-    gl_FragColor = vec4(smoke * a * (1.0 - glow) + fire, max(a * (1.0 - glow), glow * 0.75));
+    vec3 smoke = mix(vec3(0.66, 0.66, 0.67), vec3(0.3, 0.29, 0.28), clamp(g.g - 0.35, 0.0, 1.0)) + vec3(0.4, 0.2, 0.07) * glow;
+    gl_FragColor = vec4(smoke * a * (1.0 - glow) + fire, max(a * (1.0 - glow), glow * 0.62));
     if (gl_FragColor.a < 0.004) discard;
   }`;
 
