@@ -93,6 +93,8 @@ interface RealismStore {
   stains: Record<string, Stain>;
   /** Set when this machine couldn't keep up or has no WebGL: props hidden. */
   unavailable: string | null;
+  /** The engine is up, and drawing the dice. */
+  drawing: boolean;
 }
 
 export const useRealism = create<RealismStore>(() => ({
@@ -102,6 +104,7 @@ export const useRealism = create<RealismStore>(() => ({
   cuts: [],
   stains: {},
   unavailable: null,
+  drawing: false,
 }));
 
 /** Every prop on the table. Read by the engine each frame, so not in React. */
@@ -112,6 +115,8 @@ let gone = new Set<string>();
 export const engineHooks: {
   props?: (ids: string[]) => void;
   gone?: (ids: string[]) => void;
+  /** Throw a die of the game's, at a velocity in table units/s. */
+  throwDie?: (guid: string, vx: number, vy: number, sides?: number) => void;
   puff?: (id: string) => void;
   dry?: () => void;
   fling?: (f: Fling, mine: boolean) => void;
@@ -203,6 +208,18 @@ export function removeProps(ids: string[]): void {
   if (!ids.length) return;
   dropProps(ids);
   send({ k: 'gone', ids });
+}
+
+// A game die in motion is a prop under an id that says whose body it is. It
+// stays a game die throughout: the prop only lasts until it has landed.
+export const dieProp = (guid: string): string => `die~${guid}~${newId()}`;
+export const dieOf = (propId: string): string | null => (propId.startsWith('die~') ? propId.split('~')[1] : null);
+
+/** Roll a die on the table: really, if there's an engine to roll it. */
+export function rollDieFor(guid: string, sides: number): void {
+  if (!engineHooks.throwDie) return actions.rollTableDie(guid, sides);
+  const a = Math.random() * Math.PI * 2;
+  engineHooks.throwDie(guid, Math.cos(a) * 900, Math.sin(a) * 900, sides);
 }
 
 /** Somebody took a hit (or flicked the lighter): just for show. */

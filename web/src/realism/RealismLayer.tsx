@@ -109,5 +109,5 @@ export function useCardMishaps(card: CardState): string {
   const stains = useRealism((s) => s.stains[card.guid]);
   const hidden = useGame((s) => s.prefs.hideRealism);
   if (!full || hidden) return '';
-  return `${stains?.wet ? ' soaked' : ''}${stains?.dust ? ' dusty' : ''}${onFloor(card) ? ' on-floor' : ''}`;
+  return ` sleeved${stains?.wet ? ' soaked' : ''}${stains?.dust ? ' dusty' : ''}${onFloor(card) ? ' on-floor' : ''}`;
 }

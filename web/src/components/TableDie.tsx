@@ -7,6 +7,8 @@ import { memo } from 'react';
 import type { CardState, DieState } from '@playmat/shared';
 import { BALLOT_H, BALLOT_W, DIE } from '../view';
 import * as actions from '../actions';
+import { inkFor } from '../colors';
+import { rollDieFor, useRealism } from '../realism/sync';
 import { useGame } from '../store';
 import type { CtxMenuItem } from '../uiStore';
 
@@ -56,7 +58,7 @@ export type DieShape = 'd6' | 'd10' | 'd20' | 'round';
  * up to 20, and past that a plain round counter. Never smaller than the die
  * it was last rolled as.
  */
-export function dieShape(die: DieState): DieShape {
+export function dieShape(die: Pick<DieState, 'value' | 'sides'>): DieShape {
   const n = Math.max(die.value, die.sides ?? 0);
   return n <= 6 ? 'd6' : n <= 10 ? 'd10' : n <= 20 ? 'd20' : 'round';
 }
@@ -90,13 +92,6 @@ function Polyhedron({ shape, color }: { shape: 'd10' | 'd20'; color: string }) {
       <path d={p.edges} fill="none" stroke="rgba(0,0,0,0.3)" strokeWidth="2.2" strokeLinecap="round" />
     </svg>
   );
-}
-
-/** Dark ink on light dice, light ink on dark ones. */
-function inkFor(hex: string): string {
-  const n = parseInt(hex.slice(1), 16);
-  const lum = 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
-  return lum > 150 ? '#17130a' : '#ffffff';
 }
 
 function Glyph({ name }: { name: string }) {
@@ -186,9 +181,9 @@ export function dieMenuItems(guid: string): CtxMenuItem[] {
   if (die.kind === 'die') {
     items.push(
       { sep: true, label: '' },
-      { label: 'Roll it as a d6', action: () => actions.rollTableDie(guid, 6) },
-      { label: 'Roll it as a d10', action: () => actions.rollTableDie(guid, 10) },
-      { label: 'Roll it as a d20', action: () => actions.rollTableDie(guid, 20) }
+      { label: 'Roll it as a d6', action: () => rollDieFor(guid, 6) },
+      { label: 'Roll it as a d10', action: () => rollDieFor(guid, 10) },
+      { label: 'Roll it as a d20', action: () => rollDieFor(guid, 20) }
     );
   }
   items.push({ sep: true, label: '' }, { label: 'Duplicate', action: () => actions.copyDie(guid) });
@@ -213,6 +208,7 @@ export const TableDie = memo(function TableDie({
   ownerName,
 }: TableDieProps) {
   const pos = dragPos ?? remoteDrag ?? { x: card.x, y: card.y };
+  const drawing = useRealism((s) => s.drawing);
   if (die.kind === 'ballot') {
     const readable = !die.hidden || mine;
     return (
@@ -251,13 +247,15 @@ export const TableDie = memo(function TableDie({
   }
   const isDie = die.kind === 'die';
   const shape = isDie ? dieShape(die) : null;
+  // In realistic mode the engine draws it, as a solid; this is what you click.
+  const solid = drawing && isDie && shape !== 'round' && die.value > 0;
   const poly = shape === 'd10' || shape === 'd20' ? shape : null;
   const pips = shape === 'd6' ? PIPS[die.value] : undefined;
   // A marker with no artwork IS its label: a pill as wide as the words.
   const pill = !isDie && !die.glyph;
   return (
     <div
-      className={`tdie ${isDie ? `cube ${shape}` : 'marker'}${pill ? ' pill' : ''}${dragPos ? ' dragging' : ''}${remoteDrag ? ' remote-drag' : ''}${selected ? ' selected' : ''}`}
+      className={`tdie ${isDie ? `cube ${shape}` : 'marker'}${pill ? ' pill' : ''}${solid ? ' solid' : ''}${dragPos ? ' dragging' : ''}${remoteDrag ? ' remote-drag' : ''}${selected ? ' selected' : ''}`}
       data-guid={card.guid}
       data-die={die.kind}
       title={

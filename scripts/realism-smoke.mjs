@@ -202,6 +202,16 @@ const rolled = await until(() => bob.evaluate(() => window.__game.getState().log
 check('a thrown d20 is read out to everyone', !!rolled, rolled);
 console.log(`    “${rolled}”`);
 await shot(ann, '4-all');
+const diceOf = (page) => page.evaluate(() => Object.values(window.__game.getState().cards).filter((c) => c.die).map((c) => [c.die.value, c.die.sides, Math.round(c.x), Math.round(c.y)]));
+check('…and is an ordinary die on both screens', await until(async () => {
+  const [a, b] = [await diceOf(ann), await diceOf(bob)];
+  return a.length === 1 && rolled.endsWith(`d20: ${a[0][0]}`) && JSON.stringify(a) === JSON.stringify(b);
+}), [await diceOf(ann), await diceOf(bob)]);
+check('…drawn as a solid', (await ann.locator('.tdie.solid').count()) === 1);
+await ann.evaluate(async () => {
+  const a = await import('/src/actions.ts');
+  a.removeDice(Object.values(window.__game.getState().cards).filter((c) => c.die).map((c) => c.guid));
+});
 
 // --- spam pretzels and beer ---
 const had = (await propsOf(ann)).length;

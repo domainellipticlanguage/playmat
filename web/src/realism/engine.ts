@@ -13,16 +13,18 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { CARD_W, TABLE, screenToWorld, type ViewTransform } from '../view';
+import { CARD_W, DIE, TABLE, screenToWorld, type ViewTransform } from '../view';
 import { useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
+import { paletteColor } from '../colors';
+import { dieShape } from '../components/TableDie';
 import { LIQUIDS, PROPS } from './catalog';
 import { Fluid } from './fluid';
 import { NAPKIN_CELLS, buildModel, disposeModel, type Model } from './models';
 import { carveLive } from './carve';
 import {
-  HELD, MOVING, RESTING, TAB, cutTable, engineHooks, props, removeProps, sendProps, sendPuff, stain, useRealism,
+  HELD, MOVING, RESTING, TAB, cutTable, dieOf, dieProp, engineHooks, props, removeProps, sendProps, sendPuff, stain, useRealism,
   type Fling, type PropRec,
 } from './sync';
 
@@ -52,10 +54,32 @@ interface Prop {
   soakingUntil: number;
   /** Dice: in the middle of a roll worth announcing. */
   rolling: boolean;
+  /** Somebody else's die that's been going fast enough to be a roll. */
+  spun: boolean;
   slosh: { x: number; y: number; vx: number; vy: number; lastV: THREE.Vector3 };
   pourDebt: number;
   shownP: THREE.Vector3;
   shownQ: THREE.Quaternion;
+}
+
+/**
+ * A die that belongs to the game (CardState.die) and is lying still: just its
+ * body. The game says where it is and what it shows; nothing here is shared.
+ * Set in motion, it's a prop like any other until it lands (see setRolling).
+ */
+interface Die {
+  kind: string;
+  color: string;
+  value: number;
+  model: Model;
+  body: RAPIER.RigidBody;
+  p: THREE.Vector3;
+  q: THREE.Quaternion;
+  /** How it lies showing `value`. */
+  flat: THREE.Quaternion;
+  /** Just landed: give the game's own record until then to catch up. */
+  until: number;
+  lifted: boolean;
 }
 
 interface Hold {
@@ -118,6 +142,7 @@ export class Engine {
   private readonly sun = new THREE.DirectionalLight('#fff1dc', 1.9);
   private readonly world = new RAPIER.World({ x: 0, y: 0, z: -GRAVITY });
   private readonly entities = new Map<string, Prop>();
+  private readonly dice = new Map<string, Die>();
   private fluid: Fluid | null = null;
   private drops: Drop[] = [];
   private readonly dropPoints: THREE.Points;
@@ -227,6 +252,7 @@ export class Engine {
 
     engineHooks.props = (ids) => ids.forEach((id) => this.take(id));
     engineHooks.gone = (ids) => ids.forEach((id) => this.drop(id));
+    engineHooks.throwDie = (guid, vx, vy, sides) => this.setRolling(guid, { x: vx / 100, y: -vy / 100 }, sides);
     engineHooks.puff = (id) => {
       const e = this.entities.get(id);
       if (e && PROPS[e.rec.kind].puff) this.puff(e);
@@ -238,7 +264,7 @@ export class Engine {
     };
     engineHooks.fling = (f, mine) => this.fling(f, mine);
     this.cleanup.push(() => {
-      engineHooks.props = engineHooks.gone = engineHooks.puff = engineHooks.dry = engineHooks.fling = undefined;
+      engineHooks.props = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.dry = engineHooks.fling = undefined;
     });
     this.cleanup.push(useRealism.subscribe((s, was) => {
       if (s.cuts !== was.cuts) this.fluid?.setCuts(s.cuts);
@@ -251,6 +277,17 @@ export class Engine {
       }
     }));
     for (const id of props.keys()) this.take(id);
+    // The dice follow the game.
+    this.cleanup.push(useGame.subscribe((s, was) => {
+      if (s.cards !== was.cards || s.drags !== was.drags || s.playerStates !== was.playerStates) this.wake(250);
+    }));
+    const dragging = () => {
+      if (this.dice.size && useUI.getState().dragging) this.wake(250);
+    };
+    window.addEventListener('pointermove', dragging, { passive: true });
+    this.cleanup.push(() => window.removeEventListener('pointermove', dragging));
+    useRealism.setState({ drawing: true });
+    this.cleanup.push(() => useRealism.setState({ drawing: false }));
     this.listen();
     this.wake(500);
   }
@@ -309,7 +346,7 @@ export class Engine {
     this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert();
     this.fluid?.setEye(this.eye.x, this.eye.y, this.eye.z);
     (this.dropPoints.material as THREE.ShaderMaterial).uniforms.scale.value = v.k * 100 * EYE_HEIGHT * this.r.getPixelRatio();
-    if (this.entities.size || this.fluid?.present || this.drops.length) this.draw();
+    if (this.entities.size || this.dice.size || this.fluid?.present || this.drops.length) this.draw();
   }
 
   // --- props ----------------------------------------------------------------
@@ -320,7 +357,8 @@ export class Engine {
     if (!rec) return;
     let e = this.entities.get(id);
     if (!e) {
-      const model = buildModel(rec.kind);
+      const die = dieOf(id);
+      const model = buildModel(rec.kind, die ? this.dieColor(die) : undefined);
       const mine = rec.by === TAB;
       const body = this.world.createRigidBody(
         (mine ? RAPIER.RigidBodyDesc.dynamic() : RAPIER.RigidBodyDesc.kinematicPositionBased())
@@ -344,14 +382,13 @@ export class Engine {
       e = {
         rec, model, body, heard: performance.now(), sent: 0, echoAt: 0, stillFor: 0, soakingUntil: 0,
         post: { p: new THREE.Vector3(...rec.p), for: 0 },
-        rolling: mine && !!model.faces,
+        rolling: false, spun: Math.hypot(...rec.v) > 5,
         slosh: { x: 0, y: 0, vx: 0, vy: 0, lastV: new THREE.Vector3() },
         pourDebt: 0,
         shownP: new THREE.Vector3(...rec.p), shownQ: new THREE.Quaternion(...rec.q),
       };
-      if (mine && model.faces) this.tumble(e, 1);
-      // Things are set down, not dropped. (Dice are dropped.)
-      else if (mine && rec.n === 1) body.setTranslation(this.placeFor(rec.p, model), true);
+      // Things are set down, not dropped.
+      if (mine && rec.n === 1) body.setTranslation(this.placeFor(rec.p, model), true);
       this.entities.set(id, e);
       this.scene.add(model.object);
     } else {
@@ -362,8 +399,9 @@ export class Engine {
         // Someone else has it now.
         if (this.hold?.prop === e) this.letGo(false);
         e.rolling = false;
+        if (Math.hypot(...rec.v) > 5) e.spun = true;
         if (e.body.isDynamic()) e.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
-        if (e.model.faces && was.state !== RESTING && rec.state === RESTING) this.showRoll(e, new THREE.Quaternion(...rec.q), rec.p);
+        if (e.model.faces && was.state !== RESTING && rec.state === RESTING && e.spun) this.showRoll(e, new THREE.Quaternion(...rec.q), rec.p);
       }
     }
     this.wake();
@@ -374,6 +412,12 @@ export class Engine {
    * nearest clear spot, since dropped on something it would only fall over.
    * A snack goes on top of whatever is there, so seconds make a pile.
    */
+  private footprint(e: Prop): number {
+    const { vessel, radius, half } = e.model;
+    const { x, y } = e.shownQ;
+    return vessel && 1 - 2 * (x ** 2 + y ** 2) > 0.9 ? Math.sqrt(radius ** 2 - half ** 2) : radius;
+  }
+
   private placeFor(at: readonly [number, number, number], model: Model): { x: number; y: number; z: number } {
     // How far it reaches across the table, as opposed to in any direction.
     const reach = (m: Model, upright: boolean) => (m.vessel && upright ? Math.sqrt(m.radius ** 2 - m.half ** 2) + 0.3 : m.radius);
@@ -405,9 +449,179 @@ export class Engine {
     return { x: px, y: py, z: Math.max(z, ...under(px, py).map((o) => o.p.z + o.e.model.half + model.half + 0.2)) };
   }
 
+  // --- dice -----------------------------------------------------------------
+
+  private dieColor(guid: string): string {
+    const { cards, playerStates, players } = useGame.getState();
+    const owner = cards[guid]?.ownerId ?? '';
+    return paletteColor(playerStates[owner]?.color, players.find((p) => p.playerId === owner)?.seat ?? 0).hex;
+  }
+
+  /** The die's face-up number, and how squarely it's up. */
+  private reading(model: Model, q: THREE.Quaternion): { value: number; up: number } {
+    let value = 0;
+    let up = -1;
+    for (const f of model.faces!) {
+      const z = tmpV.copy(f.normal).applyQuaternion(q).z;
+      if (z > up) {
+        up = z;
+        value = f.value;
+      }
+    }
+    return { value, up };
+  }
+
+  /** Lying flat with `value` up and facing me — give or take, like a real one. */
+  private lying(model: Model, value: number, guid: string): THREE.Quaternion {
+    const f = model.faces!.find((x) => x.value === value)!;
+    const q = new THREE.Quaternion().setFromUnitVectors(f.normal, UP);
+    const up = f.up.clone().applyQuaternion(q);
+    const jitter = ((parseInt(guid.slice(0, 4), 16) || 0) / 0xffff - 0.5) * 0.5;
+    const yaw = Math.atan2(this.away.y, this.away.x) - Math.atan2(up.y, up.x) + jitter;
+    return new THREE.Quaternion().setFromAxisAngle(UP, yaw).multiply(q);
+  }
+
+  private dropDie(guid: string): void {
+    const d = this.dice.get(guid);
+    if (!d) return;
+    this.dice.delete(guid);
+    this.scene.remove(d.model.object);
+    this.world.removeRigidBody(d.body);
+    disposeModel(d.model);
+  }
+
+  /** Keep the dice where the game has them, showing what it says they show. */
+  private followDice(dt: number, now: number): void {
+    const { cards, drags } = useGame.getState();
+    const rolling = new Set<string>();
+    for (const e of this.entities.values()) {
+      const guid = dieOf(e.rec.id);
+      if (guid) rolling.add(guid);
+    }
+    for (const guid of this.dice.keys()) {
+      const c = cards[guid];
+      if (!c?.die || c.zone !== 'battlefield' || rolling.has(guid)) this.dropDie(guid);
+    }
+    const anyDragged = !!useUI.getState().dragging || Object.keys(drags).length > 0;
+    for (const guid in cards) {
+      const c = cards[guid];
+      if (c.die?.kind !== 'die' || c.zone !== 'battlefield' || rolling.has(guid)) continue;
+      const kind = dieShape(c.die);
+      const color = this.dieColor(guid);
+      let d = this.dice.get(guid);
+      const landing = d && now < d.until && d.value !== c.die.value;
+      if (d && !landing && (d.kind !== kind || d.color !== color || c.die.value < 1)) {
+        this.dropDie(guid);
+        d = undefined;
+      }
+      // Past 20 it's a counter, not a die.
+      if (kind === 'round' || c.die.value < 1) continue;
+      if (!d) d = this.layDie(guid, kind, color, c.die.value, new THREE.Vector3(c.x / 100, -c.y / 100, 0));
+      if (landing) continue;
+      if (d.value !== c.die.value) {
+        d.value = c.die.value;
+        d.flat = this.lying(d.model, d.value, guid);
+      }
+      // Mid-drag its place is wherever the page has it.
+      let { x, y } = c;
+      d.lifted = false;
+      if (anyDragged) {
+        const el = this.host.ownerDocument.querySelector<HTMLElement>(`[data-die][data-guid="${CSS.escape(guid)}"]`);
+        const at = /translate\(([-\d.e]+)px, ([-\d.e]+)px\)/.exec(el?.style.transform ?? '');
+        if (el && at && /\b(remote-)?drag(ging)?\b/.test(el.className)) {
+          x = Number(at[1]) + DIE / 2;
+          y = Number(at[2]) + DIE / 2;
+          d.lifted = true;
+        }
+      }
+      const turning = d.q.angleTo(d.flat);
+      tmpV.set(x / 100, -y / 100, d.model.half + (d.lifted ? 1.2 : 0) + Math.min(0.5, turning * 0.35));
+      const ease = 1 - Math.exp(-dt * 16);
+      const gap = d.p.distanceTo(tmpV);
+      d.p.lerp(tmpV, d.lifted ? 1 - Math.exp(-dt * 45) : ease);
+      d.q.slerp(d.flat, ease);
+      if (gap > 0.01 || turning > 0.01) this.busyUntil = Math.max(this.busyUntil, now + 100);
+      else {
+        d.p.copy(tmpV);
+        d.q.copy(d.flat);
+      }
+      d.body.setNextKinematicTranslation(d.p);
+      d.body.setNextKinematicRotation(d.q);
+      d.model.object.position.copy(d.p);
+      d.model.object.quaternion.copy(d.q);
+    }
+  }
+
+  private layDie(guid: string, kind: string, color: string, value: number, at: THREE.Vector3, q?: THREE.Quaternion): Die {
+    const model = buildModel(kind, color);
+    const flat = q ?? this.lying(model, value, guid);
+    const p = at.clone().setZ(model.half);
+    const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(p.x, p.y, p.z).setRotation(flat));
+    for (const hull of model.hulls) {
+      const c = RAPIER.ColliderDesc.convexHull(hull);
+      if (c) this.world.createCollider(c.setFriction(model.friction), body);
+    }
+    const d: Die = { kind, color, value, model, body, p, q: flat.clone(), flat, until: 0, lifted: false };
+    this.dice.set(guid, d);
+    this.scene.add(model.object);
+    return d;
+  }
+
+  /** Let physics have a die: thrown, or (no velocity) knocked into. */
+  private setRolling(guid: string, v?: { x: number; y: number }, sides?: number): void {
+    const c = useGame.getState().cards[guid];
+    if (c?.die?.kind !== 'die' || useGame.getState().session?.seat == null) return;
+    for (const e of this.entities.values()) if (dieOf(e.rec.id) === guid) return;
+    const shape = sides ? `d${sides}` : dieShape(c.die);
+    const kind = shape === 'round' ? 'd20' : shape;
+    const d = this.dice.get(guid);
+    const p = d?.p ?? new THREE.Vector3(c.x / 100, -c.y / 100, 1);
+    const q = d?.q ?? new THREE.Quaternion();
+    const id = dieProp(guid);
+    const speed = v ? Math.hypot(v.x, v.y) : 0;
+    const k = speed > 60 ? 60 / speed : 1;
+    props.set(id, {
+      id, kind, claim: 1, n: 2, by: TAB, state: MOVING, fill: 1,
+      p: [p.x, p.y, p.z + (v ? 0.8 : 0.01)], q: [q.x, q.y, q.z, q.w], v: v ? [v.x * k, v.y * k, 9] : [0, 0, 0],
+    });
+    this.dropDie(guid);
+    this.take(id);
+    const e = this.entities.get(id)!;
+    if (v) {
+      e.rolling = true;
+      e.body.setLinvel({ x: v.x * k, y: v.y * k, z: 9 }, true);
+      this.tumble(e, 1);
+    }
+    this.publish(e, MOVING, performance.now());
+  }
+
+  /** A die of mine has come to rest (or gone over the edge): tell the game. */
+  private landed(e: Prop, guid: string, value: number): void {
+    const c = useGame.getState().cards[guid];
+    if (c?.die) {
+      const x = Math.round(e.shownP.x * 100);
+      const y = Math.round(-e.shownP.y * 100);
+      const sides = e.model.faces!.length;
+      if (e.rolling || value !== c.die.value || Math.hypot(x - c.x, y - c.y) > 4) {
+        actions.landDie(guid, { x, y }, value, sides, e.rolling ? 'thrown' : 'knocked');
+      }
+    }
+  }
+
   private drop(id: string): void {
     const e = this.entities.get(id);
     if (!e) return;
+    const die = dieOf(id);
+    if (die && e.rec.state === RESTING && useGame.getState().cards[die]?.die) {
+      // It stays lying just as it fell. On other screens the result may still
+      // be on its way.
+      const { value } = this.reading(e.model, e.shownQ);
+      const f = e.model.faces!.find((x) => x.value === value)!;
+      const flat = new THREE.Quaternion().setFromUnitVectors(f.normal.clone().applyQuaternion(e.shownQ), UP).multiply(e.shownQ);
+      const d = this.layDie(die, e.rec.kind, this.dieColor(die), value, e.shownP, flat);
+      d.until = performance.now() + 1500;
+      this.wake(1600);
+    }
     if (this.hold?.prop === e) this.letGo(false);
     this.entities.delete(id);
     this.scene.remove(e.model.object);
@@ -439,6 +653,12 @@ export class Engine {
       if (e === self || this.mine(e) || e.rec.state !== RESTING) continue;
       const q = e.body.translation();
       if (Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) < reach + e.model.radius) this.claim(e);
+    }
+    // Dice only once they're about to be hit: a near miss shouldn't wake them.
+    const near = (self ? this.footprint(self) : 1.6) + 0.95;
+    for (const [guid, d] of this.dice) {
+      if (d.lifted || p.z - (self ? self.model.half : 0) > 1.4) continue;
+      if (Math.hypot(p.x - d.p.x, p.y - d.p.y) < near) this.setRolling(guid);
     }
   }
 
@@ -520,6 +740,7 @@ export class Engine {
   /** Once a frame: pouring, landing drops, things coming to rest or falling. */
   private settle(dt: number, now: number): void {
     const fell: Prop[] = [];
+    const landed: string[] = [];
     for (const e of this.entities.values()) {
       const p = e.body.translation();
       const q = e.body.rotation();
@@ -538,11 +759,10 @@ export class Engine {
         if (state === RESTING && e.rec.state !== RESTING) {
           this.publish(e, state, now);
           e.echoAt = now + 700;
-          if (e.model.faces && e.rolling) {
-            e.rolling = false;
-            const { value, flat } = this.showRoll(e, e.shownQ, e.rec.p);
-            const die = PROPS[e.rec.kind].noun;
-            actions.logNote(flat ? `threw ${die}: ${value}` : `threw ${die}: it's cocked, roll again`);
+          const die = dieOf(e.rec.id);
+          if (die) {
+            this.landed(e, die, e.rolling ? this.showRoll(e, e.shownQ, e.rec.p) : this.reading(e.model, e.shownQ).value);
+            landed.push(e.rec.id);
           }
         } else if (state !== RESTING) {
           e.rec = { ...e.rec, state };
@@ -557,11 +777,22 @@ export class Engine {
     if (fell.length) {
       for (const e of fell) {
         const it = PROPS[e.rec.kind].noun;
+        const die = dieOf(e.rec.id);
         if (e.model.vessel) actions.logNote(`knocked ${it} off the table`);
-        else if (e.rolling) actions.logNote(`threw ${it} clean off the table`);
+        else if (die) {
+          if (e.rolling) actions.logNote(`threw ${it} clean off the table`);
+          e.rolling = false;
+          this.landed(e, die, useGame.getState().cards[die]?.die?.value ?? 1);
+        }
       }
       removeProps(fell.map((e) => e.rec.id));
     }
+    // Removed from the game mid-roll? Then it's gone.
+    for (const e of this.entities.values()) {
+      const die = dieOf(e.rec.id);
+      if (die && this.mine(e) && !useGame.getState().cards[die]) landed.push(e.rec.id);
+    }
+    if (landed.length) removeProps(landed);
 
     // One message for everything of mine that moved, at the drag-ghost rate.
     const gap = 1000 / Math.min(12, Math.max(6, useGame.getState().prefs.cursorRate));
@@ -602,17 +833,9 @@ export class Engine {
   }
 
   /** Read a die and float the number over it for a moment. */
-  private showRoll(e: Prop, q: THREE.Quaternion, at: readonly [number, number, number]): { value: number; flat: boolean } {
-    let value = 0;
-    let best = -1;
-    for (const f of e.model.faces!) {
-      const up = tmpV.copy(f.normal).applyQuaternion(q).z;
-      if (up > best) {
-        best = up;
-        value = f.value;
-      }
-    }
-    const flat = best > 0.96;
+  /** Read a landed die out, over the die. */
+  private showRoll(e: Prop, q: THREE.Quaternion, at: readonly [number, number, number]): number {
+    const { value } = this.reading(e.model, q);
     const c = document.createElement('canvas');
     c.width = c.height = 128;
     const g = c.getContext('2d')!;
@@ -622,7 +845,7 @@ export class Engine {
     g.lineWidth = 12;
     g.strokeStyle = 'rgba(0,0,0,.85)';
     g.fillStyle = '#f0c95c';
-    const text = flat ? String(value) : '?';
+    const text = String(value);
     g.strokeText(text, 64, 68);
     g.fillText(text, 64, 68);
     const map = new THREE.CanvasTexture(c);
@@ -633,7 +856,7 @@ export class Engine {
     sprite.renderOrder = 20;
     this.scene.add(sprite);
     this.labels.push({ sprite, until: performance.now() + 3000 });
-    return { value, flat };
+    return value;
   }
 
   // --- drinks -----------------------------------------------------------------
@@ -876,6 +1099,7 @@ export class Engine {
     let best: { prop: Prop; point: THREE.Vector3 } | null = null;
     let near = Infinity;
     for (const e of this.entities.values()) {
+      if (dieOf(e.rec.id)) continue;
       if (caster.ray.distanceToPoint(e.shownP) > e.model.radius + 0.4) continue;
       e.model.object.updateMatrixWorld();
       const on = caster.intersectObject(e.model.object, true)[0];
@@ -904,13 +1128,12 @@ export class Engine {
 
   /** How far off the table things are carried. */
   private lift(e: Prop): number {
-    return (e.model.vessel ? 1.1 : e.model.faces ? 2.2 : PROPS[e.rec.kind].shape === 'napkin' ? 0.12 : 1);
+    return (e.model.vessel ? 1.1 : PROPS[e.rec.kind].shape === 'napkin' ? 0.12 : 1);
   }
 
   private grab(e: Prop, point: THREE.Vector3, ev: PointerEvent, at: { x: number; y: number }): void {
     this.claim(e);
-    // Dice are scooped up whole; anything else is held where it was touched.
-    const hand = e.model.faces ? e.shownP.clone() : point;
+    const hand = point;
     const grip = hand.clone().sub(e.shownP).applyQuaternion(e.shownQ.clone().invert());
     this.hold = {
       prop: e, pointerId: ev.pointerId, at, start: at, grip, z: hand.z,
@@ -964,10 +1187,6 @@ export class Engine {
     const pull = want.sub(hand).multiplyScalar(16).clampLength(0, 90);
     h.a.lerp(tmpV.copy(pull).sub(h.v).divideScalar(dt).clampLength(0, 400), 0.2);
     h.v.copy(pull);
-    if (model.faces) {
-      body.setLinvel(pull, true);
-      return;
-    }
 
     const was = body.angvel();
     const w = new THREE.Vector3(was.x, was.y, was.z);
@@ -1010,12 +1229,7 @@ export class Engine {
     if (!release) return;
     const v = body.linvel();
     const speed = Math.hypot(v.x, v.y);
-    if (model.faces) {
-      if (speed > 5) {
-        h.prop.rolling = true;
-        this.tumble(h.prop, Math.min(1.5, speed / 18));
-      }
-    } else if (speed < 7) {
+    if (speed < 7) {
       // Set down, not dropped. (Already falling over? Then it's too late.)
       const q = body.rotation();
       if (model.vessel && !h.tilt && 1 - 2 * (q.x ** 2 + q.y ** 2) < 0.9) return;
@@ -1075,16 +1289,6 @@ export class Engine {
                 }),
               },
             ]
-          : []),
-        ...(group === 'dice'
-          ? [{
-              label: 'Roll it',
-              action: change(() => {
-                e.rolling = true;
-                e.body.setLinvel({ x: (Math.random() - 0.5) * 16, y: (Math.random() - 0.5) * 16, z: 28 }, true);
-                this.tumble(e, 1);
-              }),
-            }]
           : []),
         { label: group === 'food' ? 'Eat it' : 'Take it away', action: () => removeProps([id]) },
       ],
@@ -1244,6 +1448,7 @@ export class Engine {
         this.behind -= STEP;
       }
       this.settle(dt, now);
+      this.followDice(dt, now);
       this.stepFluid(now);
       this.checkCards(now);
       this.soakNapkins(now);
@@ -1321,6 +1526,8 @@ export class Engine {
     this.letGo(false);
     for (const f of this.cleanup) f();
     for (const e of this.entities.values()) disposeModel(e.model);
+    for (const d of this.dice.values()) disposeModel(d.model);
+    this.dice.clear();
     this.entities.clear();
     for (const p of this.puffs) p.sprite.material.dispose();
     this.haze.dispose();

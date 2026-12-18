@@ -1,9 +1,11 @@
 /** Realistic mode's entries in the table's menus. */
 import type { CtxMenuItem } from '../uiStore';
+import { newGuid } from '@playmat/shared';
+import * as actions from '../actions';
 import { useGame } from '../store';
 import { TABLE, liveView, screenToWorld, viewRotation } from '../view';
 import { PROPS } from './catalog';
-import { clearTable, dryEverything, sandTable, setMode, spawn, useRealism } from './sync';
+import { clearTable, dryEverything, engineHooks, sandTable, setMode, spawn, useRealism } from './sync';
 
 type Spot = { x: number; y: number };
 
@@ -20,11 +22,14 @@ function nearMiddle(): Spot {
 }
 
 /** Throw a die in from my side of the table. */
-function throwDie(kind: string): void {
+function throwDie(sides: number): void {
   const a = (-viewRotation(useGame.getState().session?.seat ?? null) * Math.PI) / 180;
   const turn = (x: number, y: number) => ({ x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) });
   const from = turn((Math.random() - 0.5) * 500, 800);
-  spawn(kind, inside({ x: TABLE / 2 + from.x, y: TABLE / 2 + from.y }), turn((Math.random() - 0.5) * 700, -1700 - Math.random() * 700));
+  const v = turn((Math.random() - 0.5) * 900, -2600 - Math.random() * 900);
+  const guid = newGuid();
+  actions.addDie(inside({ x: TABLE / 2 + from.x, y: TABLE / 2 + from.y }), { value: sides, sides }, undefined, guid);
+  engineHooks.throwDie?.(guid, v.x, v.y, sides);
 }
 
 const put = (group: string, at?: Spot): CtxMenuItem[] =>
@@ -55,8 +60,8 @@ export function snackItems(): CtxMenuItem[] {
     { label: 'Drinks', children: put('drink') },
     { label: 'Snacks', children: put('food') },
     { label: 'Smokeables', children: put('smoke') },
-    { label: '🎲 Throw a d6', keepOpen: true, action: () => throwDie('d6') },
-    { label: '🎲 Throw a d20', keepOpen: true, action: () => throwDie('d20') },
+    { label: '🎲 Throw a d6', keepOpen: true, action: () => throwDie(6) },
+    { label: '🎲 Throw a d20', keepOpen: true, action: () => throwDie(20) },
     { sep: true, label: '' },
     ...put('tool'),
     { label: knife ? '🔪 Put the knife away' : '🔪 Carve the table', action: () => useRealism.setState({ knife: !knife }) },

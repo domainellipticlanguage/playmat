@@ -6,8 +6,9 @@
  * published once — undo, control changes and late joiners all just work. Only
  * the slide is realistic mode's business.
  */
+import { useGame } from '../store';
 import { REACH, TABLE, liveView, screenToWorld } from '../view';
-import { sendFling, useRealism } from './sync';
+import { engineHooks, sendFling, useRealism } from './sync';
 
 /** Table units/s at release, and units/s² lost to the table. */
 const MAX_SPEED = 10_500;
@@ -54,11 +55,20 @@ export function throwCards<T extends { guid: string; x: number; y: number }>(mov
   const dy = c + out.y * k - lead.y;
   const run = Math.hypot(dx, dy);
   if (run < MIN_SLIDE) return moves;
+  // Loose dice tumble for themselves; one riding a card slides with it.
+  const roll = engineHooks.throwDie;
+  const cards = useGame.getState().cards;
+  const dice = new Set(
+    roll ? moves.filter((m) => cards[m.guid]?.die?.kind === 'die' && !moves.some((o) => o.guid === cards[m.guid].die!.on)).map((m) => m.guid) : []
+  );
+  if (dice.size) setTimeout(() => dice.forEach((g) => roll!(g, vx, vy)));
+  const sliding = moves.filter((m) => !dice.has(m.guid));
+  if (!sliding.length) return moves;
   const ms = Math.sqrt((2 * run) / FRICTION) * 1000;
   // Whole turns only: the game has no such thing as a crooked card.
   const spin = Math.sign(vx || 1) * 360 * Math.round(run / 900);
-  setTimeout(() => sendFling({ guids: moves.map((m) => m.guid), dx, dy, ms, spin }));
-  return moves.map((m) => ({ ...m, x: m.x + dx, y: m.y + dy }));
+  setTimeout(() => sendFling({ guids: sliding.map((m) => m.guid), dx, dy, ms, spin }));
+  return moves.map((m) => (dice.has(m.guid) ? m : { ...m, x: m.x + dx, y: m.y + dy }));
 }
 
 /** Play the slide on the cards themselves: they're already at the far end. */

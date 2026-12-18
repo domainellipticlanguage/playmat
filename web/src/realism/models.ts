@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { inkFor } from '../colors';
 import { LIQUIDS, PROPS, type Shape } from './catalog';
 
 /** [radius, height above the base] */
@@ -44,7 +45,7 @@ export interface Model {
   /** Napkin: the sheet, whose vertex colors are what it has soaked up. */
   paper?: THREE.BufferGeometry;
   /** Dice: the value on each face and which way that face points. */
-  faces?: { value: number; normal: THREE.Vector3 }[];
+  faces?: { value: number; normal: THREE.Vector3; up: THREE.Vector3 }[];
 }
 
 const lathe = (p: Profile, half: number, seg = 40) =>
@@ -387,77 +388,124 @@ function napkin(): Model {
   return { object, paper: g, half: 0.08, radius: 2.2, hulls: [boxHull(1.5, 1.5, 0.07)], density: 0.15, bounce: 0, friction: 0.8 };
 }
 
-function d6(): Model {
-  const s = 0.48;
+/** Dice are matte, whatever the light's doing: they're there to be read. */
+const dieFace = (map: THREE.Texture, extra: THREE.MeshStandardMaterialParameters = {}) =>
+  solid('#ffffff', 0.95, { map, envMapIntensity: 0.35, ...extra });
+
+function d6(color: string): Model {
+  const s = 0.5;
   const spots: Record<number, [number, number][]> = {
     1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]], 4: [[-1, -1], [1, 1], [-1, 1], [1, -1]],
     5: [[-1, -1], [1, 1], [-1, 1], [1, -1], [0, 0]], 6: [[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 0], [1, 1]],
   };
   const face = (n: number) =>
-    solid('#ffffff', 0.25, {
-      map: canvasTexture(128, 128, (g) => {
-        g.fillStyle = '#b01e23';
-        g.fillRect(0, 0, 128, 128);
-        g.fillStyle = '#fff8ea';
-        for (const [x, y] of spots[n]) {
-          g.beginPath();
-          g.arc(64 + x * 32, 64 + y * 32, 12, 0, 7);
-          g.fill();
-        }
-      }),
-    });
+    dieFace(canvasTexture(128, 128, (g) => {
+      g.fillStyle = color;
+      g.fillRect(0, 0, 128, 128);
+      g.fillStyle = inkFor(color);
+      for (const [x, y] of spots[n]) {
+        g.beginPath();
+        g.arc(64 + x * 32, 64 + y * 32, 13, 0, 7);
+        g.fill();
+      }
+    }));
   // Box faces come in +x −x +y −y +z −z order; opposite faces add up to 7.
   const values = [1, 6, 2, 5, 3, 4];
   const axes: [number, number, number][] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   const object = new THREE.Group();
   object.add(mesh(new RoundedBoxGeometry(s * 2, s * 2, s * 2, 3, 0.11), values.map(face)));
   return {
-    object, half: s, radius: 0.85, hulls: [boxHull(s, s, s)], density: 1.2, bounce: 0.35, friction: 0.45,
-    faces: values.map((value, i) => ({ value, normal: new THREE.Vector3(...axes[i]) })),
+    object, half: s, radius: 0.87, hulls: [boxHull(s, s, s)], density: 1.2, bounce: 0.35, friction: 0.45,
+    faces: values.map((value, i) => ({ value, normal: new THREE.Vector3(...axes[i]), up: new THREE.Vector3(...(i === 2 || i === 3 ? [0, 0, 1] : [0, 1, 0]) as [number, number, number]) })),
   };
 }
 
-function d20(): Model {
-  const g = new THREE.IcosahedronGeometry(0.82, 0);
-  const p = g.attributes.position as THREE.BufferAttribute;
-  const centers = Array.from({ length: 20 }, (_, i) =>
-    new THREE.Vector3().fromBufferAttribute(p, i * 3).add(new THREE.Vector3().fromBufferAttribute(p, i * 3 + 1)).add(new THREE.Vector3().fromBufferAttribute(p, i * 3 + 2)).normalize()
-  );
-  // Number the faces so opposite ones add up to 21.
-  const order = [1, 13, 7, 17, 5, 11, 3, 15, 9, 19];
-  const values = new Array<number>(20).fill(0);
+/**
+ * A numbered solid. Each face is a convex ring of corners, the first being the
+ * one its number points to; `order` numbers half the faces, and each one's
+ * opposite gets whatever makes the pair add up to one more than the faces.
+ */
+function numbered(rings: THREE.Vector3[][], order: number[], color: string, textSize: number, density = 1.2): Model {
+  const cols = 5;
+  const rows = Math.ceil(rings.length / cols);
+  const cell = 160;
+  const faces = rings.map((ring) => {
+    const normal = ring[1].clone().sub(ring[0]).cross(ring[2].clone().sub(ring[0])).normalize();
+    const center = ring.reduce((c, v) => c.add(v), new THREE.Vector3()).divideScalar(ring.length);
+    if (normal.dot(center) < 0) {
+      normal.negate();
+      ring.splice(1, ring.length - 1, ...ring.slice(1).reverse());
+    }
+    const up = ring[0].clone().sub(center).addScaledVector(normal, -ring[0].clone().sub(center).dot(normal)).normalize();
+    return { value: 0, normal, up, center, ring };
+  });
   let next = 0;
-  centers.forEach((c, i) => {
-    if (values[i]) return;
-    values[i] = order[next++];
-    values[centers.findIndex((o) => o.dot(c) < -0.99)] = 21 - values[i];
-  });
-  const cell = 128;
-  const art = canvasTexture(cell * 5, cell * 4, (ctx) => {
-    ctx.fillStyle = '#20306e';
-    ctx.fillRect(0, 0, cell * 5, cell * 4);
-    ctx.fillStyle = '#f4e3ae';
-    ctx.font = '700 46px Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    values.forEach((v, i) => ctx.fillText(v === 6 || v === 9 ? `${v}.` : String(v), ((i % 5) + 0.5) * cell, (Math.floor(i / 5) + 0.5) * cell));
-  });
-  const uv = new Float32Array(120);
-  for (let i = 0; i < 20; i++) {
-    const cx = ((i % 5) + 0.5) / 5;
-    const cy = 1 - (Math.floor(i / 5) + 0.5) / 4;
-    [[0, 0.48], [-0.416, -0.24], [0.416, -0.24]].forEach(([u, v], k) => {
-      uv[(i * 3 + k) * 2] = cx + u / 5;
-      uv[(i * 3 + k) * 2 + 1] = cy + v / 4;
-    });
+  for (const f of faces) {
+    if (f.value) continue;
+    f.value = order[next++];
+    faces.find((o) => o.normal.dot(f.normal) < -0.99)!.value = rings.length + 1 - f.value;
   }
-  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  const art = canvasTexture(cell * cols, cell * rows, (g) => {
+    g.fillStyle = color;
+    g.fillRect(0, 0, cell * cols, cell * rows);
+    g.fillStyle = inkFor(color);
+    g.font = `700 ${textSize}px Georgia, serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    faces.forEach(({ value: v }, i) =>
+      g.fillText(v === 6 || v === 9 ? `${v}.` : String(v), ((i % cols) + 0.5) * cell, (Math.floor(i / cols) + 0.53) * cell)
+    );
+  });
+  const reach = Math.max(...faces.flatMap((f) => f.ring.map((v) => v.distanceTo(f.center)))) * 2.1;
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const edges: THREE.Vector3[] = [];
+  faces.forEach((f, i) => {
+    const right = f.up.clone().cross(f.normal);
+    const put = (v: THREE.Vector3) => {
+      const d = v.clone().sub(f.center);
+      pos.push(v.x, v.y, v.z);
+      uv.push(((i % cols) + 0.5 + d.dot(right) / reach) / cols, 1 - (Math.floor(i / cols) + 0.5 - d.dot(f.up) / reach) / rows);
+    };
+    for (let k = 1; k + 1 < f.ring.length; k++) [f.ring[0], f.ring[k], f.ring[k + 1]].forEach(put);
+    f.ring.forEach((v, k) => edges.push(v, f.ring[(k + 1) % f.ring.length]));
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.computeVertexNormals();
   const object = new THREE.Group();
-  object.add(mesh(g, solid('#ffffff', 0.22, { map: art, flatShading: true })));
+  object.add(mesh(g, dieFace(art, { flatShading: true })));
+  const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(edges), new THREE.LineBasicMaterial({ color: '#000000', transparent: true, opacity: 0.35 }));
+  lines.scale.setScalar(1.003);
+  object.add(lines);
+  const corners = rings.flat();
   return {
-    object, half: 0.65, radius: 0.85, hulls: [new Float32Array(p.array)], density: 1.2, bounce: 0.35, friction: 0.45,
-    faces: values.map((value, i) => ({ value, normal: centers[i] })),
+    object, half: faces[0].center.dot(faces[0].normal), radius: Math.max(...corners.map((v) => v.length())),
+    hulls: [new Float32Array(corners.flatMap((v) => [v.x, v.y, v.z]))], density, bounce: 0.35, friction: 0.45,
+    faces: faces.map(({ value, normal, up }) => ({ value, normal, up })),
   };
+}
+
+function d10(color: string): Model {
+  // A pentagonal trapezohedron: ten kites. The zigzag's height is whatever
+  // makes each kite flat.
+  const r = 0.8;
+  const tip = 0.86;
+  const c = Math.cos(Math.PI / 5);
+  const zig = (tip * (1 - c)) / (1 + c);
+  const ring = Array.from({ length: 10 }, (_, i) => {
+    const a = (i * Math.PI) / 5;
+    return new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, i % 2 ? -zig : zig);
+  });
+  const rings = ring.map((v, i) => [new THREE.Vector3(0, 0, i % 2 ? tip : -tip), ring[(i + 9) % 10].clone(), v.clone(), ring[(i + 1) % 10].clone()]);
+  return numbered(rings, [1, 7, 3, 9, 5], color, 62);
+}
+
+function d20(color: string): Model {
+  const p = new THREE.IcosahedronGeometry(0.86, 0).attributes.position as THREE.BufferAttribute;
+  const rings = Array.from({ length: 20 }, (_, i) => [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(p, i * 3 + k)));
+  return numbered(rings, [1, 13, 7, 17, 5, 11, 3, 15, 9, 19], color, 54);
 }
 
 function joint(): Model {
@@ -566,11 +614,12 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d20, joint, bowl, lighter, grinder, bud };
+const FOOD: Partial<Record<Shape, (color: string) => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, joint, bowl, lighter, grinder, bud };
 
-export function buildModel(kind: string): Model {
+/** `color`: for dice, which are their owner's. */
+export function buildModel(kind: string, color = '#b01e23'): Model {
   const { shape } = PROPS[kind];
-  return FOOD[shape]?.() ?? vessel(shape as keyof typeof PROFILES, kind);
+  return FOOD[shape]?.(color) ?? vessel(shape as keyof typeof PROFILES, kind);
 }
 
 export function disposeModel(m: Model): void {

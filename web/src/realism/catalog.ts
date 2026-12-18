@@ -1,6 +1,6 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
-export type Shape = 'bottle' | 'can' | 'pint' | 'stein' | 'wine' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd20'
+export type Shape = 'bottle' | 'can' | 'pint' | 'stein' | 'wine' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20'
   | 'bong' | 'joint' | 'bowl' | 'lighter' | 'grinder' | 'bud';
 
 export interface Liquid {
@@ -55,6 +55,7 @@ export const PROPS: Record<string, PropKind> = {
   grinder: { label: '⚙️ Grinder', noun: 'a grinder', shape: 'grinder', group: 'smoke' },
   bud: { label: '🌿 Loose bud', noun: 'some bud', shape: 'bud', group: 'smoke' },
   d6: { label: '🎲 d6', noun: 'a d6', shape: 'd6', group: 'dice' },
+  d10: { label: '🎲 d10', noun: 'a d10', shape: 'd10', group: 'dice' },
   d20: { label: '🎲 d20', noun: 'a d20', shape: 'd20', group: 'dice' },
   napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool' },
 };

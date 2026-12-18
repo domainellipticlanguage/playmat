@@ -1147,13 +1147,12 @@ const clampDie = (n: number): number => Math.min(DIE_MAX, Math.max(0, Math.round
  */
 export const addDie = undoable(
   'add die',
-  (at: { x: number; y: number }, die: Partial<Omit<DieState, 'on'>> = {}, on?: string): void => {
+  (at: { x: number; y: number }, die: Partial<Omit<DieState, 'on'>> = {}, on?: string, guid: string = newGuid()): void => {
     const { s, me } = ctx();
     const host = on ? s.cards[on] : undefined;
     const n = host ? diceOn(host.guid).length : 0;
     const x = host ? host.x + (n % 3) * DIE * 0.55 - (n ? DIE * 0.3 : 0) : at.x;
     const y = host ? host.y + Math.floor(n / 3) * DIE * 0.55 : at.y;
-    const guid = newGuid();
     sendState([
       cardEvent({
         ...defaultCardState(guid),
@@ -1166,6 +1165,7 @@ export const addDie = undoable(
         die: {
           kind: die.kind ?? 'die',
           value: clampDie(die.value ?? 1),
+          sides: die.sides,
           label: die.label || undefined,
           glyph: die.glyph,
           hidden: die.hidden || undefined,
@@ -1203,6 +1203,23 @@ export const rollTableDie = undoable('roll die', (guid: string, sides: number): 
     logEvent({ kind: 'roll', text: `${myName} rolled a d${sides}: ${result}`, die: sides, result }),
   ]);
 });
+
+/** A die thrown (or knocked) across the table in realistic mode has landed. */
+export const landDie = undoable(
+  'throw die',
+  (guid: string, at: { x: number; y: number }, value: number, sides: number, how: 'thrown' | 'knocked'): void => {
+    const { s, myName } = ctx();
+    const cur = s.cards[guid];
+    if (!cur?.die) return;
+    const was = cur.die.value;
+    const events: StateEvent[] = [
+      cardEvent({ ...cur, ...at, z: topZ() + 1, die: { ...cur.die, value, sides, on: dieHostAt(at.x, at.y) } }),
+    ];
+    if (how === 'thrown') events.push(logEvent({ kind: 'note', text: `${myName} threw a d${sides}: ${value}` }));
+    else if (value !== was) events.push(logEvent({ kind: 'note', text: `${myName} knocked a die from ${was} to ${value}` }));
+    sendState(events);
+  }
+);
 
 /** A second die/marker like this one, beside it. */
 export const copyDie = undoable('copy die', (guid: string): void => {

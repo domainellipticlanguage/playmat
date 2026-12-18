@@ -310,6 +310,10 @@ export const TableCard = memo(function TableCard({
         width: CARD_W,
         height: CARD_H,
         transform: `translate(${pos.x - CARD_W / 2}px, ${pos.y - CARD_H / 2}px) rotate(${angle}deg)`,
+        ...(mishaps && {
+          '--glint': `${47 + 11 * Math.sin((pos.x + pos.y) / 420)}%`,
+          '--glint-angle': `${115 - angle}deg`,
+        }),
         // Stacking: per-card z, and an in-flight drag rides above everything
         // while keeping a multi-drag group's internal order.
         zIndex: 10 + (card.z ?? 0) + (dragPos || remoteDrag ? 100000 : 0),

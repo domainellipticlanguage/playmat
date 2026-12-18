@@ -28,3 +28,10 @@ export function seatDefaultColor(seat: number): PlayerColor {
 export function paletteColor(name: string | undefined, seat: number): PlayerColor {
   return PLAYER_PALETTE.find((c) => c.name === name) ?? seatDefaultColor(seat);
 }
+
+/** Dark ink on light dice, light ink on dark ones. */
+export function inkFor(hex: string): string {
+  const n = parseInt(hex.slice(1), 16);
+  const lum = 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+  return lum > 150 ? '#17130a' : '#ffffff';
+}
