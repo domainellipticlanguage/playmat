@@ -18,13 +18,17 @@ import { cardName, useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { dieShape } from '../components/TableDie';
-import { CARD_BURNS, DIRTY, LIQUIDS, PROPS } from './catalog';
+import { CARD_BURNS, DIRTY, LIQUIDS, PROPS, type Shape } from './catalog';
 import { Fire, type Source } from './fire';
 import { Fluid } from './fluid';
 import { NAPKIN_CELLS, buildModel, disposeModel, type Model } from './models';
 import { carveLive } from './carve';
+import { BAT, LOAF, SIT, STAND, poseOf } from './cat';
+import { GONE_MS } from './flip';
+import { GROUND, Shards } from './shards';
+import { play, wakeSound, type Noise } from './sound';
 import {
-  HELD, MOVING, RESTING, TAB, burnedOut, cutTable, dieOf, dieProp, douse, engineHooks, ignite, props, removeProps, sendProps, sendPuff, stain, useRealism,
+  HELD, MOVING, RESTING, TAB, addRing, burnedOut, cutTable, dieOf, dieProp, douse, engineHooks, ignite, props, removeProps, sendProps, sendPuff, stain, useRealism, wipeRings,
   type Fling, type PropRec,
 } from './sync';
 
@@ -62,6 +66,15 @@ interface Prop {
   pourDebt: number;
   /** When somebody last took a hit from it (or flicked it). */
   hitAt: number;
+  /** Lighter: is there a flame? */
+  lit: boolean;
+  /** When it last made a noise. */
+  soundAt: number;
+  /** Cold drinks: where it's standing, sweating onto the table. */
+  stood: { x: number; y: number; since: number } | null;
+  whim: Whim | null;
+  /** When a cat last had a paw on it. */
+  battedAt: number;
   shownP: THREE.Vector3;
   shownQ: THREE.Quaternion;
 }
@@ -71,6 +84,22 @@ interface Prop {
  * body. The game says where it is and what it shows; nothing here is shared.
  * Set in motion, it's a prop like any other until it lands (see setRolling).
  */
+/** What a cat has in mind. Only whoever is simulating it knows. */
+interface Whim {
+  mode: 'idle' | 'walk' | 'bat' | 'leave' | 'left';
+  /** When it'll have had enough of this. */
+  until: number;
+  since: number;
+  yaw: number;
+  x: number;
+  y: number;
+  /** How it'll settle when it gets there. */
+  then: number;
+  prey: string | null;
+  bats: number;
+  batAt: number;
+}
+
 interface Die {
   kind: string;
   value: number;
@@ -136,6 +165,18 @@ const HIT_MS = 4200;
 /** How high a die is carried: clear of the others. */
 const LIFT = 1.6;
 
+/** A cold drink leaves a mark after this long, and its best one after that. */
+const RING_MS = 10_000;
+const FULL_RING_MS = 90_000;
+
+/** What it sounds like when it hits something. Snacks don't. */
+const SOUNDS: Partial<Record<Shape, Noise>> = {
+  bottle: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
+  lighter: 'plastic', bowl: 'glass', d6: 'die', d10: 'die', d20: 'die',
+};
+/** Goes to pieces on the floor. */
+const BREAKS = new Set<Shape>(['bottle', 'pint', 'stein', 'tumbler', 'wine', 'bong', 'bowl']);
+
 /** A soft white blob, for smoke. */
 function softDot(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -192,6 +233,12 @@ export class Engine {
   private lastSoak = 0;
   private puffs: { sprite: THREE.Sprite; born: number; life: number; v: THREE.Vector3; flame: boolean }[] = [];
   private readonly haze = softDot();
+  private readonly ground: RAPIER.Collider;
+  private readonly tabletop: THREE.Object3D[];
+  /** The table's in the air until then. 0: it's where it should be. */
+  private flippedUntil = 0;
+  private readonly contacts = new RAPIER.EventQueue(true);
+  private readonly shards = new Shards(this.scene, GRAVITY, () => this.wake());
   private dustyUntil = 0;
   private quality = 2;
   private running = false;
@@ -240,7 +287,8 @@ export class Engine {
     slab.position.set(12, -12, -0.75);
     slab.renderOrder = -1;
     this.scene.add(shade, slab);
-    this.world.createCollider(RAPIER.ColliderDesc.cuboid(11.4, 11.4, 4).setTranslation(12, -12, -4).setFriction(0.6).setRestitution(0.2));
+    this.tabletop = [shade, slab];
+    this.ground = this.world.createCollider(RAPIER.ColliderDesc.cuboid(11.4, 11.4, 4).setTranslation(12, -12, -4).setFriction(0.6).setRestitution(0.2));
 
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_DROPS * 3), 3));
@@ -284,12 +332,17 @@ export class Engine {
     };
     engineHooks.dry = () => {
       this.fluid?.clear();
+      this.shards.clear();
+      for (const e of this.entities.values()) e.stood = null;
       this.drops = [];
       this.wake();
     };
     engineHooks.fling = (f, mine) => this.fling(f, mine);
+    engineHooks.flip = (mine) => this.flip(mine);
+    const cats = setInterval(this.checkCats, 1000);
+    this.cleanup.push(() => clearInterval(cats));
     this.cleanup.push(() => {
-      engineHooks.props = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.dry = engineHooks.fling = undefined;
+      engineHooks.props = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.dry = engineHooks.fling = engineHooks.flip = undefined;
     });
     this.cleanup.push(useRealism.subscribe((s, was) => {
       if (s.cuts !== was.cuts) this.fluid?.setCuts(s.cuts);
@@ -381,7 +434,7 @@ export class Engine {
     this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert();
     this.fluid?.setEye(this.eye.x, this.eye.y, this.eye.z);
     (this.dropPoints.material as THREE.ShaderMaterial).uniforms.scale.value = v.k * 100 * EYE_HEIGHT * this.r.getPixelRatio();
-    if (this.entities.size || this.dice.size || this.fluid?.present || this.drops.length) this.draw();
+    if (this.entities.size || this.dice.size || this.fluid?.present || this.drops.length || this.shards.any) this.draw();
   }
 
   // --- props ----------------------------------------------------------------
@@ -392,7 +445,7 @@ export class Engine {
     if (!rec) return;
     let e = this.entities.get(id);
     if (!e) {
-      const model = buildModel(rec.kind);
+      const model = buildModel(rec.kind, id);
       const mine = rec.by === TAB;
       const body = this.world.createRigidBody(
         (mine ? RAPIER.RigidBodyDesc.dynamic() : RAPIER.RigidBodyDesc.kinematicPositionBased())
@@ -407,7 +460,9 @@ export class Engine {
       );
       for (const hull of model.hulls) {
         const c = RAPIER.ColliderDesc.convexHull(hull);
-        if (c) this.world.createCollider(c.setDensity(model.density).setFriction(model.friction).setRestitution(model.bounce), body);
+        // Cats slip past each other: none would ever give way.
+        if (model.cat) c?.setCollisionGroups(0x0002fffd);
+        if (c) this.world.createCollider(c.setDensity(model.density).setFriction(model.friction).setRestitution(model.bounce).setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), body);
       }
       if (model.ballast) {
         const { z, r } = model.ballast;
@@ -418,22 +473,32 @@ export class Engine {
         post: { p: new THREE.Vector3(...rec.p), for: 0 },
         rolling: false, nudges: 0, spun: Math.hypot(...rec.v) > 5,
         slosh: { x: 0, y: 0, vx: 0, vy: 0, lastV: new THREE.Vector3() },
-        pourDebt: 0, hitAt: -Infinity,
+        pourDebt: 0, hitAt: -Infinity, lit: false, soundAt: 0, stood: null, battedAt: -Infinity,
+        whim: model.cat ? { mode: 'idle', until: performance.now() + 1500, since: performance.now(), yaw: 0, x: 0, y: 0, then: SIT, prey: null, bats: 0, batAt: 0 } : null,
         shownP: new THREE.Vector3(...rec.p), shownQ: new THREE.Quaternion(...rec.q),
       };
       // Things are set down, not dropped.
       if (mine && rec.n === 1) body.setTranslation(this.placeFor(rec.p, model), true);
       this.entities.set(id, e);
       this.scene.add(model.object);
+      if (e.whim) this.face(e, 2 * Math.atan2(rec.q[2], rec.q[3]));
+      if (e.whim && rec.state === MOVING) play('meow', 0.8, this.pan(rec.p[0], rec.p[1]));
     } else {
       const was = e.rec;
       e.rec = rec;
       e.heard = performance.now();
       if (rec.by !== TAB) {
+        // Heard from here: something stopped it, or turned it round. (Falling
+        // faster is only gravity.)
+        if (was.state === MOVING && rec.state !== HELD && was.by === rec.by) {
+          const [a, b] = [was.v, rec.v];
+          this.knock(e, Math.hypot(b[0] - a[0], b[1] - a[1], Math.max(0, b[2] - a[2])));
+        }
         // Someone else has it now.
         if (this.hold?.prop === e) this.letGo(false);
         e.rolling = false;
         if (Math.hypot(...rec.v) > 5) e.spun = true;
+        if (e.whim && rec.state === HELD && was.state !== HELD) play('meow', 1, this.pan(rec.p[0], rec.p[1]));
         if (e.body.isDynamic()) e.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
         if (e.model.faces && was.state !== RESTING && rec.state === RESTING && e.spun) this.showRoll(e, new THREE.Quaternion(...rec.q), rec.p);
       }
@@ -520,6 +585,7 @@ export class Engine {
 
   /** Keep the dice where the game has them, showing what it says they show. */
   private followDice(dt: number, now: number): void {
+    for (const d of this.dice.values()) d.model.object.visible = !this.flippedUntil;
     const { cards, drags } = useGame.getState();
     const rolling = new Set<string>();
     for (const e of this.entities.values()) {
@@ -717,6 +783,8 @@ export class Engine {
       this.wake(1600);
     }
     if (this.hold?.prop === e) this.letGo(false);
+    this.sweat(e, performance.now(), true);
+    if (!die) this.overboard(e);
     this.entities.delete(id);
     this.scene.remove(e.model.object);
     this.world.removeRigidBody(e.body);
@@ -738,6 +806,10 @@ export class Engine {
     e.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     e.stillFor = 0;
     e.sent = 0;
+    if (e.whim) {
+      this.face(e, 2 * Math.atan2(e.shownQ.z, e.shownQ.w));
+      e.whim = { ...e.whim, mode: 'idle', until: performance.now() + 1000, since: performance.now(), prey: null };
+    }
   }
 
   /** Anything at rest near something of mine on the move becomes mine too,
@@ -762,6 +834,10 @@ export class Engine {
    * colliding, and sinks through the table.)
    */
   private still(e: Prop): boolean {
+    if (e.whim) {
+      const v = e.body.linvel();
+      return e.whim.mode === 'idle' && performance.now() - e.whim.since > 500 && Math.hypot(v.x, v.y, v.z) < 1;
+    }
     if (e.rec.state !== RESTING) return e.body.isSleeping() || e.stillFor >= 0.35 || (!e.model.faces && e.post.for > 1.2);
     // Once announced, it's at rest until it has visibly gone somewhere.
     const p = e.body.translation();
@@ -777,6 +853,9 @@ export class Engine {
   private step(dt: number): void {
     const now = performance.now();
     if (this.hold) this.steerHeld(this.hold, dt);
+
+    for (const e of this.entities.values()) if (e.whim && this.mine(e)) this.think(e, e.whim, dt, now);
+    if (this.flippedUntil && now > this.flippedUntil) this.tableBack();
 
     for (const e of this.entities.values()) {
       if (this.mine(e)) {
@@ -822,8 +901,31 @@ export class Engine {
       return false;
     });
 
+    const before: [Prop, RAPIER.Vector][] = [];
+    for (const e of this.entities.values()) if (this.mine(e) && !e.body.isSleeping()) before.push([e, e.body.linvel()]);
+
     this.world.timestep = dt;
-    this.world.step();
+    this.world.step(this.contacts);
+
+    // Glass on glass, held or not.
+    this.contacts.drainCollisionEvents((h1, h2, started) => {
+      if (!started) return;
+      const [a, b] = [h1, h2].map((h) => {
+        const body = this.world.getCollider(h)?.parent();
+        return body && this.bodyOf(body);
+      });
+      if (!a || !b || a === b) return;
+      const speed = (e: Prop) => tmpV.set(...(before.find(([o]) => o === e) ? this.xyz(before.find(([o]) => o === e)![1]) : e.rec.v)).clone();
+      const hit = speed(a).sub(speed(b)).length();
+      this.knock(a, hit * 1.6);
+      this.knock(b, hit * 1.6);
+    });
+    // Anything that changed a body's speed but gravity was a knock.
+    for (const [e, v] of before) {
+      if (this.hold?.prop === e) continue;
+      const w = e.body.linvel();
+      this.knock(e, Math.hypot(w.x - v.x, w.y - v.y, w.z - v.z + GRAVITY * dt), true);
+    }
 
     for (const d of this.drops) {
       d.v.z -= GRAVITY * 0.55 * dt;
@@ -842,10 +944,22 @@ export class Engine {
       e.shownQ.set(q.x, q.y, q.z, q.w);
       e.model.object.position.copy(e.shownP);
       e.model.object.quaternion.copy(e.shownQ);
-      if (e.model.vessel) this.pour(e, dt, now);
+      if (e.model.vessel) {
+        this.pour(e, dt, now);
+        this.sweat(e, now);
+      }
+      e.model.cat?.update(dt, {
+        speed: this.mine(e) ? Math.hypot(...this.velocity(e).slice(0, 2)) : Math.hypot(e.rec.v[0], e.rec.v[1]),
+        pose: poseOf(e.rec.wear), held: e.rec.state === HELD, content: now - e.hitAt < HIT_MS,
+      });
+      if (e.model.paper && e.rec.state !== RESTING && useRealism.getState().rings.length && p.z < 1.2) wipeRings(p.x * 100, -p.y * 100, 130);
 
       if (this.mine(e)) {
-        if (p.z < FLOOR) {
+        if (e.whim && (e.whim.mode === 'left' || p.z < GROUND)) {
+          if (e.whim.mode === 'left') landed.push(e.rec.id);
+          continue;
+        }
+        if (p.z < (BREAKS.has(PROPS[e.rec.kind].shape) ? GROUND : FLOOR)) {
           fell.push(e);
           continue;
         }
@@ -881,7 +995,8 @@ export class Engine {
       for (const e of fell) {
         const it = PROPS[e.rec.kind].noun;
         const die = dieOf(e.rec.id);
-        if (e.model.vessel) actions.logNote(`knocked ${it} off the table`);
+        if (this.flippedUntil) continue;
+        if (e.model.vessel) actions.logNote(`${now - e.battedAt < 3000 ? 'watched a cat push' : 'knocked'} ${it} off the table${BREAKS.has(PROPS[e.rec.kind].shape) ? ', and it smashed' : ''}`);
         else if (die) {
           if (e.rolling) actions.logNote(`threw ${it} clean off the table`);
           e.rolling = false;
@@ -1123,6 +1238,10 @@ export class Engine {
 
   private puff(e: Prop): void {
     e.hitAt = performance.now();
+    if (e.whim) {
+      play('purr', 1, this.pan(e.shownP.x, e.shownP.y));
+      if (this.mine(e)) this.settleCat(e, Math.random() < 0.5 ? SIT : LOAF, 7000);
+    }
     this.wake();
   }
 
@@ -1152,9 +1271,19 @@ export class Engine {
     return { x: (this.eye.x + (p.x - this.eye.x) * t) * 100, y: -(this.eye.y + (p.y - this.eye.y) * t) * 100 };
   }
 
+  /** Where a card is on screen this instant: mid-drag, mid-slide or at rest.
+   * (The game only hears where it ends up.) */
+  private cardAt(guid: string): { x: number; y: number } | undefined {
+    const el = this.host.ownerDocument.querySelector(`.tcard[data-guid="${CSS.escape(guid)}"]`);
+    if (!el) return useGame.getState().cards[guid];
+    const r = el.getBoundingClientRect();
+    const h = this.host.getBoundingClientRect();
+    return screenToWorld(this.view, r.left + r.width / 2 - h.left, r.top + r.height / 2 - h.top);
+  }
+
   private cardSize(guid: string): { w: number; h: number } {
     const c = useGame.getState().cards[guid];
-    const el = this.host.querySelector<HTMLElement>(`[data-guid="${CSS.escape(guid)}"]`);
+    const el = this.host.ownerDocument.querySelector<HTMLElement>(`.tcard[data-guid="${CSS.escape(guid)}"]`);
     const turned = /rotate\((-?[\d.]+)deg/.exec(el?.style.transform ?? '');
     const sideways = Math.abs((turned ? Number(turned[1]) : c?.tapped ? 90 : 0) % 180) === 90;
     return sideways ? { w: CARD_H, h: CARD_W } : { w: CARD_W, h: CARD_H };
@@ -1168,12 +1297,14 @@ export class Engine {
 
     for (const e of this.entities.values()) {
       const { shape, puff } = PROPS[e.rec.kind];
-      if (!puff) continue;
+      if (!puff || e.whim) continue;
       const t = (now - e.hitAt) / HIT_MS;
       const at = this.against(this.spot(e, e.model.tip!));
       if (shape === 'lighter') {
         const lit = e.rec.state === HELD || now - e.hitAt < 1500;
         if (lit) out.push({ ...at, r: 15, heat: 1, smoke: 0 });
+        if (lit && !e.lit) play('flick', 1, this.pan(e.shownP.x, e.shownP.y));
+        e.lit = lit;
         if (e.rec.state === HELD && this.hold?.prop === e) this.holdFlame(at, dt);
         continue;
       }
@@ -1206,6 +1337,7 @@ export class Engine {
       }
       // Catches, takes hold, dies down.
       const size = Math.min(1, t * 6) * Math.min(1, (1 - t) * 4);
+      const here = c && !e ? this.cardAt(id)! : null;
       const n = e ? 2 : 4;
       for (let i = 0; i < n; i++) {
         let at: { x: number; y: number };
@@ -1218,7 +1350,7 @@ export class Engine {
           at.y += (Math.random() - 0.5) * reach;
         } else {
           const { w, h } = this.cardSize(id);
-          at = { x: c.x + (Math.random() - 0.5) * w * 0.9 * size, y: c.y + (Math.random() - 0.5) * h * 0.9 * size };
+          at = { x: here!.x + (Math.random() - 0.5) * w * 0.9 * size, y: here!.y + (Math.random() - 0.5) * h * 0.9 * size };
           r = 42;
         }
         out.push({ ...at, r: r * (0.5 + size * 0.5), heat: 0.35 + size * 0.75, smoke: 0.35 + t * 0.6 });
@@ -1262,6 +1394,7 @@ export class Engine {
       u.foam.value.copy(u.body.value).multiplyScalar(1.35);
       u.solid.value = 0.55 + rec.wear * 0.4;
       u.boil.value = drawing && rec.fill > 0.1 ? 1 : 0;
+      if (u.boil.value && Math.random() < 0.4) play('bubble', 0.5 + Math.random() * 0.5, this.pan(e.shownP.x, e.shownP.y));
       u.time.value = (now / 1000) % 100;
     }
     if (model.chamber) model.chamber.opacity = !hit ? 0 : drawing ? (t / 0.45) * 0.72 : Math.max(0, 0.72 * (1 - (t - 0.45) / 0.2));
@@ -1345,8 +1478,9 @@ export class Engine {
       // Only once it's going properly.
       if (Date.now() - fires[id] < 2500) continue;
       const e = this.entities.get(id);
-      const x = e ? e.shownP.x * 100 : cards[id]?.x;
-      const y = e ? -e.shownP.y * 100 : cards[id]?.y;
+      const at = e || !cards[id] ? null : this.cardAt(id);
+      const x = e ? e.shownP.x * 100 : at?.x;
+      const y = e ? -e.shownP.y * 100 : at?.y;
       if (x == null || y == null) continue;
       const r = e ? { w: e.model.radius * 120, h: e.model.radius * 120 } : this.cardSize(id);
       for (const o of this.entities.values()) {
@@ -1371,7 +1505,7 @@ export class Engine {
     const wet: string[] = [];
     for (const id in fires) {
       const e = this.entities.get(id);
-      const c = cards[id];
+      const c = e || !cards[id] ? null : this.cardAt(id);
       const x = e ? e.shownP.x : c ? c.x / 100 : Infinity;
       const y = e ? e.shownP.y : c ? -c.y / 100 : Infinity;
       if (Math.hypot(p.x - x, p.y - y) < (e ? e.model.radius + 0.4 : 1.7)) wet.push(id);
@@ -1520,6 +1654,7 @@ export class Engine {
     }
     e.body.setGravityScale(0, true);
     e.body.wakeUp();
+    if (e.whim) play('meow', 1, this.pan(e.shownP.x, e.shownP.y));
     const shape = PROPS[e.rec.kind].shape;
     if (shape === 'cheeto') this.dustyUntil = performance.now() + 60_000;
     if (shape === 'napkin') this.dustyUntil = 0;
@@ -1659,13 +1794,17 @@ export class Engine {
                 label: 'Knock it over',
                 action: change(() => {
                   const a = Math.random() * Math.PI * 2;
-                  e.body.setLinvel({ x: Math.cos(a) * 3, y: Math.sin(a) * 3, z: 2 }, true);
-                  e.body.setAngvel({ x: -Math.sin(a) * 9, y: Math.cos(a) * 9, z: 0 }, true);
+                  // Squat ones take more of a shove.
+                  const k = Math.max(9, 27 / e.model.half);
+                  e.body.setLinvel({ x: Math.cos(a) * 3, y: Math.sin(a) * 3, z: k > 9 ? 12 : 2 }, true);
+                  e.body.setAngvel({ x: -Math.sin(a) * k, y: Math.cos(a) * k, z: 0 }, true);
                 }),
               },
             ]
           : []),
-        { label: group === 'food' ? 'Eat it' : 'Take it away', action: () => removeProps([id]) },
+        e.whim
+          ? { label: 'Shoo!', action: change(() => this.shoo(e)) }
+          : { label: group === 'food' ? 'Eat it' : 'Take it away', action: () => removeProps([id]) },
       ],
     });
   }
@@ -1689,6 +1828,7 @@ export class Engine {
     const inMenu = (e: Event) => !!(e.target as HTMLElement).closest?.('.mtg-card-menu, .ctx-menu');
 
     on('pointerdown', (e) => {
+      wakeSound();
       if (this.hold || this.cutting) return mine(e);
       if (inMenu(e) || e.button !== 0 || e.altKey || host.classList.contains('space-pan')) return;
       const at = local(e);
@@ -1800,9 +1940,10 @@ export class Engine {
   }
 
   private busy(now: number): boolean {
-    if (now < this.busyUntil || this.hold || this.drops.length || this.flying.length || this.labels.length || this.puffs.length || this.fire?.lively(now)) return true;
+    if (now < this.busyUntil || this.hold || this.drops.length || this.flying.length || this.labels.length || this.puffs.length || this.fire?.lively(now) || this.shards.lively(now)) return true;
     if (this.fluid?.present && this.fluid.lively(now)) return true;
     for (const e of this.entities.values()) if (e.rec.state !== RESTING || e.echoAt) return true;
+    if (this.flippedUntil) return true;
     return false;
   }
 
@@ -1831,6 +1972,7 @@ export class Engine {
       this.soakNapkins(now);
       this.burn(dt, now);
       this.driftPuffs(dt, now);
+      this.shards.step(dt, now);
       this.labels = this.labels.filter((l) => {
         l.sprite.position.z += dt * 0.5;
         (l.sprite.material as THREE.SpriteMaterial).opacity = Math.min(1, (l.until - now) / 600);
@@ -1853,6 +1995,319 @@ export class Engine {
       useRealism.setState({ unavailable: 'it crashed' });
     }
   };
+
+  private xyz(v: RAPIER.Vector): [number, number, number] {
+    return [v.x, v.y, v.z];
+  }
+
+  private bodyOf(body: RAPIER.RigidBody): Prop | undefined {
+    for (const e of this.entities.values()) if (e.body.handle === body.handle) return e;
+    return undefined;
+  }
+
+  private pan(x: number, y: number): number {
+    return tmpV.set(x - TABLE / 200, y + TABLE / 200, 0).dot(this.right) / (TABLE / 200);
+  }
+
+  /** It was knocked, hard enough to change its speed by this much. */
+  private knock(e: Prop, by: number, table = false): void {
+    const sound = SOUNDS[PROPS[e.rec.kind].shape];
+    const now = performance.now();
+    if (!sound || by < 3 || now - e.soundAt < 45) return;
+    e.soundAt = now;
+    const power = Math.min(1, by / 38) ** 1.3;
+    const pan = this.pan(e.shownP.x, e.shownP.y);
+    play(sound, power, pan);
+    if (table && e.model.vessel) play('thunk', power, pan);
+  }
+
+  /** Cold glasses sweat. When one moves on, what's left is a ring. */
+  private sweat(e: Prop, now: number, leaving = false): void {
+    const { vessel, half } = e.model;
+    if (!vessel || PROPS[e.rec.kind].group !== 'drink' || e.rec.kind === 'wine') return;
+    const [x, y, z] = e.rec.p;
+    const at = e.stood;
+    if (at && (leaving || e.rec.state !== RESTING) && (leaving || Math.hypot(e.shownP.x - at.x, e.shownP.y - at.y) > 0.25 || e.shownP.z - half > 0.4)) {
+      e.stood = null;
+      const ms = now - at.since;
+      const px = at.x * 100;
+      const py = -at.y * 100;
+      const { cards } = useGame.getState();
+      // On a card, the sleeve gets it.
+      const covered = Object.values(cards).some((c) => {
+        if (c.zone !== 'battlefield' || c.die) return false;
+        const { w, h } = this.cardSize(c.guid);
+        return Math.abs(c.x - px) < w / 2 && Math.abs(c.y - py) < h / 2;
+      });
+      if (ms > RING_MS && !covered) {
+        addRing({ x: Math.round(px), y: Math.round(py), r: Math.round(vessel.base * 100), wet: Math.min(1, ms / FULL_RING_MS) });
+      }
+    } else if (!at && !leaving && e.rec.state === RESTING && e.rec.fill > 0.05) {
+      const upright = 1 - 2 * (e.rec.q[0] ** 2 + e.rec.q[1] ** 2) > 0.97;
+      if (upright && Math.abs(z - half) < 0.15) e.stood = { x, y, since: now };
+    }
+  }
+
+  /** It's gone, and it went over the edge: what becomes of it down there. */
+  private overboard(e: Prop): void {
+    const { shape, glass, liquid } = PROPS[e.rec.kind];
+    const p = e.shownP;
+    const c = TABLE / 200;
+    const past = Math.max(Math.abs(p.x - c), Math.abs(p.y + c)) - 11.4;
+    if (past < 0 && p.z > -0.5) return;
+    const sound = SOUNDS[shape];
+    if (!BREAKS.has(shape)) {
+      if (sound) play(sound, 0.4, this.pan(p.x, p.y));
+      return;
+    }
+    // The floor by the table's edge is out of sight behind it: land it where
+    // it can be seen.
+    const side = Math.abs(p.x - c) > Math.abs(p.y + c) ? 'x' : 'y';
+    const at = p.clone().setZ(GROUND);
+    const edge = 11.4 + 1.1;
+    const k = (this.eye.z - GROUND) / this.eye.z;
+    const middle = side === 'x' ? c : -c;
+    const sign = Math.sign(p[side] - middle) || 1;
+    const seen = this.eye[side] + (middle + sign * edge - this.eye[side]) * k;
+    at[side] = sign > 0 ? Math.max(at[side], seen) : Math.min(at[side], seen);
+    const clear = shape === 'bowl' || shape === 'bong' ? '#bfe3d2' : '#e4eef2';
+    const inside = liquid ? { color: LIQUIDS[liquid].body, amount: e.rec.fill } : null;
+    this.shards.smash(at, tmpV.set(...e.rec.v).clone(), glass ?? clear, shape === 'bowl' ? 0.6 : 1, inside);
+    play('shatter', 1, this.pan(at.x, at.y));
+  }
+
+  // --- cats -----------------------------------------------------------------
+
+  private face(e: Prop, yaw: number): void {
+    if (e.whim) e.whim.yaw = yaw;
+  }
+
+  private pose(e: Prop, pose: number): void {
+    if (poseOf(e.rec.wear) === pose) return;
+    e.rec = { ...e.rec, wear: pose / 3 };
+    props.set(e.rec.id, e.rec);
+  }
+
+  private settleCat(e: Prop, pose: number, ms: number): void {
+    const now = performance.now();
+    Object.assign(e.whim!, { mode: 'idle', since: now, until: now + ms, prey: null });
+    this.pose(e, pose);
+    // Said again even if it was already sitting there.
+    if (e.rec.state === RESTING) e.rec = { ...e.rec, state: MOVING };
+    this.wake();
+  }
+
+  private shoo(e: Prop): void {
+    const c = TABLE / 200;
+    const dx = e.shownP.x - c;
+    const dy = e.shownP.y + c;
+    const side = Math.abs(dx) > Math.abs(dy);
+    Object.assign(e.whim!, {
+      mode: 'leave', since: performance.now(), until: performance.now() + 6000, prey: null,
+      x: side ? c + Math.sign(dx || 1) * 16 : e.shownP.x, y: side ? e.shownP.y : -c + Math.sign(dy || 1) * 16,
+    });
+    this.pose(e, STAND);
+    play('meow', 0.7, this.pan(e.shownP.x, e.shownP.y));
+  }
+
+  /** Fires, as far as a cat is concerned. */
+  private hot(x: number, y: number): boolean {
+    for (const id in useRealism.getState().fires) {
+      const o = this.entities.get(id);
+      const c = o ? null : this.cardAt(id);
+      if (Math.hypot((o ? o.shownP.x : c ? c.x / 100 : Infinity) - x, (o ? o.shownP.y : c ? -c.y / 100 : Infinity) - y) < 4.5) return true;
+    }
+    return false;
+  }
+
+  /** Bored. Now what? */
+  private decide(e: Prop, w: Whim, now: number): void {
+    const p = e.shownP;
+    const go = (x: number, y: number, then: number, prey: string | null = null) => {
+      Object.assign(w, { mode: 'walk', since: now, until: now + 9000, x, y, then, prey, bats: 0 });
+      this.pose(e, STAND);
+    };
+    const roll = Math.random();
+    const taken = (x: number, y: number) =>
+      [...this.entities.values()].some((o) => o !== e && o.whim && Math.min(Math.hypot(o.shownP.x - x, o.shownP.y - y), o.whim.mode === 'walk' ? Math.hypot(o.whim.x - x, o.whim.y - y) : 99) < 3);
+    const somewhere = (): [number, number] => [2.5 + Math.random() * 19, -2.5 - Math.random() * 19];
+    if (!this.hot(p.x, p.y)) {
+      // Something is standing there, minding its own business.
+      const prey = [...this.entities.values()].filter((o) => !o.whim && !dieOf(o.rec.id) && o.rec.state === RESTING && o.shownP.z > 0 && !this.hot(o.shownP.x, o.shownP.y));
+      if (roll < 0.5 && prey.length) {
+        // Glasses for preference.
+        const glasses = prey.filter((o) => o.model.vessel);
+        const from = glasses.length && Math.random() < 0.85 ? glasses : prey;
+        const o = from[Math.floor(Math.random() * from.length)];
+        const at = this.beside(o);
+        return go(at.x, at.y, SIT, o.rec.id);
+      }
+      const { cards } = useGame.getState();
+      const seats = Object.values(cards).filter((c) => c.zone === 'battlefield' && !c.die && c.x > 200 && c.y > 200 && c.x < TABLE - 200 && c.y < TABLE - 200 && !taken(c.x / 100, -c.y / 100));
+      if (roll < 0.75 && seats.length) {
+        // It's on the table, so it's for lying on.
+        const c = seats[Math.floor(Math.random() * seats.length)];
+        return go(c.x / 100, -c.y / 100, LOAF);
+      }
+    }
+    let to = somewhere();
+    for (let i = 0; i < 8 && (this.hot(...to) || taken(...to)); i++) to = somewhere();
+    go(...to, Math.random() < 0.6 ? SIT : LOAF);
+  }
+
+  /** Which way is the nearest edge, from something a cat would like to see fall? */
+  private outward(o: Prop): THREE.Vector3 {
+    const c = TABLE / 200;
+    const dx = o.shownP.x - c;
+    const dy = o.shownP.y + c;
+    return Math.abs(dx) > Math.abs(dy) ? new THREE.Vector3(Math.sign(dx || 1), 0, 0) : new THREE.Vector3(0, Math.sign(dy || 1), 0);
+  }
+
+  /** The inner side of it, at arm's length. */
+  private beside(o: Prop): THREE.Vector3 {
+    return this.outward(o).multiplyScalar(-(2.5 + this.footprint(o) * 0.6)).add(o.shownP);
+  }
+
+  private think(e: Prop, w: Whim, dt: number, now: number): void {
+    const { body, model } = e;
+    if (this.hold?.prop === e) {
+      Object.assign(w, { mode: 'idle', since: now, until: now + 1200, prey: null });
+      this.face(e, 2 * Math.atan2(e.shownQ.z, e.shownQ.w));
+      this.pose(e, STAND);
+      return;
+    }
+    const p = body.translation();
+    const v = body.linvel();
+    const c = TABLE / 200;
+    if (p.z < GROUND && !this.flippedUntil) {
+      if (w.mode === 'leave') {
+        w.mode = 'left';
+        return;
+      }
+      // Straight back up, somewhere along the edge it went over.
+      const most = c - 1.6;
+      body.setTranslation({
+        x: THREE.MathUtils.clamp(p.x, c - most, c + most), y: THREE.MathUtils.clamp(p.y, -c - most, -c + most), z: model.half + 0.3,
+      }, true);
+      body.setLinvel({ x: 0, y: 0, z: 22 }, true);
+      play('meow', 0.9, this.pan(p.x, p.y));
+      Object.assign(w, { mode: 'idle', since: now, until: now + 2500, prey: null });
+      this.pose(e, SIT);
+      return;
+    }
+
+    // Always the right way up.
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    body.setRotation(tmpQ.setFromAxisAngle(UP, w.yaw), true);
+    // In the air there's nothing to be done but land.
+    if (Math.abs(v.z) > 4 || p.z < 0) return;
+    if (w.mode === 'idle') {
+      body.setLinvel({ x: v.x * 0.8, y: v.y * 0.8, z: v.z }, true);
+      if (now > w.until || (Object.keys(useRealism.getState().fires).length && now - w.since > 600 && this.hot(p.x, p.y))) this.decide(e, w, now);
+      return;
+    }
+    const prey = w.prey ? this.entities.get(w.prey) : undefined;
+    if (w.prey && (!prey || prey.shownP.z < -0.5 || prey.rec.state === HELD)) {
+      // Gone. Sit and admire the result.
+      return this.settleCat(e, SIT, 3500 + Math.random() * 3000);
+    }
+    if (now > w.until && w.mode !== 'leave') return this.settleCat(e, w.then, 3000 + Math.random() * 5000);
+
+    const turn = (yaw: number, rate: number) => {
+      const off = Math.atan2(Math.sin(yaw - w.yaw), Math.cos(yaw - w.yaw));
+      w.yaw += THREE.MathUtils.clamp(off, -rate * dt, rate * dt);
+      return Math.abs(off);
+    };
+    if (w.mode === 'bat' && prey) {
+      const dx = prey.shownP.x - p.x;
+      const dy = prey.shownP.y - p.y;
+      body.setLinvel({ x: 0, y: 0, z: v.z }, true);
+      if (Math.hypot(dx, dy) > 3.4 + this.footprint(prey)) {
+        const at = this.beside(prey);
+        Object.assign(w, { mode: 'walk', until: now + 6000, x: at.x, y: at.y });
+        this.pose(e, STAND);
+        return;
+      }
+      if (turn(Math.atan2(dy, dx), 6) > 0.35 || now < w.batAt) return;
+      w.batAt = now + 800 + Math.random() * 900;
+      if (++w.bats > 9) return this.settleCat(e, SIT, 5000);
+      // Pat.
+      this.claim(prey);
+      const out = this.outward(prey);
+      const hard = 11 + w.bats * 1.6;
+      prey.battedAt = now;
+      prey.body.wakeUp();
+      prey.body.setLinvel({ x: out.x * hard, y: out.y * hard, z: 2 }, true);
+      prey.body.setAngvel({ x: -out.y * 1.5, y: out.x * 1.5, z: (Math.random() - 0.5) * 3 }, true);
+      this.knock(prey, 12);
+      return;
+    }
+
+    const dx = w.x - p.x;
+    const dy = w.y - p.y;
+    const far = Math.hypot(dx, dy);
+    if (far < 0.7 && w.mode === 'walk') {
+      if (prey) {
+        Object.assign(w, { mode: 'bat', until: now + 14_000, batAt: now + 900 });
+        this.pose(e, BAT);
+      } else this.settleCat(e, w.then, (w.then === LOAF ? 14_000 : 5000) + Math.random() * 9000);
+      return;
+    }
+    const off = turn(Math.atan2(dy, dx), 5);
+    const speed = (w.mode === 'leave' ? 15 : this.hot(p.x, p.y) ? 13 : 5) * Math.max(0.1, Math.cos(Math.min(off, 1.5)));
+    body.setLinvel({ x: Math.cos(w.yaw) * speed, y: Math.sin(w.yaw) * speed, z: v.z }, true);
+  }
+
+  /** The engine sleeps when nothing moves; a sitting cat needs looking in on. */
+  private checkCats = (): void => {
+    const now = performance.now();
+    for (const e of this.entities.values()) {
+      if (!e.whim || document.hidden) continue;
+      if (this.mine(e)) {
+        if (now > e.whim.until) this.wake();
+      } else if (e.rec.state === RESTING && now - e.heard > 45_000 + Math.random() * 20_000) {
+        // Whoever was minding it has gone.
+        this.claim(e);
+        this.wake();
+      }
+      // A flick of the tail.
+      if (poseOf(e.rec.wear) !== LOAF && Math.random() < 0.25) this.wake(1300);
+    }
+  };
+
+  // --- (╯°□°)╯︵ ┻━┻ ----------------------------------------------------------
+
+  private flip(mine: boolean): void {
+    const now = performance.now();
+    if (this.flippedUntil) return;
+    this.flippedUntil = now + GONE_MS;
+    if (this.hold) this.letGo(false);
+    this.ground.setEnabled(false);
+    for (const o of this.tabletop) o.visible = false;
+    this.fluid?.clear();
+    this.drops = [];
+    play('boom', 0.7);
+    for (const e of this.entities.values()) {
+      e.stood = null;
+      if (e.whim) play('meow', 1, this.pan(e.shownP.x, e.shownP.y));
+      if (!mine || dieOf(e.rec.id)) continue;
+      this.claim(e);
+      e.body.wakeUp();
+      const s = (k: number) => (Math.random() - 0.5) * k;
+      const v = this.away.clone().multiplyScalar(14 + Math.random() * 26).addScaledVector(this.right, s(34));
+      e.body.setLinvel({ x: v.x, y: v.y, z: 34 + Math.random() * 22 }, true);
+      e.body.setAngvel({ x: s(26), y: s(26), z: s(26) }, true);
+      this.publish(e, MOVING, now);
+    }
+    this.wake(GONE_MS + 1200);
+  }
+
+  private tableBack(): void {
+    this.flippedUntil = 0;
+    this.ground.setEnabled(true);
+    for (const o of this.tabletop) o.visible = true;
+    play('boom', 1);
+  }
 
   private stepFluid(now: number): void {
     if (!this.fluid) return;
@@ -1909,9 +2364,11 @@ export class Engine {
     this.entities.clear();
     for (const p of this.puffs) p.sprite.material.dispose();
     this.haze.dispose();
+    this.shards.clear();
     this.fluid?.dispose();
     this.fire?.dispose();
     this.scene.environment?.dispose();
+    this.contacts.free();
     this.world.free();
     this.r.dispose();
   }

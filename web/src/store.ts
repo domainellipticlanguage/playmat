@@ -39,6 +39,8 @@ export interface Prefs {
   hoverPreview: boolean;
   /** Don't show realistic mode on this device, whatever the table has on. */
   hideRealism: boolean;
+  /** …or show it, but in silence. */
+  muteRealism: boolean;
   /** Teaching mode: continuously reveal my hand to the table. */
   showHandToTable: boolean;
   defaultLife: number;
@@ -126,6 +128,7 @@ const DEFAULT_PREFS: Prefs = {
   shareCursor: false,
   hoverPreview: true,
   hideRealism: false,
+  muteRealism: false,
   showHandToTable: false,
   defaultLife: 40,
 };

@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MtgCard } from 'mtg-crucible/react';
 import type { MtgCardDisplayData } from 'mtg-crucible';
 import type { CardState, PoolCard } from '@playmat/shared';
@@ -24,6 +24,7 @@ import { useGame } from '../store';
 import { withMenuClose } from './CardView';
 import { askBallot } from './TableDie';
 import { useCardMishaps } from '../realism/RealismLayer';
+import { useRealism } from '../realism/sync';
 
 export interface TableCardProps {
   card: CardState;
@@ -307,6 +308,9 @@ export const TableCard = memo(function TableCard({
         effectivePT({ name: '', img: '', power: base?.p ?? '?', toughness: base?.t ?? '?' }, card.counters)
       : null;
   const mishaps = useCardMishaps(card);
+  const fire = useRealism((s) => s.fires[card.guid]);
+  // Picked up, it's mounted afresh: carry on charring from where it was.
+  const burnSkip = useMemo(() => (fire ? fire - Date.now() : 0), [fire]);
   const back = useSleeveUrl(card.ownerId);
   const faceNow =
     pool?.custom && !card.faceDown
@@ -328,6 +332,7 @@ export const TableCard = memo(function TableCard({
         height: CARD_H,
         transform: `translate(${pos.x - CARD_W / 2}px, ${pos.y - CARD_H / 2}px) rotate(${angle}deg)`,
         ...(mishaps && {
+          '--burn-skip': `${burnSkip}ms`,
           '--glint-skip': `${-glintSkip(card.guid, !!dragPos)}ms`,
           '--glint': `${47 + 11 * Math.sin((pos.x + pos.y) / 420)}%`,
           '--glint-angle': `${115 - angle}deg`,

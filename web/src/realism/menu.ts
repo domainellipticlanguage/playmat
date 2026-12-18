@@ -5,7 +5,7 @@ import * as actions from '../actions';
 import { useGame } from '../store';
 import { TABLE, liveView, screenToWorld, viewRotation } from '../view';
 import { PROPS } from './catalog';
-import { clearTable, douse, dryEverything, engineHooks, sandTable, setMode, spawn, useRealism } from './sync';
+import { clearTable, douse, dryEverything, engineHooks, flipTable, sandTable, setMode, spawn, useRealism } from './sync';
 
 type Spot = { x: number; y: number };
 
@@ -38,9 +38,9 @@ export function tableRoll(sides: number): void {
   else actions.rollDie(sides);
 }
 
-const put = (group: string, at?: Spot): CtxMenuItem[] =>
+const put = (group: string, at?: Spot, soft = false): CtxMenuItem[] =>
   Object.entries(PROPS)
-    .filter(([, p]) => p.group === group)
+    .filter(([, p]) => p.group === group && !!p.soft === soft)
     .map(([kind, p]) => ({ label: p.label, keepOpen: true, action: () => spawn(kind, at ? inside(at) : nearMiddle()) }));
 
 const running = () => {
@@ -53,8 +53,10 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
   if (!running()) return [];
   return [
     { label: 'Put a drink here', children: put('drink', at) },
+    { label: 'Put a soft drink here', children: put('drink', at, true) },
     { label: 'Put a smokeable here', children: put('smoke', at) },
     { label: 'Put a snack here', children: [...put('food', at), ...put('tool', at)] },
+    { label: 'Put a cat here', keepOpen: true, action: () => spawn('cat', inside(at)) },
   ];
 }
 
@@ -62,20 +64,27 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
 export function snackItems(): CtxMenuItem[] {
   if (!running()) return [];
   const { knife, cuts, fires } = useRealism.getState();
+  const muted = useGame.getState().prefs.muteRealism;
   return [
     { label: 'Drinks', children: put('drink') },
-    { label: 'Snacks', children: put('food') },
+    { label: 'Soft drinks', children: put('drink', undefined, true) },
+    { label: 'Snacks', children: [...put('food'), ...put('tool')] },
     { label: 'Smokeables', children: put('smoke') },
     { label: '🎲 Throw a d6', keepOpen: true, action: () => throwDie(6) },
     { label: '🎲 Throw a d20', keepOpen: true, action: () => throwDie(20) },
     { sep: true, label: '' },
-    ...put('tool'),
+    ...put('pet'),
     { label: knife ? '🔪 Put the knife away' : '🔪 Carve the table', action: () => useRealism.setState({ knife: !knife }) },
     { sep: true, label: '' },
     ...(Object.keys(fires).length ? [{ label: '🧯 Put out the fire', action: () => douse(Object.keys(useRealism.getState().fires)) }] : []),
     { label: 'Mop up, and fix up the cards', action: dryEverything },
     ...(cuts.length ? [{ label: 'Sand out the carvings', action: sandTable }] : []),
     { label: 'Clear everything away', action: clearTable },
+    { label: '(╯°□°)╯︵ ┻━┻  Flip the table', action: flipTable },
+    {
+      label: muted ? '🔇 Sound is off (for me)' : '🔊 Sound is on (for me)',
+      action: () => useGame.getState().setPrefs({ muteRealism: !muted }),
+    },
   ];
 }
 

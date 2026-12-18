@@ -61,6 +61,16 @@ export interface Stain {
   burnt?: number;
 }
 
+/** Where a cold glass stood. Everyone works these out from the glasses; they're
+ * only ever sent to someone arriving. */
+export interface Ring {
+  x: number;
+  y: number;
+  r: number;
+  /** How long it stood there, 0…1. */
+  wet: number;
+}
+
 type Msg =
   | { k: 'hello' }
   | { k: 'mode'; mode: Mode; ts: number }
@@ -73,8 +83,9 @@ type Msg =
   | { k: 'sand' }
   | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[] }
   | { k: 'dry' }
+  | { k: 'flip' }
   | { k: 'fling'; fling: Fling }
-  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; stains: Record<string, Stain>; fires: Record<string, number> };
+  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; stains: Record<string, Stain>; fires: Record<string, number>; rings: Ring[] };
 
 export interface Fling {
   guids: string[];
@@ -95,6 +106,7 @@ interface RealismStore {
   /** Whether the pocket knife is out (mine, local). */
   knife: boolean;
   cuts: Cut[];
+  rings: Ring[];
   stains: Record<string, Stain>;
   /** What's alight (prop ids and card guids), and since when. How far it has
    * burned follows from that, so only the lighting and the dousing are sent. */
@@ -110,6 +122,7 @@ export const useRealism = create<RealismStore>(() => ({
   modeTs: 0,
   knife: false,
   cuts: [],
+  rings: [],
   stains: {},
   fires: {},
   unavailable: null,
@@ -128,6 +141,7 @@ export const engineHooks: {
   throwDie?: (guid: string, vx: number, vy: number, sides?: number) => void;
   puff?: (id: string) => void;
   dry?: () => void;
+  flip?: (mine: boolean) => void;
   fling?: (f: Fling, mine: boolean) => void;
 } = {};
 
@@ -337,11 +351,37 @@ export function burnedOut(ids: string[], cards: string[]): void {
   save();
 }
 
+const MAX_RINGS = 60;
+
+export function addRing(ring: Ring): void {
+  if (![ring.x, ring.y, ring.r, ring.wet].every(Number.isFinite)) return;
+  useRealism.setState((s) =>
+    s.rings.some((o) => Math.hypot(o.x - ring.x, o.y - ring.y) < 4) ? s : { rings: [...s.rings, ring].slice(-MAX_RINGS) }
+  );
+  save();
+}
+
+/** A napkin went over here. */
+export function wipeRings(x: number, y: number, reach: number): void {
+  const { rings } = useRealism.getState();
+  const left = rings.filter((o) => Math.hypot(o.x - x, o.y - y) > reach);
+  if (left.length < rings.length) useRealism.setState({ rings: left });
+}
+
 /** Mop up every puddle, put out every fire, and make every card good as new. */
 export function dryEverything(): void {
-  useRealism.setState({ stains: {}, fires: {} });
+  useRealism.setState({ stains: {}, fires: {}, rings: [] });
   engineHooks.dry?.();
   send({ k: 'dry' });
+}
+
+/** (╯°□°)╯︵ ┻━┻ Props go flying; the game itself stays as it was. */
+export function flipTable(): void {
+  if (!seated() || !engineHooks.flip) return;
+  useRealism.setState({ rings: [] });
+  send({ k: 'flip' });
+  engineHooks.flip(true);
+  actions.logNote('flipped the table (╯°□°)╯︵ ┻━┻');
 }
 
 export function clearTable(): void {
@@ -355,7 +395,7 @@ export function sendFling(fling: Fling): void {
 }
 
 /** Cards dry out by themselves eventually. Cheeto dust is forever. */
-const DRY_MS = 5 * 60_000;
+const DRY_MS = 20 * 60_000;
 setInterval(() => {
   const { stains } = useRealism.getState();
   const now = Date.now();
@@ -378,7 +418,7 @@ function everything(): Extract<Msg, { k: 'full' }> {
   const s = useRealism.getState();
   return {
     k: 'full', mode: s.mode, ts: s.modeTs, p: [...props.values()].map(pack),
-    gone: [...gone].slice(-200), cuts: s.cuts, stains: s.stains,
+    gone: [...gone].slice(-200), cuts: s.cuts, stains: s.stains, rings: s.rings,
     // Clocks differ; how long it's been burning doesn't.
     fires: Object.fromEntries(Object.entries(s.fires).map(([id, t]) => [id, Date.now() - t])),
   };
@@ -391,6 +431,7 @@ function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
   }
   takeProps(m.p);
   for (const c of Array.isArray(m.cuts) ? m.cuts : []) if (validCut(c)) addCut(c);
+  for (const o of Array.isArray(m.rings) ? m.rings.slice(0, MAX_RINGS) : []) if (o) addRing({ x: o.x, y: o.y, r: o.r, wet: o.wet });
   if (m.stains && typeof m.stains === 'object') useRealism.setState((s) => ({ stains: { ...m.stains, ...s.stains } }));
   if (m.fires && typeof m.fires === 'object') {
     setFires((f) => {
@@ -433,7 +474,7 @@ fxHooks.ready = (roomCode) => {
     props.clear();
     gone = new Set();
     room = roomCode;
-    useRealism.setState({ mode: 'off', modeTs: 0, knife: false, cuts: [], stains: {}, fires: {} });
+    useRealism.setState({ mode: 'off', modeTs: 0, knife: false, cuts: [], rings: [], stains: {}, fires: {} });
   }
   send({ k: 'hello' });
   // Nobody answered: I'm alone here, so my own copy is the table.
@@ -496,8 +537,12 @@ fxHooks.receive = (ev) => {
       break;
     }
     case 'dry':
-      useRealism.setState({ stains: {}, fires: {} });
+      useRealism.setState({ stains: {}, fires: {}, rings: [] });
       engineHooks.dry?.();
+      break;
+    case 'flip':
+      useRealism.setState({ rings: [] });
+      engineHooks.flip?.(false);
       break;
     case 'fling':
       if (Array.isArray(m.fling?.guids)) engineHooks.fling?.(m.fling, false);

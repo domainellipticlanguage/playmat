@@ -10,7 +10,8 @@ import { TableCard } from './TableCard';
 import { MARKERS, TableDie, askBallot, dieMenuItems, voteMenuItem } from './TableDie';
 import { paletteColor } from '../colors';
 import { playmatImageUrl } from '../cards';
-import { CarvedTable, RealismLayer } from '../realism/RealismLayer';
+import { useRealism } from '../realism/sync';
+import { CarvedTable, RealismLayer, TableRings } from '../realism/RealismLayer';
 import { putHereItems } from '../realism/menu';
 import { throwCards } from '../realism/throw';
 import { cropAspect, cropBackground, parseArtCrop } from '../art';
@@ -270,6 +271,7 @@ export function Battlefield() {
   const colorOf = (pid: string) =>
     paletteColor(playerStates[pid]?.color, seatOf.get(pid) ?? 0).hex;
 
+  const fires = useRealism((s) => s.fires);
   const battlefieldCards = useMemo(
     () => Object.values(cards).filter((c) => c.zone === 'battlefield'),
     [cards]
@@ -848,7 +850,9 @@ export function Battlefield() {
   // Cards under my pointer right now move to an overlay above the player HUDs
   // (see .drag-layer) so they don't slide beneath someone's life total
   // mid-drag. Only local drags — a peer's drag ghost stays in the world.
-  const lifted = battlefieldCards.filter((c) => dragPositions[c.guid]);
+  // Nor one that's on fire: the flames are drawn over the world, not over this.
+  const isLifted = (c: CardState) => !!dragPositions[c.guid] && !fires[c.guid];
+  const lifted = battlefieldCards.filter(isLifted);
 
   return (
     <div
@@ -922,7 +926,8 @@ export function Battlefield() {
           />
         ))}
         <CarvedTable />
-        {battlefieldCards.filter((c) => !dragPositions[c.guid]).map(renderCard)}
+        <TableRings />
+        {battlefieldCards.filter((c) => !isLifted(c)).map(renderCard)}
         {Object.entries(cursors).map(([pid, cur]) => (
           <div
             key={pid}

@@ -4,8 +4,10 @@ import { useGame } from '../store';
 import { TABLE, type ViewTransform } from '../view';
 import { CARVE_PX, drawCuts, setCarveCanvas } from './carve';
 import type { Engine } from './engine';
+import { drawRings } from './rings';
 import { engineHooks, onFloor, useRealism } from './sync';
 import { animateFling } from './throw';
+import { flipWorld } from './flip';
 
 /** Is realistic mode on here: at this table, and not hidden by me? */
 function useRunning(): boolean {
@@ -37,6 +39,11 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
         if (!e) return;
         if (gone) return e.dispose();
         engine.current = e;
+        const launch = engineHooks.flip;
+        engineHooks.flip = (mine) => {
+          flipWorld(host);
+          launch?.(mine);
+        };
         const slide = engineHooks.fling;
         engineHooks.fling = (f, mine) => {
           animateFling(host, f);
@@ -83,6 +90,18 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
       )}
     </>
   );
+}
+
+/** Rings left by cold drinks. On the table, so under the cards. */
+export function TableRings() {
+  const running = useRunning();
+  const rings = useRealism((s) => s.rings);
+  const ref = useRef<HTMLCanvasElement>(null);
+  const shown = running && rings.length > 0;
+  useLayoutEffect(() => {
+    if (shown && ref.current) drawRings(ref.current, rings);
+  }, [shown, rings]);
+  return shown ? <canvas ref={ref} className="carved-table ringed-table" width={CARVE_PX} height={CARVE_PX} style={{ width: TABLE, height: TABLE }} /> : null;
 }
 
 /** Scratches in the wood. Sits inside the world, under the cards. */

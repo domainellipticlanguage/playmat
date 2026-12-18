@@ -215,11 +215,12 @@ await ann.evaluate(async () => {
 });
 
 // --- spam pretzels and beer ---
-const had = (await propsOf(ann)).length;
+const pretzels = async () => (await propsOf(ann)).filter((p) => p.kind === 'pretzel').length;
+const had = await pretzels();
 await ann.getByRole('button', { name: '🍺 ▾' }).click();
 await ann.locator('.ctx-menu .item.has-sub', { hasText: 'Snacks' }).hover();
 for (let i = 0; i < 6; i++) await ann.locator('.ctx-menu.sub .item', { hasText: 'Pretzel' }).click();
-check('the snack menu stays open for seconds', (await propsOf(ann)).length === had + 6, (await propsOf(ann)).length - had);
+check('the snack menu stays open for seconds', (await pretzels()) === had + 6, (await pretzels()) - had);
 await ann.keyboard.press('Escape');
 check('…and Escape closes it', (await ann.locator('.ctx-menu').count()) === 0);
 // All on one spot, as from the table's right-click menu.
@@ -309,6 +310,57 @@ await ann.evaluate((g) => import('/src/realism/sync.ts').then((s) => { s.dryEver
 await until(async () => (await state(bob)).fires.length === 1);
 await R(ann, (s, _v, _g, g) => s.douse([g]), tinder);
 check('a fire can be put out in time', await until(async () => { const b = await state(bob); return !b.fires.length && !b.burnt.length; }), await state(bob));
+
+// --- noise, rings, broken glass
+const heard = (page) => page.evaluate(async () => (await import('/src/realism/sound.ts')).played.splice(0));
+await heard(ann);
+await heard(bob);
+await R(ann, (s) => s.clearTable());
+// Not on a card: those keep the table dry.
+const bare = await ann.evaluate(() => {
+  const cards = Object.values(window.__game.getState().cards).filter((c) => c.zone === 'battlefield');
+  const [x, y] = [[1200, 1200], [700, 1200], [1700, 1200], [1200, 900], [1200, 1500]].find(([x, y]) => cards.every((c) => Math.abs(c.x - x) > 300 || Math.abs(c.y - y) > 300)) ?? [1200, 1200];
+  return { x, y, clear: cards.map((c) => [Math.round(c.x), Math.round(c.y)]) };
+});
+await R(ann, (s, _v, _g, at) => s.spawn('stout', at), { x: bare.x, y: bare.y });
+check('a glass set down makes a sound', await until(async () => (await heard(ann)).includes('glass')));
+await ann.waitForTimeout(16_000);
+const doomed = (await propsOf(ann)).find((p) => p.kind === 'stout');
+at = await toScreen(ann, doomed.p[0] * 100, -doomed.p[1] * 100);
+const brink = await toScreen(ann, 2700, 1200);
+await ann.mouse.move(at.x, at.y - 8);
+await ann.mouse.down();
+await ann.mouse.move(brink.x, brink.y, { steps: 20 });
+await ann.waitForTimeout(400);
+await ann.mouse.up();
+const ringCount = (page) => R(page, (s) => s.useRealism.getState().rings.length);
+check('a cold drink leaves a ring, on both screens', await until(async () => (await ringCount(ann)) === 1 && (await ringCount(bob)) === 1), [await ringCount(ann), await ringCount(bob), doomed?.p, bare]);
+check('over the edge, it smashes', await until(async () => (await heard(ann)).includes('shatter')));
+check('…and the others hear it', await until(async () => (await heard(bob)).includes('shatter')));
+await R(ann, (s) => s.dryEverything());
+check('mopping up takes the ring with it', await until(async () => (await ringCount(bob)) === 0));
+
+// --- cats, and the table going over
+const kindsOf = async (page) => (await propsOf(page)).map((p) => p.kind).sort().join();
+await R(ann, (s) => { s.clearTable(); s.spawn('cat', { x: 800, y: 800 }); s.spawn('cat', { x: 1500, y: 800 }); });
+check('cats, plural, on both screens', await until(async () => (await kindsOf(bob)) === 'cat,cat'), await kindsOf(bob));
+await ann.waitForTimeout(1500);
+// They don't hold still to be clicked on.
+for (let i = 0; i < 12; i++) {
+  const [x, y] = (await propsOf(ann))[0].p;
+  at = await toScreen(ann, x * 100, -y * 100);
+  await ann.mouse.click(at.x, at.y - 4, { button: 'right' });
+  if (await ann.getByText('Shoo!').click({ timeout: 800 }).then(() => true, () => false)) break;
+  await ann.keyboard.press('Escape');
+}
+check('a cat can be shooed', await until(async () => (await kindsOf(ann)) === 'cat' && (await kindsOf(bob)) === 'cat'), await kindsOf(bob));
+const gameNow = (page) => page.evaluate(() => JSON.stringify(Object.values(window.__game.getState().cards).map((c) => [c.guid, c.zone, c.x, c.y, c.tapped])));
+const gameWas = await gameNow(ann);
+await R(ann, (s) => s.spawn('pils', { x: 1800, y: 1000 }));
+await ann.waitForTimeout(1500);
+await R(ann, (s) => s.flipTable());
+check('flipping the table breaks the glass; the cat comes back', await until(async () => (await kindsOf(ann)) === 'cat' && (await kindsOf(bob)) === 'cat', 25_000), await kindsOf(bob));
+check('…and the game is as it was', (await gameNow(ann)) === gameWas && (await gameNow(bob)) === gameWas);
 
 // --- a machine that can't: the context dies, the game doesn't ---
 await bob.evaluate(() => document.querySelector('.realism-canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());

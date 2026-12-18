@@ -113,7 +113,9 @@ P plays the hovered hand card, shift for face down).
 
 Game ▾ → Realistic mode puts beer, snacks, smokeables and throwable dice on the
 table, for everyone at it. Cards get wet, get Cheeto dust on them, and can be
-thrown; there's a knife for carving the table. Wheel (or Q/E) while holding a
+thrown or set on fire; there's a knife for carving the table. Cold drinks leave
+rings, cats push things off the edge, the table can be flipped, and glass that goes over the edge breaks. It makes noise, too (off
+switch in the 🍺 menu). Wheel (or Q/E) while holding a
 glass to pour, or drag it by the bottom to tip it over.
 
 It lives in `web/src/realism/` and stays out of the game: nothing is stored

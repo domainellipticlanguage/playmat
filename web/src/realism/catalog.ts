@@ -1,7 +1,7 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
-export type Shape = 'bottle' | 'can' | 'pint' | 'stein' | 'wine' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20'
-  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'grinder' | 'bud';
+export type Shape = 'bottle' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20'
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'grinder' | 'bud' | 'cat';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -18,6 +18,13 @@ export const LIQUIDS = {
   red: { absorb: [0.35, 1.5, 2.4], body: '#8e2f10', foam: '#f3dcbc' },
   stout: { absorb: [1.7, 2.3, 2.8], body: '#1c0d06', foam: '#d9b98c' },
   wine: { absorb: [0.55, 2.6, 1.9], body: '#5c0a1e', foam: null },
+  rum: { absorb: [0.5, 1.35, 2.6], body: '#6a2400', foam: null },
+  cola: { absorb: [1.1, 1.9, 2.6], body: '#2a0f06', foam: null },
+  rootbeer: { absorb: [0.9, 1.7, 2.5], body: '#35170a', foam: '#d8b78c' },
+  orange: { absorb: [0.04, 0.62, 2.4], body: '#f07a12', foam: null },
+  lime: { absorb: [0.1, 0.05, 0.3], body: '#d8ecc0', foam: null },
+  energy: { absorb: [0.5, 0.08, 1.2], body: '#a6d62a', foam: null },
+  water: { absorb: [0.14, 0.05, 0.03], body: '#b4d3e2', foam: null },
   /** Clean. It doesn't stay that way (see DIRTY). */
   bongwater: { absorb: [0.16, 0.07, 0.04], body: '#a6cbe0', foam: null },
 } satisfies Record<string, Liquid>;
@@ -34,8 +41,12 @@ export interface PropKind {
   liquid?: keyof typeof LIQUIDS;
   /** Printed on the bottle or can. */
   brand?: [string, string];
+  /** The can's background and lettering. */
+  paint?: [string, string];
   glass?: string;
-  group: 'drink' | 'food' | 'smoke' | 'dice' | 'tool';
+  /** No alcohol: gets its own menu. */
+  soft?: boolean;
+  group: 'drink' | 'food' | 'smoke' | 'dice' | 'tool' | 'pet';
   /** Its menu's way of using it: smoke, or a lighter's flame. */
   puff?: string;
   /** Hits before it's done (or, for a bong, as dirty as it gets). */
@@ -51,7 +62,14 @@ export const PROPS: Record<string, PropKind> = {
   pils: { label: '🍺 Pint of pilsner', noun: 'a pint of pilsner', shape: 'pint', liquid: 'lager', group: 'drink' },
   stout: { label: '🍺 Pint of stout', noun: 'a pint of stout', shape: 'pint', liquid: 'stout', group: 'drink' },
   stein: { label: '🍻 Stein', noun: 'an entire stein', shape: 'stein', liquid: 'ipa', group: 'drink' },
+  rum: { label: '🥃 Tumbler of rum', noun: 'a tumbler of rum', shape: 'tumbler', liquid: 'rum', group: 'drink' },
   wine: { label: '🍷 Glass of red wine', noun: 'a glass of red wine', shape: 'wine', liquid: 'wine', group: 'drink' },
+  cola: { label: '🥤 Can of cola', noun: 'a cola', shape: 'can', liquid: 'cola', brand: ['Mox', 'COLA'], paint: ['#b3121d', '#ffffff'], group: 'drink', soft: true },
+  orange: { label: '🍊 Can of orange soda', noun: 'an orange soda', shape: 'can', liquid: 'orange', brand: ['Fireball', 'ORANGE'], paint: ['#ee7410', '#fff6d8'], group: 'drink', soft: true },
+  lime: { label: '🍋 Can of lemon-lime', noun: 'a lemon-lime', shape: 'can', liquid: 'lime', brand: ['Giant', 'LEMON-LIME'], paint: ['#1f8a3c', '#f4f06a'], group: 'drink', soft: true },
+  energy: { label: '⚡ Can of energy drink', noun: 'an energy drink', shape: 'can', liquid: 'energy', brand: ['Dark Ritual', 'ENERGY'], paint: ['#131015', '#a8e02e'], group: 'drink', soft: true },
+  rootbeer: { label: '🍾 Bottle of root beer', noun: 'a root beer', shape: 'bottle', liquid: 'rootbeer', brand: ['Wirewood', 'ROOT BEER'], glass: '#4a1f0c', group: 'drink', soft: true },
+  water: { label: '💧 Glass of water', noun: 'a glass of water', shape: 'pint', liquid: 'water', group: 'drink', soft: true },
   pretzel: { label: '🥨 Pretzel', noun: 'a pretzel', shape: 'pretzel', group: 'food', burns: 14 },
   cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food', burns: 11 },
   chip: { label: '🥔 Potato chip', noun: 'a chip', shape: 'chip', group: 'food', burns: 7 },
@@ -65,6 +83,7 @@ export const PROPS: Record<string, PropKind> = {
   d6: { label: '🎲 d6', noun: 'a d6', shape: 'd6', group: 'dice' },
   d10: { label: '🎲 d10', noun: 'a d10', shape: 'd10', group: 'dice' },
   d20: { label: '🎲 d20', noun: 'a d20', shape: 'd20', group: 'dice' },
+  cat: { label: '🐈 Cat', noun: 'a cat', shape: 'cat', group: 'pet', puff: 'Pet it' },
   napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool', burns: 6 },
 };
 

@@ -284,6 +284,7 @@ export class Fluid {
 
   /** Milliseconds between steps once a puddle has settled. */
   static readonly IDLE_MS = 500;
+  private drying = 0;
 
   /**
    * Advance the puddles. Circles are [x, y, radius] in table units: `walls`
@@ -308,9 +309,13 @@ export class Fluid {
     this.r.autoClear = false;
     if (this.queue.length) this.addSplats(now);
     const steps = this.size > 300 ? 4 : 2;
-    // A film takes about four minutes to dry.
-    this.moveMat.uniforms.dry.value = (elapsed * 0.0035) / steps;
+    // A film takes about twenty minutes to dry. The textures can't hold a
+    // frame's worth of that, so it's saved up and taken off in one go.
+    this.drying += elapsed * 0.0007;
     for (let i = 0; i < steps; i++) {
+      const due = i === 0 && this.drying > 0.004;
+      this.moveMat.uniforms.dry.value = due ? this.drying : 0;
+      if (due) this.drying = 0;
       this.shared.depth.value = this.depth[0].texture;
       this.shared.flow.value = this.flow[0].texture;
       this.pass(this.flowMat, this.flow[1]);
@@ -322,7 +327,7 @@ export class Fluid {
     this.r.setRenderTarget(before);
     this.r.autoClear = auto;
     this.showMat.uniforms.depth.value = this.depth[0].texture;
-    if (now - this.lastSplat > 6 * 60_000) this.clear();
+    if (now - this.lastSplat > 30 * 60_000) this.clear();
   }
 
   private pass(m: THREE.ShaderMaterial, to: THREE.WebGLRenderTarget): void {
