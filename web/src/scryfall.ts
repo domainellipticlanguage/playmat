@@ -202,11 +202,33 @@ export async function resolveByIds(
 }
 
 /** Token search via Scryfall (C-7): fuzzy name search restricted to tokens. */
-export async function searchTokens(query: string): Promise<ScryfallCard[]> {
-  const q = encodeURIComponent(`${query} t:token`);
+export const searchTokens = (query: string): Promise<ScryfallCard[]> => search(`${query} t:token`);
+
+/**
+ * Any real card, by name. Every word has to appear in the name; quoting them
+ * keeps whatever is typed from being read as Scryfall search syntax.
+ */
+export function searchCards(name: string): Promise<ScryfallCard[]> {
+  const words = name.replace(/["\\]/g, ' ').split(/\s+/).filter(Boolean);
+  return search(`${words.map((w) => `name:"${w}"`).join(' ')} -t:token`, name);
+}
+
+/** `exact`: a card with exactly this name goes first, however many match. */
+async function search(query: string, exact?: string): Promise<ScryfallCard[]> {
+  const q = encodeURIComponent(query);
   const res = await fetch(`https://api.scryfall.com/cards/search?q=${q}&unique=cards&order=name`);
   if (res.status === 404) return [];
   if (!res.ok) throw new Error(`Scryfall search ${res.status}`);
   const json = await res.json();
-  return (json.data ?? []).slice(0, 24);
+  const found: ScryfallCard[] = json.data ?? [];
+  const want = exact?.trim().toLowerCase();
+  if (want) {
+    // The card itself, then one with it as a face, then the rest.
+    const rank = (c: ScryfallCard) => {
+      const name = c.name.toLowerCase();
+      return name === want ? 0 : name.split(' // ').includes(want) ? 1 : 2;
+    };
+    found.sort((a, b) => rank(a) - rank(b));
+  }
+  return found.slice(0, 24);
 }

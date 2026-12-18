@@ -16,6 +16,7 @@ import {
   FACE_DOWN_ZONES,
   newGuid,
   shuffled,
+  inDeck,
 } from '@playmat/shared';
 import { sendState as sendToNet } from './connection';
 import { nextSeq, useGame, cardName } from './store';
@@ -965,6 +966,35 @@ export const createTokens = undoable('create tokens', (tokens: PoolCard[], at: {
   sendState(events);
 });
 
+/**
+ * Bring a real card in from outside the game: onto the battlefield at a point,
+ * or into my hand (where a Wish puts it).
+ */
+export const bringCard = undoable('bring in a card', (card: PoolCard, to: { x: number; y: number } | 'hand'): void => {
+  const { me, gameId, myName } = ctx();
+  const entry: PoolCard = { ...card, ownerId: me, outside: true, isToken: undefined };
+  const loyalty = startingLoyalty(entry);
+  const name = entry.sf?.name ?? 'a card';
+  sendState([
+    { t: 'pool', g: gameId, by: me, seq: 1, chunk: nextPoolChunk(), nChunks: 1, cards: [entry] },
+    cardEvent({
+      ...defaultCardState(entry.guid),
+      ownerId: me,
+      ...(to === 'hand'
+        ? { zone: 'hand' as const, controllerId: me, order: orderIn('hand', me, undefined, entry.guid) }
+        : {
+            zone: 'battlefield' as const,
+            controllerId: controllerAt(to.x, to.y, me),
+            x: to.x,
+            y: to.y,
+            z: topZ() + 1,
+            counters: loyalty > 0 ? { loyalty } : {},
+          }),
+    }),
+    logEvent({ kind: 'note', text: `${myName} brought ${name} in from outside the game${to === 'hand' ? ' (to hand)' : ''}` }),
+  ]);
+});
+
 const TOKEN_FRAME: Record<string, string> = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' };
 
 /**
@@ -1353,7 +1383,7 @@ export function resetGame(): void {
  */
 export function importDeck(cards: PoolCard[], opts: { startingLife?: number } = {}): void {
   const { s, me, myName } = ctx();
-  const alreadyPlaying = Object.values(s.pool).some((p) => p.ownerId === me && !p.isToken);
+  const alreadyPlaying = Object.values(s.pool).some((p) => p.ownerId === me && inDeck(p));
   const bumpGame = !s.room?.gameId;
   const gameId = bumpGame ? newGuid() : s.room!.gameId;
   // Mid-game swap: tombstone my old deck's public cards BEFORE the new pool
@@ -1369,7 +1399,8 @@ export function importDeck(cards: PoolCard[], opts: { startingLife?: number } = 
     for (const c of Object.values(s.cards)) {
       // My dice stay on the table — unless the card under them is going.
       if (c.die) continue;
-      if (c.ownerId === me && !c.del && !s.pool[c.guid]?.isToken) {
+      const p = s.pool[c.guid];
+      if (c.ownerId === me && !c.del && (!p || inDeck(p))) {
         events.push(cardEvent({ ...c, del: true }), ...sweepDice(c.guid));
       }
     }
@@ -1416,7 +1447,7 @@ export function importDeck(cards: PoolCard[], opts: { startingLife?: number } = 
 export function runNewGameSetup(gameId: string): void {
   const { s, me } = ctx();
   if (!gameId || s.setupGameId === gameId || s.session?.seat === null) return;
-  if (!Object.values(s.pool).some((p) => p.ownerId === me && !p.isToken)) return;
+  if (!Object.values(s.pool).some((p) => p.ownerId === me && inDeck(p))) return;
   dealMySide(gameId, { freshPlayer: true });
 }
 
@@ -1427,7 +1458,7 @@ export function runNewGameSetup(gameId: string): void {
  */
 function dealMySide(gameId: string, { freshPlayer }: { freshPlayer: boolean }): void {
   const { s, me } = ctx();
-  const mine = Object.values(s.pool).filter((p) => p.ownerId === me && !p.isToken);
+  const mine = Object.values(s.pool).filter((p) => p.ownerId === me && inDeck(p));
   if (mine.length === 0) return;
   s.markSetupDone(gameId);
   clearUndo(); // new deck: nothing before shuffle-up is undoable

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { newGuid, type ZoneName } from '@playmat/shared';
+import { inDeck, newGuid, type ZoneName } from '@playmat/shared';
 import { useGame } from '../store';
 import { useUI, type CtxMenuItem } from '../uiStore';
 import * as actions from '../actions';
@@ -35,7 +35,7 @@ export function Table() {
 
   const me = session?.playerId;
   const spectator = session?.seat === null;
-  const iHaveDeck = Object.values(pool).some((p) => p.ownerId === me && !p.isToken);
+  const iHaveDeck = Object.values(pool).some((p) => p.ownerId === me && inDeck(p));
 
   // Keyboard shortcuts. Where it makes sense they're HOVER-TARGETED: the key
   // acts on what's under the cursor (M mills the library you're pointing at,

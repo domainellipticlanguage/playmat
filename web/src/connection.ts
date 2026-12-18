@@ -12,6 +12,7 @@ import {
   type StateEvent,
   type EphemeralEvent,
   ephemeralChannel,
+  inDeck,
   stateChannel,
 } from '@playmat/shared';
 import { config } from './config';
@@ -278,7 +279,7 @@ function adoptExistingSetup(): void {
   const me = s.session?.playerId;
   if (!gameId || !me) return;
   // Every card of a dealt deck has a state, so "any card of mine" = dealt.
-  if (Object.values(s.cards).some((c) => c.ownerId === me && !s.pool[c.guid]?.isToken)) {
+  if (Object.values(s.cards).some((c) => c.ownerId === me && s.pool[c.guid] && inDeck(s.pool[c.guid]))) {
     s.markSetupDone(gameId);
     return;
   }

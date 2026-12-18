@@ -232,6 +232,12 @@ export interface PoolCard {
   ownerId: string;
   commander?: boolean;
   isToken?: boolean;
+  /**
+   * Brought in from outside the game (a Wish, a Learn lesson). A real card —
+   * it can go to any zone — but not part of its owner's deck, so a new game
+   * doesn't deal it in.
+   */
+  outside?: boolean;
   /** Scryfall-resolved card. */
   sf?: {
     id: string;
@@ -246,6 +252,9 @@ export interface PoolCard {
    */
   custom?: Record<string, unknown>;
 }
+
+/** Part of its owner's deck: not a token, nor brought in from outside. */
+export const inDeck = (p: PoolCard): boolean => !p.isToken && !p.outside;
 
 export interface LogEntry {
   kind:

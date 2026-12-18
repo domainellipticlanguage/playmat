@@ -711,6 +711,26 @@ describe('undo/redo', () => {
     expect(copy.isToken).toBe(true);
   });
 
+  it('a card from outside the game is a real card, but not part of my deck', () => {
+    actions.importDeck(mkPool(20));
+    const wish = { guid: 'wish', ownerId: ME, sf: { id: 'bolt', name: 'Lightning Bolt', layout: 'normal', faces: [{ name: 'Lightning Bolt', img: 'bolt.jpg', type: 'Instant' }] } };
+    actions.bringCard(wish, 'hand');
+    expect(hand().at(-1)).toBe('wish');
+    actions.moveCard('wish', { zone: 'graveyard' }); // a token would cease to exist
+    expect(useGame.getState().cards['wish'].zone).toBe('graveyard');
+    actions.resetGame();
+    actions.runNewGameSetup(useGame.getState().room!.gameId);
+    expect(useGame.getState().cards['wish']).toBeUndefined();
+    expect(lib().length + hand().length).toBe(20);
+  });
+
+  it('a card from outside survives choosing a deck after it', () => {
+    actions.bringCard({ guid: 'wish', ownerId: ME }, { x: 5, y: 6 });
+    actions.importDeck(mkPool(20));
+    expect(useGame.getState().pool['wish']).toBeDefined();
+    expect(lib().length + hand().length).toBe(20);
+  });
+
   it('token create → delete → undo ×2 round-trips through resurrection', () => {
     actions.createTokens([{ guid: 'tok1', ownerId: ME, isToken: true, custom: { name: 'Tok' } }], { x: 5, y: 6 });
     expect(useGame.getState().cards['tok1'].zone).toBe('battlefield');

@@ -7,7 +7,7 @@ import * as actions from '../actions';
 import { cardArtUrl, cardSearchText, commanderArt, deckColorIdentity, isCreatureNow, manaSymbolUrl, printedPT } from '../cards';
 import { cropBackground, parseArtCrop } from '../art';
 import { PLAYER_PALETTE, paletteColor } from '../colors';
-import { resolveDeckByNames, resolveByIds, searchTokens, toPoolCard, type ScryfallCard } from '../scryfall';
+import { resolveDeckByNames, resolveByIds, searchCards, searchTokens, toPoolCard, type ScryfallCard } from '../scryfall';
 import { customPoolCards, fetchArchidektDeck, parseArchidektUrl, type ArchidektCustom } from '../archidekt';
 import { persisted } from '../session';
 import { CardView } from './CardView';
@@ -775,7 +775,7 @@ const TOKEN_COLORS: { code: string; frame: string }[] = [
 
 function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: () => void }) {
   const session = useGame((s) => s.session);
-  const [tab, setTab] = useState<'search' | 'custom'>('search');
+  const [tab, setTab] = useState<'search' | 'custom' | 'card'>('search');
   const [q, setQ] = useState('');
   const [results, setResults] = useState<ScryfallCard[]>([]);
   const [busy, setBusy] = useState(false);
@@ -788,8 +788,8 @@ function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: ()
 
   // Pool-shaped copies of the search results so they render via CardView.
   const resultPools = useMemo(
-    () => new Map(results.map((c) => [c.id, toPoolCard(c, '', false, true)])),
-    [results]
+    () => new Map(results.map((c) => [c.id, toPoolCard(c, '', false, tab !== 'card')])),
+    [results, tab]
   );
 
   /** Crucible CardData for the custom token. Colors drive typeLineColor
@@ -813,17 +813,30 @@ function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: ()
     return data;
   };
 
+  // A slow search must not land its results on another tab, or over a newer one.
+  const searchRef = useRef(0);
   const search = async (term: string) => {
+    const mine = ++searchRef.current;
     setBusy(true);
-    try {
-      setResults(await searchTokens(term));
-      setSearched({ term, failed: false });
-    } catch {
-      setResults([]);
-      setSearched({ term, failed: true });
-    } finally {
-      setBusy(false);
-    }
+    const found = await (tab === 'card' ? searchCards : searchTokens)(term).catch(() => null);
+    if (mine !== searchRef.current) return;
+    setResults(found ?? []);
+    setSearched({ term, failed: !found });
+    setBusy(false);
+  };
+
+  const switchTab = (to: typeof tab) => {
+    if (to === tab) return;
+    searchRef.current++;
+    setTab(to);
+    setBusy(false);
+    setResults([]);
+    setSearched(null);
+  };
+
+  const bring = (card: ScryfallCard, to: { x: number; y: number } | 'hand') => {
+    actions.bringCard(toPoolCard(card, me), to);
+    onClose();
   };
 
   const spawn = (card: ScryfallCard, n = 1) => {
@@ -842,22 +855,28 @@ function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: ()
     <Backdrop onClose={onClose}>
       <h3>Create a token</h3>
       <div style={{ display: 'flex', gap: 8 }}>
-        <button className={tab === 'search' ? 'primary' : ''} onClick={() => setTab('search')}>Scryfall tokens</button>
-        <button className={tab === 'custom' ? 'primary' : ''} onClick={() => setTab('custom')}>Custom (rendered by crucible)</button>
+        <button className={tab === 'search' ? 'primary' : ''} onClick={() => switchTab('search')}>Scryfall tokens</button>
+        <button className={tab === 'custom' ? 'primary' : ''} onClick={() => switchTab('custom')}>Custom</button>
+        <button className={tab === 'card' ? 'primary' : ''} onClick={() => switchTab('card')}>Scryfall card</button>
       </div>
-      {tab === 'search' ? (
+      {tab !== 'custom' ? (
         <>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {QUICK_TOKENS.map((t) => (
-              <button key={t.label} className="small" onClick={() => { setQ(t.q); void search(t.q); }}>
-                {t.label}
-              </button>
-            ))}
-          </div>
+          {tab === 'card' ? (
+            <div className="subtle">Any real card, by name — for when something brings one in from outside the game.</div>
+          ) : (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {QUICK_TOKENS.map((t) => (
+                <button key={t.label} className="small" onClick={() => { setQ(t.q); void search(t.q); }}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 8 }}>
             <input
+              key={tab}
               autoFocus
-              placeholder="Search token name…"
+              placeholder={tab === 'card' ? 'Search card name…' : 'Search token name…'}
               value={q}
               onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && q.trim() && void search(q)}
@@ -876,9 +895,18 @@ function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: ()
                 <CardView pool={resultPools.get(card.id)} />
                 <div className="glabel">{card.name}</div>
                 <div className="gactions">
-                  <button className="small" onClick={() => spawn(card, 1)}>create 1</button>
-                  <button className="small" onClick={() => spawn(card, 2)}>create 2</button>
-                  <button className="small" onClick={() => spawn(card, 4)}>create 4</button>
+                  {tab === 'card' ? (
+                    <>
+                      <button className="small" onClick={() => bring(card, at)}>to table</button>
+                      <button className="small" onClick={() => bring(card, 'hand')}>to hand</button>
+                    </>
+                  ) : (
+                    <>
+                      <button className="small" onClick={() => spawn(card, 1)}>create 1</button>
+                      <button className="small" onClick={() => spawn(card, 2)}>create 2</button>
+                      <button className="small" onClick={() => spawn(card, 4)}>create 4</button>
+                    </>
+                  )}
                 </div>
               </GCard>
             ))}

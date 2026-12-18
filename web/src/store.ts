@@ -19,6 +19,7 @@ import {
   FACE_DOWN_ZONES,
   subjectKey,
   supersedes,
+  inDeck,
 } from '@playmat/shared';
 import type { StoredSession } from './session';
 import type { TransportStatus } from './transport';
@@ -263,7 +264,7 @@ export const useGame = create<GameStore>((set, get) => ({
         };
         break;
       case 'pool': {
-        // New import epoch replaces the owner's previous non-token pool;
+        // New import epoch replaces the owner's previous deck;
         // stale chunks from an older import are dropped (see protocol.ts).
         if (ev.importId) {
           const cur = state.poolImports[ev.by];
@@ -272,7 +273,7 @@ export const useGame = create<GameStore>((set, get) => ({
         const pool = { ...state.pool };
         if (ev.importId && state.poolImports[ev.by] !== ev.importId) {
           for (const [guid, entry] of Object.entries(pool)) {
-            if (entry.ownerId === ev.by && !entry.isToken) delete pool[guid];
+            if (entry.ownerId === ev.by && inDeck(entry)) delete pool[guid];
           }
           patch.poolImports = { ...state.poolImports, [ev.by]: ev.importId };
         }
