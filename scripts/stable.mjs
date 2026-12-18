@@ -44,7 +44,7 @@ async function update() {
   rmSync(next, { recursive: true, force: true });
   mkdirSync(path.join(next, 'node_modules/@playmat'), { recursive: true });
   const tar = path.join(HOME, 'next.tar');
-  git('archive', '-o', tar, sha, 'web', 'shared', 'local-server', 'package.json');
+  git('archive', '-o', tar, sha, 'web', 'shared', 'local-server', 'package.json', 'tsconfig.base.json');
   await run('tar', ['-xf', tar, '-C', next]);
   rmSync(tar);
   // Its own shared code; everything else from the repo's node_modules, above.
@@ -76,7 +76,7 @@ function status() {
   return { running, news, changed: latest !== running, keepsTables: !git('diff', '--name-only', running, latest, '--', 'shared', 'local-server') };
 }
 
-const BUTTON = `<button id="stable-refresh" style="position:fixed;left:8px;bottom:8px;z-index:2147483647;font:12px system-ui;padding:5px 10px;border-radius:14px;border:1px solid #555;background:#161616;color:#999;cursor:pointer;opacity:.75"></button>
+const BUTTON = `<button id="stable-refresh" style="position:fixed;right:150px;top:7px;z-index:2147483647;font:12px system-ui;padding:5px 10px;border-radius:14px;border:1px solid #555;background:#161616;color:#999;cursor:pointer;opacity:.75"></button>
 <script>(() => {
   const b = document.getElementById('stable-refresh');
   let busy = false;
