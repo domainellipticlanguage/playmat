@@ -359,7 +359,7 @@ const gameWas = await gameNow(ann);
 await R(ann, (s) => s.spawn('pils', { x: 1800, y: 1000 }));
 await ann.waitForTimeout(1500);
 await R(ann, (s) => s.flipTable());
-check('flipping the table breaks the glass; the cat comes back', await until(async () => (await kindsOf(ann)) === 'cat' && (await kindsOf(bob)) === 'cat', 25_000), await kindsOf(bob));
+check('flipping the table clears it, cat and all', await until(async () => (await kindsOf(ann)) === '' && (await kindsOf(bob)) === '', 25_000), await kindsOf(bob));
 check('…and the game is as it was', (await gameNow(ann)) === gameWas && (await gameNow(bob)) === gameWas);
 
 // --- a machine that can't: the context dies, the game doesn't ---

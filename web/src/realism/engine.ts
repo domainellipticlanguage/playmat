@@ -957,8 +957,8 @@ export class Engine {
       if (e.model.paper && e.rec.state !== RESTING && useRealism.getState().rings.length && p.z < 1.2) wipeRings(p.x * 100, -p.y * 100, 130);
 
       if (this.mine(e)) {
-        if (e.whim && (e.whim.mode === 'left' || p.z < GROUND)) {
-          if (e.whim.mode === 'left') landed.push(e.rec.id);
+        if (e.whim?.mode === 'left') {
+          landed.push(e.rec.id);
           continue;
         }
         if (p.z < (BREAKS.has(PROPS[e.rec.kind].shape) ? GROUND : FLOOR)) {
@@ -2171,7 +2171,7 @@ export class Engine {
   }
 
   private think(e: Prop, w: Whim, dt: number, now: number): void {
-    const { body, model } = e;
+    const { body } = e;
     if (this.hold?.prop === e) {
       Object.assign(w, { mode: 'idle', since: now, until: now + 1200, prey: null });
       this.face(e, 2 * Math.atan2(e.shownQ.z, e.shownQ.w));
@@ -2180,21 +2180,10 @@ export class Engine {
     }
     const p = body.translation();
     const v = body.linvel();
-    const c = TABLE / 200;
-    if (p.z < GROUND && !this.flippedUntil) {
-      if (w.mode === 'leave') {
-        w.mode = 'left';
-        return;
-      }
-      // Straight back up, somewhere along the edge it went over.
-      const most = c - 1.6;
-      body.setTranslation({
-        x: THREE.MathUtils.clamp(p.x, c - most, c + most), y: THREE.MathUtils.clamp(p.y, -c - most, -c + most), z: model.half + 0.3,
-      }, true);
-      body.setLinvel({ x: 0, y: 0, z: 22 }, true);
-      play('meow', 0.9, this.pan(p.x, p.y));
-      Object.assign(w, { mode: 'idle', since: now, until: now + 2500, prey: null });
-      this.pose(e, SIT);
+    if (p.z < GROUND) {
+      // On the floor, and off to do something else.
+      if (w.mode !== 'left') play('meow', 0.6, this.pan(p.x, p.y));
+      w.mode = 'left';
       return;
     }
 
