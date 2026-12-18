@@ -193,19 +193,22 @@ function groupMenuItemsFor(card: CardState, pool: PoolCard | undefined, n: numbe
   return items;
 }
 
-/** Half a flip: up onto its edge, or back down again. */
-const HALF_FLIP_MS = 140;
+/** Half a flip: up onto its edge, or back down again. Crucible's timing. */
+const HALF_FLIP_MS = 250;
 
 /**
- * Turning a card over. When `side` changes, the old face turns edge-on, the
- * faces swap where you can't see it, and the new one turns flat. Only ever one
- * face in the DOM: crucible can do this with both at once, but that takes a 3D
- * rendering context per card, which .tcard flattens on purpose (styles.css).
- * Returns the face to show right now.
+ * Turning a card over, the way crucible's MtgCard does: one smooth turn about
+ * one axis, even when the card also ends up rotated (a battle transforming
+ * turns about its diagonal). The old face turns edge-on, the faces swap where
+ * you can't see it, and the new one carries on round. Only ever one face in
+ * the DOM: showing both takes a 3D rendering context per card, which .tcard
+ * flattens on purpose (styles.css). Returns the face to show right now.
  */
 function useFlip(
   el: React.RefObject<HTMLElement>,
   side: string | null,
+  /** How far .tcard is rotated, in degrees. */
+  angle: number,
   display: MtgCardDisplayData | null
 ): MtgCardDisplayData | null {
   const shown = useRef({ side, display });
@@ -215,28 +218,48 @@ function useFlip(
   if (!flipping.current && (side === shown.current.side || !shown.current.side || !side)) shown.current = { side, display };
   const latest = useRef({ side, display });
   latest.current = { side, display };
+  const lastAngle = useRef(angle);
 
   useLayoutEffect(() => {
     const node = el.current;
+    const from = lastAngle.current;
+    lastAngle.current = angle;
     if (!node || side === shown.current.side || flipping.current) return;
     flipping.current = true;
     // Have the other side ready by the time it's needed.
     if (display?.frontFaceImageUrl) new Image().src = display.frontFaceImageUrl;
-    const edge = 'perspective(1100px) rotateY(90deg)';
-    const turn = node.animate([{ transform: 'perspective(1100px) rotateY(0deg)' }, { transform: edge }], {
-      duration: HALF_FLIP_MS, easing: 'ease-in', fill: 'forwards',
-    });
-    turn.onfinish = () => {
+
+    // The flip includes whatever rotation came with it, so .tcard goes straight
+    // to its new angle instead of animating there separately.
+    const card = node.parentElement;
+    if (card && from !== angle) {
+      card.style.transition = 'none';
+      void card.offsetWidth;
+      card.style.transition = '';
+    }
+    // A flip plus a rotation is a half turn about the line midway between.
+    const mid = ((from + angle) / 2) * (Math.PI / 180);
+    const at = (turned: number, face: number) =>
+      `rotate(${-angle}deg) perspective(1100px) rotate3d(${-Math.sin(mid)}, ${Math.cos(mid)}, 0, ${turned}deg) rotate(${face}deg)`;
+    // The two halves of ease-in-out, so it doesn't falter in the middle.
+    // The owner's outline goes round with it.
+    const parts = [node, node.nextElementSibling].filter((x): x is HTMLElement => !!x);
+    const turns = parts.map((x) => x.animate([{ transform: at(0, from) }, { transform: at(90, from) }], {
+      duration: HALF_FLIP_MS, easing: 'cubic-bezier(0.42, 0, 0.71, 0.5)', fill: 'forwards',
+    }));
+    turns[0].onfinish = () => {
       shown.current = latest.current;
       flipping.current = false;
       rerender((n) => n + 1);
-      node.animate([{ transform: 'perspective(1100px) rotateY(-90deg)' }, { transform: 'perspective(1100px) rotateY(0deg)' }], {
-        duration: HALF_FLIP_MS, easing: 'ease-out',
-      });
-      turn.cancel();
+      for (const x of parts) {
+        x.animate([{ transform: at(-90, angle) }, { transform: at(0, angle) }], {
+          duration: HALF_FLIP_MS, easing: 'cubic-bezier(0.29, 0.5, 0.58, 1)',
+        });
+      }
+      for (const t of turns) t.cancel();
     };
     // Only `side` starts a flip; a flip in progress lands on whatever is latest.
-  }, [side]);
+  }, [side, angle]);
 
   return shown.current.display;
 }
@@ -276,7 +299,7 @@ export const TableCard = memo(function TableCard({
         : null;
 
   const frame = useRef<HTMLDivElement>(null);
-  const display = useFlip(frame, pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null, faceNow);
+  const display = useFlip(frame, pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null, angle, faceNow);
   const backFace = backFaceProps(display, undefined, { width: '100%', height: '100%' });
 
   return (
