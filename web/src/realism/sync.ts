@@ -22,8 +22,7 @@ import * as actions from '../actions';
 import { TABLE } from '../view';
 import { MAX_PROPS, PROPS } from './catalog';
 
-/** off: the plain table. snacks: props only. full: cards join in. */
-export type Mode = 'off' | 'snacks' | 'full';
+export type Mode = 'off' | 'on';
 
 /** Moving freely / come to rest / in somebody's hand. */
 export const MOVING = 0;
@@ -64,6 +63,7 @@ type Msg =
   | { k: 'mode'; mode: Mode; ts: number }
   | { k: 'props'; p: unknown[][] }
   | { k: 'gone'; ids: string[] }
+  | { k: 'puff'; id: string }
   | { k: 'cut'; cut: Cut }
   | { k: 'sand' }
   | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[] }
@@ -112,6 +112,7 @@ let gone = new Set<string>();
 export const engineHooks: {
   props?: (ids: string[]) => void;
   gone?: (ids: string[]) => void;
+  puff?: (id: string) => void;
   dry?: () => void;
   fling?: (f: Fling, mine: boolean) => void;
 } = {};
@@ -204,6 +205,12 @@ export function removeProps(ids: string[]): void {
   send({ k: 'gone', ids });
 }
 
+/** Somebody took a hit (or flicked the lighter): just for show. */
+export function sendPuff(id: string): void {
+  engineHooks.puff?.(id);
+  send({ k: 'puff', id });
+}
+
 // --- table and cards --------------------------------------------------------
 
 /** Anything whose middle is past the edge of the wood is on the floor. */
@@ -216,7 +223,7 @@ export function setMode(mode: Mode): void {
   useRealism.setState({ mode, modeTs: ts, knife: false });
   send({ k: 'mode', mode, ts });
   actions.logNote(
-    mode === 'off' ? 'turned realistic mode off' : `turned on realistic mode${mode === 'snacks' ? ' (props only)' : ''}`
+    mode === 'off' ? 'turned realistic mode off' : 'turned on realistic mode'
   );
 }
 
@@ -261,7 +268,7 @@ function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
 
 export function stain(what: 'wet' | 'dust' | 'clean', guids: string[]): void {
   const { stains, mode } = useRealism.getState();
-  if (mode !== 'full') return;
+  if (mode === 'off') return;
   const fresh = guids.filter((g) => (what === 'clean' ? stains[g] : !stains[g]?.[what]));
   if (!fresh.length) return;
   applyStain(what, fresh);
@@ -325,8 +332,8 @@ function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
 }
 
 function takeMode(mode: Mode, ts: number): void {
-  if (!['off', 'snacks', 'full'].includes(mode) || !(ts > useRealism.getState().modeTs)) return;
-  useRealism.setState({ mode, modeTs: ts, ...(mode === 'full' ? {} : { knife: false }) });
+  if (!['off', 'on'].includes(mode) || !(ts > useRealism.getState().modeTs)) return;
+  useRealism.setState({ mode, modeTs: ts, ...(mode === 'on' ? {} : { knife: false }) });
 }
 
 let room = '';
@@ -399,6 +406,9 @@ fxHooks.receive = (ev) => {
       break;
     case 'gone':
       if (Array.isArray(m.ids)) dropProps(m.ids);
+      break;
+    case 'puff':
+      if (typeof m.id === 'string') engineHooks.puff?.(m.id);
       break;
     case 'cut':
       if (validCut(m.cut)) addCut(m.cut);

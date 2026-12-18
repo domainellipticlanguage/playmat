@@ -105,7 +105,7 @@ export function CarvedTable() {
 
 /** CSS classes for what has befallen a card: ' soaked', ' dusty', ' on-floor'. */
 export function useCardMishaps(card: CardState): string {
-  const full = useRealism((s) => s.mode === 'full' && !s.unavailable);
+  const full = useRealism((s) => s.mode === 'on' && !s.unavailable);
   const stains = useRealism((s) => s.stains[card.guid]);
   const hidden = useGame((s) => s.prefs.hideRealism);
   if (!full || hidden) return '';

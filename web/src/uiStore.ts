@@ -44,6 +44,8 @@ export interface CtxMenuItem {
   label: string;
   action?: () => void;
   sep?: boolean;
+  /** Stay open after a click, for things you'd do several times running. */
+  keepOpen?: boolean;
   /** Flyout submenu (one level deep), Archidekt-style. */
   children?: CtxMenuItem[];
 }

@@ -3,7 +3,7 @@ import type { CtxMenuItem } from '../uiStore';
 import { useGame } from '../store';
 import { TABLE, liveView, screenToWorld, viewRotation } from '../view';
 import { PROPS } from './catalog';
-import { clearTable, dryEverything, sandTable, setMode, spawn, useRealism, type Mode } from './sync';
+import { clearTable, dryEverything, sandTable, setMode, spawn, useRealism } from './sync';
 
 type Spot = { x: number; y: number };
 
@@ -30,7 +30,7 @@ function throwDie(kind: string): void {
 const put = (group: string, at?: Spot): CtxMenuItem[] =>
   Object.entries(PROPS)
     .filter(([, p]) => p.group === group)
-    .map(([kind, p]) => ({ label: p.label, action: () => spawn(kind, at ? inside(at) : nearMiddle()) }));
+    .map(([kind, p]) => ({ label: p.label, keepOpen: true, action: () => spawn(kind, at ? inside(at) : nearMiddle()) }));
 
 const running = () => {
   const { mode, unavailable } = useRealism.getState();
@@ -42,6 +42,7 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
   if (!running()) return [];
   return [
     { label: 'Put a drink here', children: put('drink', at) },
+    { label: 'Put a smokeable here', children: put('smoke', at) },
     { label: 'Put a snack here', children: [...put('food', at), ...put('tool', at)] },
   ];
 }
@@ -49,17 +50,16 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
 /** The topbar's snack menu. */
 export function snackItems(): CtxMenuItem[] {
   if (!running()) return [];
-  const { mode, knife, cuts } = useRealism.getState();
+  const { knife, cuts } = useRealism.getState();
   return [
     { label: 'Drinks', children: put('drink') },
     { label: 'Snacks', children: put('food') },
-    { label: '🎲 Throw a d6', action: () => throwDie('d6') },
-    { label: '🎲 Throw a d20', action: () => throwDie('d20') },
+    { label: 'Smokeables', children: put('smoke') },
+    { label: '🎲 Throw a d6', keepOpen: true, action: () => throwDie('d6') },
+    { label: '🎲 Throw a d20', keepOpen: true, action: () => throwDie('d20') },
     { sep: true, label: '' },
     ...put('tool'),
-    ...(mode === 'full'
-      ? [{ label: knife ? '🔪 Put the knife away' : '🔪 Carve the table', action: () => useRealism.setState({ knife: !knife }) }]
-      : []),
+    { label: knife ? '🔪 Put the knife away' : '🔪 Carve the table', action: () => useRealism.setState({ knife: !knife }) },
     { sep: true, label: '' },
     { label: 'Mop up spills', action: dryEverything },
     ...(cuts.length ? [{ label: 'Sand out the carvings', action: sandTable }] : []),
@@ -67,19 +67,14 @@ export function snackItems(): CtxMenuItem[] {
   ];
 }
 
-/** Game ▾ → Realistic mode. */
-export function realismModeItem(): CtxMenuItem {
-  const { mode: now, unavailable } = useRealism.getState();
-  const choice = (mode: Mode, label: string) => ({ label: `${now === mode ? '✓ ' : ''}${label}`, action: () => setMode(mode) });
-  return {
-    label: 'Realistic mode',
-    children: [
-      ...(unavailable && now !== 'off'
-        ? [{ label: `Show it again (hidden: ${unavailable})`, action: () => useRealism.setState({ unavailable: null }) }]
-        : []),
-      choice('off', 'Off'),
-      choice('snacks', 'Props only — cards stay out of it'),
-      choice('full', 'Full — cards get wet, and can be thrown'),
-    ],
-  };
+/** Game ▾ → Realistic mode: on or off, for the whole table. */
+export function realismModeItems(): CtxMenuItem[] {
+  const { mode, unavailable } = useRealism.getState();
+  const on = mode === 'on';
+  return [
+    { label: `${on ? '✓ ' : ''}Realistic mode`, action: () => setMode(on ? 'off' : 'on') },
+    ...(on && unavailable
+      ? [{ label: `Show realistic mode again (hidden: ${unavailable})`, action: () => useRealism.setState({ unavailable: null }) }]
+      : []),
+  ];
 }

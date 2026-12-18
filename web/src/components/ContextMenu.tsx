@@ -43,7 +43,7 @@ export function ContextMenuHost() {
                   key={j}
                   className="item"
                   onClick={() => {
-                    close();
+                    if (!c.keepOpen) close();
                     c.action?.();
                   }}
                 >
@@ -57,7 +57,7 @@ export function ContextMenuHost() {
             key={i}
             className="item"
             onClick={() => {
-              close();
+              if (!item.keepOpen) close();
               item.action?.();
             }}
           >

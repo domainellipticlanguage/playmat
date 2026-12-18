@@ -19,10 +19,10 @@ import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { LIQUIDS, PROPS } from './catalog';
 import { Fluid } from './fluid';
-import { buildModel, disposeModel, type Model } from './models';
+import { NAPKIN_CELLS, buildModel, disposeModel, type Model } from './models';
 import { carveLive } from './carve';
 import {
-  HELD, MOVING, RESTING, TAB, cutTable, engineHooks, props, removeProps, sendProps, stain, useRealism,
+  HELD, MOVING, RESTING, TAB, cutTable, engineHooks, props, removeProps, sendProps, sendPuff, stain, useRealism,
   type Fling, type PropRec,
 } from './sync';
 
@@ -46,6 +46,10 @@ interface Prop {
   /** Final pose still to be repeated (the channel may drop one). */
   echoAt: number;
   stillFor: number;
+  /** Where it last was when it last went anywhere, and how long ago. */
+  post: { p: THREE.Vector3; for: number };
+  /** Napkins: wet underneath until about this time. */
+  soakingUntil: number;
   /** Dice: in the middle of a roll worth announcing. */
   rolling: boolean;
   slosh: { x: number; y: number; vx: number; vy: number; lastV: THREE.Vector3 };
@@ -60,8 +64,17 @@ interface Hold {
   /** Where the pointer is, viewport-local. */
   at: { x: number; y: number };
   start: { x: number; y: number };
+  /** Where on the prop my hand is, from its origin. */
+  grip: THREE.Vector3;
+  /** 0: held high enough to control. 1: by the bottom, so it's top-heavy. */
+  low: number;
+  /** How high off the table the hand started. */
+  z: number;
+  /** From the pointer's ray to the hand. */
   offset: THREE.Vector3;
-  yaw: number;
+  /** The hand's last velocity, and its smoothed acceleration. */
+  v: THREE.Vector3;
+  a: THREE.Vector3;
   tilt: number;
   tipping: number;
   moved: boolean;
@@ -83,6 +96,20 @@ const closeCardMenus = () => document.dispatchEvent(new PointerEvent('pointerdow
 const tmpV = new THREE.Vector3();
 const tmpQ = new THREE.Quaternion();
 const UP = new THREE.Vector3(0, 0, 1);
+
+/** A soft white blob, for smoke. */
+function softDot(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const fade = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  fade.addColorStop(0, 'rgba(255,255,255,1)');
+  fade.addColorStop(0.5, 'rgba(255,255,255,0.45)');
+  fade.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = fade;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
 
 export class Engine {
   private readonly r: THREE.WebGLRenderer;
@@ -112,6 +139,9 @@ export class Engine {
   private spilledUntil = 0;
   private lastWetCheck = 0;
   private lastMop = 0;
+  private lastSoak = 0;
+  private puffs: { sprite: THREE.Sprite; born: number; life: number; v: THREE.Vector3; flame: boolean }[] = [];
+  private readonly haze = softDot();
   private dustyUntil = 0;
   private quality = 2;
   private running = false;
@@ -197,6 +227,10 @@ export class Engine {
 
     engineHooks.props = (ids) => ids.forEach((id) => this.take(id));
     engineHooks.gone = (ids) => ids.forEach((id) => this.drop(id));
+    engineHooks.puff = (id) => {
+      const e = this.entities.get(id);
+      if (e && PROPS[e.rec.kind].puff) this.puff(e);
+    };
     engineHooks.dry = () => {
       this.fluid?.clear();
       this.drops = [];
@@ -204,7 +238,7 @@ export class Engine {
     };
     engineHooks.fling = (f, mine) => this.fling(f, mine);
     this.cleanup.push(() => {
-      engineHooks.props = engineHooks.gone = engineHooks.dry = engineHooks.fling = undefined;
+      engineHooks.props = engineHooks.gone = engineHooks.puff = engineHooks.dry = engineHooks.fling = undefined;
     });
     this.cleanup.push(useRealism.subscribe((s, was) => {
       if (s.cuts !== was.cuts) this.fluid?.setCuts(s.cuts);
@@ -308,7 +342,8 @@ export class Engine {
         this.world.createCollider(RAPIER.ColliderDesc.ball(Math.min(r, 0.34)).setTranslation(0, 0, z).setDensity(260), body);
       }
       e = {
-        rec, model, body, heard: performance.now(), sent: 0, echoAt: 0, stillFor: 0,
+        rec, model, body, heard: performance.now(), sent: 0, echoAt: 0, stillFor: 0, soakingUntil: 0,
+        post: { p: new THREE.Vector3(...rec.p), for: 0 },
         rolling: mine && !!model.faces,
         slosh: { x: 0, y: 0, vx: 0, vy: 0, lastV: new THREE.Vector3() },
         pourDebt: 0,
@@ -316,7 +351,7 @@ export class Engine {
       };
       if (mine && model.faces) this.tumble(e, 1);
       // Things are set down, not dropped. (Dice are dropped.)
-      else if (mine && rec.n === 1) body.setTranslation({ x: rec.p[0], y: rec.p[1], z: model.half + 0.5 }, true);
+      else if (mine && rec.n === 1) body.setTranslation(this.placeFor(rec.p, model), true);
       this.entities.set(id, e);
       this.scene.add(model.object);
     } else {
@@ -332,6 +367,42 @@ export class Engine {
       }
     }
     this.wake();
+  }
+
+  /**
+   * Where a new prop goes when asked for at `at`. A glass is set down in the
+   * nearest clear spot, since dropped on something it would only fall over.
+   * A snack goes on top of whatever is there, so seconds make a pile.
+   */
+  private placeFor(at: readonly [number, number, number], model: Model): { x: number; y: number; z: number } {
+    // How far it reaches across the table, as opposed to in any direction.
+    const reach = (m: Model, upright: boolean) => (m.vessel && upright ? Math.sqrt(m.radius ** 2 - m.half ** 2) + 0.3 : m.radius);
+    const there = [...this.entities.values()].flatMap((e) => {
+      const p = e.body.translation();
+      const q = e.body.rotation();
+      return p.z < 0 ? [] : [{ p, e, r: reach(e.model, 1 - 2 * (q.x ** 2 + q.y ** 2) > 0.9) }];
+    });
+    const mine = reach(model, true);
+    const under = (x: number, y: number) => there.filter((o) => Math.hypot(o.p.x - x, o.p.y - y) < o.r + mine);
+    const z = model.half + 0.5;
+    const [x, y] = at;
+    if (!under(x, y).length) return { x, y, z };
+
+    if (model.vessel) {
+      const edge = TABLE / 100 - 1.5;
+      for (let ring = 1; ring <= 12; ring++) {
+        for (let i = 0; i < ring * 6; i++) {
+          const a = (i / (ring * 6)) * Math.PI * 2;
+          const nx = x + Math.cos(a) * ring * 0.8;
+          const ny = y + Math.sin(a) * ring * 0.8;
+          if (nx > 1.5 && nx < edge && -ny > 1.5 && -ny < edge && !under(nx, ny).length) return { x: nx, y: ny, z };
+        }
+      }
+    }
+    // Not dead center on the last one, or they'd stack like coins.
+    const px = x + (Math.random() - 0.5) * 0.8;
+    const py = y + (Math.random() - 0.5) * 0.8;
+    return { x: px, y: py, z: Math.max(z, ...under(px, py).map((o) => o.p.z + o.e.model.half + model.half + 0.2)) };
   }
 
   private drop(id: string): void {
@@ -377,10 +448,10 @@ export class Engine {
    * colliding, and sinks through the table.)
    */
   private still(e: Prop): boolean {
-    if (e.rec.state !== RESTING) return e.body.isSleeping() || e.stillFor >= 0.35;
+    if (e.rec.state !== RESTING) return e.body.isSleeping() || e.stillFor >= 0.35 || (!e.model.faces && e.post.for > 1.2);
     // Once announced, it's at rest until it has visibly gone somewhere.
     const p = e.body.translation();
-    return Math.hypot(p.x - e.rec.p[0], p.y - e.rec.p[1], p.z - e.rec.p[2]) < 0.06;
+    return Math.hypot(p.x - e.rec.p[0], p.y - e.rec.p[1], p.z - e.rec.p[2]) < 0.15;
   }
 
   private tumble(e: Prop, k: number): void {
@@ -401,6 +472,13 @@ export class Engine {
         if (speed > 0.4 || this.hold?.prop === e) this.claimAround(e.body.translation(), e.model.radius + speed * 0.05 + 0.1, e);
         const w = e.body.angvel();
         e.stillFor = speed < 0.6 && Math.hypot(w.x, w.y, w.z) < 0.5 && this.hold?.prop !== e ? e.stillFor + dt : 0;
+        // The bottom of a heap can quiver forever without going anywhere.
+        const at = e.body.translation();
+        e.post.for += dt;
+        if (this.hold?.prop === e || Math.hypot(at.x - e.post.p.x, at.y - e.post.p.y, at.z - e.post.p.z) > 0.12) {
+          e.post.p.set(at.x, at.y, at.z);
+          e.post.for = 0;
+        }
       } else {
         const { p, q, v, state } = e.rec;
         // Guess ahead a little while it moves; ease onto the guess.
@@ -630,7 +708,6 @@ export class Engine {
 
   private landDrops(now: number): void {
     if (!this.drops.length) return;
-    const full = useRealism.getState().mode === 'full';
     this.drops = this.drops.filter((d) => {
       const x = d.p.x * 100;
       const y = -d.p.y * 100;
@@ -640,7 +717,7 @@ export class Engine {
       if (!on || d.p.z < -2) return false;
       const c = THREE.MathUtils.clamp;
       this.fluid?.splat({ x, y, amount: d.amount, vx: c(d.v.x / 25, -1, 1), vy: c(-d.v.y / 25, -1, 1), absorb: d.absorb });
-      if (!this.fluid && full && d.mine) this.soak((a, b) => Math.hypot(a - x, b - y) < 60);
+      if (!this.fluid && d.mine) this.soak((a, b) => Math.hypot(a - x, b - y) < 60);
       return false;
     });
     this.busyUntil = Math.max(this.busyUntil, now + 300);
@@ -658,10 +735,9 @@ export class Engine {
 
   /** My spill, my call on which cards got wet (see sync.ts). */
   private checkCards(now: number): void {
-    if (useRealism.getState().mode !== 'full') return;
     if (this.fluid?.present && now < this.spilledUntil && now - this.lastWetCheck > 600) {
       this.lastWetCheck = now;
-      void this.fluid.sample().then((wet) => !this.dead && this.soak(wet)).catch(() => undefined);
+      void this.fluid.sample().then((at) => !this.dead && this.soak((x, y) => !!at(x, y))).catch(() => undefined);
     }
     if (now - this.lastMop > 250) {
       this.lastMop = now;
@@ -674,6 +750,88 @@ export class Engine {
         if (wiped.length) stain('clean', wiped);
       }
     }
+  }
+
+  /**
+   * Napkins take on the color of what they're lying in, vertex by vertex, and
+   * it spreads through the paper. Worked out on each screen for itself.
+   */
+  private soakNapkins(now: number): void {
+    if (!this.fluid?.present || now - this.lastSoak < 120) return;
+    const napkins = [...this.entities.values()].filter((e) => e.model.paper && Math.abs(e.shownP.z) < 1.2);
+    if (!napkins.length) return;
+    this.lastSoak = now;
+    void this.fluid.sample().then((at) => {
+      if (this.dead) return;
+      for (const e of napkins) {
+        if (!this.entities.has(e.rec.id)) continue;
+        const pos = e.model.paper!.attributes.position;
+        const color = e.model.paper!.attributes.color as THREE.BufferAttribute;
+        const c = color.array as Float32Array;
+        const old = c.slice();
+        const row = NAPKIN_CELLS + 1;
+        for (let i = 0; i < pos.count; i++) {
+          tmpV.fromBufferAttribute(pos, i).applyQuaternion(e.shownQ).add(e.shownP);
+          const wet = at(tmpV.x * 100, -tmpV.y * 100);
+          if (wet) e.soakingUntil = now + 1000;
+          const x = i % row;
+          const near = [x ? i - 1 : i, x < row - 1 ? i + 1 : i, i >= row ? i - row : i, i + row < pos.count ? i + row : i];
+          for (let k = 0; k < 3; k++) {
+            let v = old[i * 3 + k];
+            // Wicking only ever darkens: the wet spreads, the dry doesn't.
+            if (wet) v += (Math.min(v, 0.2 + 0.68 * wet[k]) - v) * 0.5;
+            const around = near.reduce((sum, j) => sum + old[j * 3 + k], 0) / 4;
+            if (now < e.soakingUntil && around < v) v += (around - v) * 0.5;
+            c[i * 3 + k] = v;
+          }
+        }
+        color.needsUpdate = true;
+        if (now < e.soakingUntil) this.wake();
+      }
+    }).catch(() => undefined);
+  }
+
+  // --- smoke ------------------------------------------------------------------
+
+  private puff(e: Prop): void {
+    const { shape } = PROPS[e.rec.kind];
+    const flame = shape === 'lighter';
+    const tip = { bong: [0, 0, e.model.half], joint: [1.55, 0, 0], bowl: [-0.95, 0, 0.5], lighter: [1.45, 0, 0] }[shape as string] ?? [0, 0, 0];
+    const from = new THREE.Vector3(...(tip as [number, number, number])).applyQuaternion(e.shownQ).add(e.shownP);
+    const now = performance.now();
+    const s = (k: number) => (Math.random() - 0.5) * k;
+    for (let i = 0; i < (flame ? 14 : 22) && this.puffs.length < 150; i++) {
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: this.haze, color: flame ? (i % 3 ? '#ff9a2e' : '#ffe27a') : '#dfe3e2', transparent: true, depthWrite: false, opacity: 0,
+        blending: flame ? THREE.AdditiveBlending : THREE.NormalBlending,
+      }));
+      sprite.position.copy(from);
+      sprite.renderOrder = 8;
+      this.scene.add(sprite);
+      this.puffs.push({
+        sprite, born: now + i * (flame ? 70 : 55), life: flame ? 320 : 2600 + Math.random() * 1600, flame,
+        v: flame ? new THREE.Vector3(s(0.5), s(0.5), 3.5) : new THREE.Vector3(s(1.6), s(1.6), 1.6 + Math.random() * 1.6).addScaledVector(this.away, 0.8),
+      });
+    }
+    this.wake();
+  }
+
+  private driftPuffs(dt: number, now: number): void {
+    this.puffs = this.puffs.filter((p) => {
+      const t = (now - p.born) / p.life;
+      if (t < 0) return true;
+      const mat = p.sprite.material;
+      if (t >= 1) {
+        this.scene.remove(p.sprite);
+        mat.dispose();
+        return false;
+      }
+      p.sprite.position.addScaledVector(p.v, dt);
+      p.v.multiplyScalar(1 - dt * 0.5);
+      p.sprite.scale.setScalar(p.flame ? 0.75 * (1 - t * 0.7) : 0.6 + t * 4);
+      mat.opacity = p.flame ? 0.9 * (1 - t) : 0.34 * Math.min(1, t * 8) * (1 - t) ** 1.3;
+      return true;
+    });
   }
 
   // --- thrown cards -------------------------------------------------------------
@@ -711,37 +869,54 @@ export class Engine {
     return ray.at((z - ray.origin.z) / ray.direction.z, new THREE.Vector3());
   }
 
-  private pick(at: { x: number; y: number }): Prop | null {
+  /** The prop under the pointer, and the point on it. */
+  private pick(at: { x: number; y: number }): { prop: Prop; point: THREE.Vector3 } | null {
     const caster = new THREE.Raycaster();
     caster.ray.copy(this.rayFrom(at));
-    let best: Prop | null = null;
+    let best: { prop: Prop; point: THREE.Vector3 } | null = null;
     let near = Infinity;
     for (const e of this.entities.values()) {
       if (caster.ray.distanceToPoint(e.shownP) > e.model.radius + 0.4) continue;
       e.model.object.updateMatrixWorld();
-      let hit = caster.intersectObject(e.model.object, true)[0]?.distance ?? Infinity;
+      const on = caster.intersectObject(e.model.object, true)[0];
+      let hit = on?.distance ?? Infinity;
       // Small things get a forgiving grab area.
       if (hit === Infinity && e.model.radius < 1.3 && caster.ray.distanceToPoint(e.shownP) < 0.75) hit = this.eye.distanceTo(e.shownP) + 1;
       if (hit < near) {
         near = hit;
-        best = e;
+        best = { prop: e, point: this.mouth(e, caster.ray) ?? on?.point ?? e.shownP.clone() };
       }
     }
     return best;
   }
 
-  private holdHeight(e: Prop): number {
-    return e.model.half + (e.model.vessel ? 1.1 : e.model.faces ? 2.2 : PROPS[e.rec.kind].shape === 'napkin' ? 0.12 : 1);
+  /** Reaching into a glass from above is holding it by the rim. */
+  private mouth(e: Prop, ray: THREE.Ray): THREE.Vector3 | null {
+    const { vessel } = e.model;
+    if (!vessel) return null;
+    const axis = UP.clone().applyQuaternion(e.shownQ);
+    const down = ray.direction.dot(axis);
+    if (down > -0.05) return null;
+    const lip = e.shownP.clone().addScaledVector(axis, vessel.zLip);
+    const p = ray.at(lip.clone().sub(ray.origin).dot(axis) / down, new THREE.Vector3());
+    return p.distanceTo(lip) < vessel.lipR ? p : null;
   }
 
-  private grab(e: Prop, ev: PointerEvent, at: { x: number; y: number }): void {
+  /** How far off the table things are carried. */
+  private lift(e: Prop): number {
+    return (e.model.vessel ? 1.1 : e.model.faces ? 2.2 : PROPS[e.rec.kind].shape === 'napkin' ? 0.12 : 1);
+  }
+
+  private grab(e: Prop, point: THREE.Vector3, ev: PointerEvent, at: { x: number; y: number }): void {
     this.claim(e);
-    const ray = this.rayFrom(at);
-    const p = e.shownP;
-    const offset = p.clone().sub(this.onPlane(ray, p.z)).setZ(0);
-    const ahead = new THREE.Vector3(1, 0, 0).applyQuaternion(e.shownQ);
+    // Dice are scooped up whole; anything else is held where it was touched.
+    const hand = e.model.faces ? e.shownP.clone() : point;
+    const grip = hand.clone().sub(e.shownP).applyQuaternion(e.shownQ.clone().invert());
     this.hold = {
-      prop: e, pointerId: ev.pointerId, at, start: at, offset, yaw: Math.atan2(ahead.y, ahead.x),
+      prop: e, pointerId: ev.pointerId, at, start: at, grip, z: hand.z,
+      low: e.model.vessel ? 1 - THREE.MathUtils.smoothstep(grip.z / e.model.half, -0.5, -0.2) : 0,
+      offset: hand.clone().sub(this.onPlane(this.rayFrom(at), hand.z)).setZ(0),
+      v: new THREE.Vector3(), a: new THREE.Vector3(),
       tilt: 0, tipping: 0, moved: false, menuTimer: null,
     };
     if (ev.pointerType !== 'mouse') {
@@ -759,23 +934,69 @@ export class Engine {
     this.wake();
   }
 
+  /**
+   * The hand pulls on the point it's holding, and the rest of the prop follows
+   * as its weight dictates. Held anywhere sensible, the wrist keeps it level
+   * (or as tipped as I ask). Held by the bottom, nothing does: pull the base
+   * out from under a bottle and over it goes.
+   */
   private steerHeld(h: Hold, dt: number): void {
     const { body, model } = h.prop;
     h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
-    const height = this.holdHeight(h.prop) + (model.vessel ? Math.min(2.5, Math.abs(h.tilt) * 2) : 0);
-    const want = this.onPlane(this.rayFrom(h.at), height).add(h.offset);
+    const low = h.tilt ? 0 : h.low;
+    const free = h.moved ? low : 0;
+
     const p = body.translation();
-    const pull = new THREE.Vector3(want.x - p.x, want.y - p.y, height - p.z).multiplyScalar(16).clampLength(0, 90);
-    body.setLinvel(pull, true);
-    if (model.faces) return;
-    // Keep it the right way up — plus however far I'm tipping it.
-    const aim = tmpQ.setFromAxisAngle(this.away, h.tilt).multiply(new THREE.Quaternion().setFromAxisAngle(UP, h.yaw));
     const r = body.rotation();
-    const err = aim.multiply(new THREE.Quaternion(r.x, r.y, r.z, r.w).invert());
-    if (err.w < 0) err.set(-err.x, -err.y, -err.z, -err.w);
-    const angle = 2 * Math.acos(Math.min(1, err.w));
-    const k = angle < 1e-4 ? 0 : (angle / Math.sin(angle / 2)) * 14;
-    body.setAngvel(tmpV.set(err.x * k, err.y * k, err.z * k).clampLength(0, 25), true);
+    const turn = new THREE.Quaternion(r.x, r.y, r.z, r.w);
+    const arm = h.grip.clone().applyQuaternion(turn);
+    const hand = new THREE.Vector3(p.x, p.y, p.z).add(arm);
+
+    // Carried clear of the table, however it's tipped. A low grip stays
+    // low, rising only as the prop goes over and needs the room.
+    const clear = model.vessel ? Math.abs(Math.cos(h.tilt)) * model.half + Math.abs(Math.sin(h.tilt)) * model.vessel.r : model.half;
+    const carried = clear + this.lift(h.prop) + arm.z;
+    const lean = UP.clone().applyQuaternion(turn).z;
+    const wide = model.vessel ? model.vessel.foot ?? model.vessel.r * 1.1 : 0;
+    const rolling = Math.abs(lean) * model.half + Math.sqrt(Math.max(0, 1 - lean * lean)) * wide + arm.z + 0.15;
+    const height = THREE.MathUtils.lerp(carried, free ? rolling : h.z, low);
+    const want = this.onPlane(this.rayFrom(h.at), height).add(h.offset);
+    const pull = want.sub(hand).multiplyScalar(16).clampLength(0, 90);
+    h.a.lerp(tmpV.copy(pull).sub(h.v).divideScalar(dt).clampLength(0, 400), 0.2);
+    h.v.copy(pull);
+    if (model.faces) {
+      body.setLinvel(pull, true);
+      return;
+    }
+
+    const was = body.angvel();
+    const w = new THREE.Vector3(was.x, was.y, was.z);
+    // The wrist: a stiff spring toward upright. Which way it faces is free.
+    const up = UP.clone().applyQuaternion(turn);
+    const aim = UP.clone().applyAxisAngle(this.away, h.tilt);
+    const err = up.clone().cross(aim);
+    const sin = err.length();
+    if (sin < 1e-4) err.copy(this.away).multiplyScalar(up.dot(aim) < 0 ? Math.PI : 0);
+    else err.multiplyScalar(Math.atan2(sin, up.dot(aim)) / sin);
+    const held = 1 - free;
+    w.x += (err.x * 260 - w.x * 28) * held * dt;
+    w.y += (err.y * 260 - w.y * 28) * held * dt;
+    w.z -= w.z * (5 + 4 * held) * dt;
+    // The weight: gravity and the hand's jerks, acting on the far end of the arm.
+    const inertia = arm.lengthSq() + (model.half * model.half) / 3 + 0.1;
+    const out = arm.clone().negate();
+    const swing = out.clone().cross(tmpV.set(-h.a.x, -h.a.y, -GRAVITY * 0.6)).divideScalar(inertia);
+    const trail = out.clone().cross(tmpV.copy(pull).multiplyScalar(-6).setZ(0)).z / inertia;
+    const loose = free + held * 0.04;
+    w.x += swing.x * loose * dt;
+    w.y += swing.y * loose * dt;
+    w.z += (swing.z * 0.3 + trail) * dt;
+    w.clampLength(0, 25);
+    body.setAngvel(w, true);
+    // Move the center of mass so that it's the hand that goes where it should.
+    const com = body.localCom();
+    const reach = tmpV.set(com.x, com.y, com.z).sub(h.grip).applyQuaternion(turn);
+    body.setLinvel(w.clone().cross(reach).add(pull), true);
   }
 
   private letGo(release: boolean): void {
@@ -795,7 +1016,9 @@ export class Engine {
         this.tumble(h.prop, Math.min(1.5, speed / 18));
       }
     } else if (speed < 7) {
-      // Set down, not dropped.
+      // Set down, not dropped. (Already falling over? Then it's too late.)
+      const q = body.rotation();
+      if (model.vessel && !h.tilt && 1 - 2 * (q.x ** 2 + q.y ** 2) < 0.9) return;
       body.setLinvel({ x: v.x * 0.25, y: v.y * 0.25, z: -5 }, true);
       if (Math.abs(h.tilt) < 0.25) body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     } else {
@@ -822,15 +1045,17 @@ export class Engine {
       e.rec = { ...e.rec, fill: Math.max(0, fill) };
       props.set(id, e.rec);
     });
-    const { group } = PROPS[e.rec.kind];
+    const { group, puff } = PROPS[e.rec.kind];
+    const bong = PROPS[e.rec.kind].shape === 'bong';
     useUI.getState().openCtxMenu({
       x, y,
       items: [
+        ...(puff ? [{ label: puff, keepOpen: true, action: () => sendPuff(id) }] : []),
         ...(vessel
           ? [
-              { label: 'Take a sip', action: refill(e.rec.fill - 0.15) },
-              { label: 'Chug it', action: refill(0) },
-              { label: 'Refill', action: refill(1) },
+              { label: bong ? 'Drink the bong water' : 'Take a sip', action: refill(e.rec.fill - 0.15) },
+              ...(bong ? [] : [{ label: 'Chug it', action: refill(0) }]),
+              { label: bong ? 'Fresh water' : 'Refill', action: refill(1) },
               {
                 label: 'Stand it up',
                 action: change(() => {
@@ -901,7 +1126,7 @@ export class Engine {
       closeCardMenus();
       useUI.getState().setHover(null);
       host.setPointerCapture(e.pointerId);
-      this.grab(hit, e, at);
+      this.grab(hit.prop, hit.point, e, at);
     });
     on('pointermove', (e) => {
       const at = local(e);
@@ -939,7 +1164,7 @@ export class Engine {
       if (!hit) return;
       mine(e);
       closeCardMenus();
-      this.openMenu(hit, e.clientX, e.clientY);
+      this.openMenu(hit.prop, e.clientX, e.clientY);
     });
 
     const key = (e: KeyboardEvent) => {
@@ -994,7 +1219,7 @@ export class Engine {
   }
 
   private busy(now: number): boolean {
-    if (now < this.busyUntil || this.hold || this.drops.length || this.flying.length || this.labels.length) return true;
+    if (now < this.busyUntil || this.hold || this.drops.length || this.flying.length || this.labels.length || this.puffs.length) return true;
     if (this.fluid?.present && this.fluid.lively(now)) return true;
     for (const e of this.entities.values()) if (e.rec.state !== RESTING || e.echoAt) return true;
     return false;
@@ -1021,6 +1246,8 @@ export class Engine {
       this.settle(dt, now);
       this.stepFluid(now);
       this.checkCards(now);
+      this.soakNapkins(now);
+      this.driftPuffs(dt, now);
       this.labels = this.labels.filter((l) => {
         l.sprite.position.z += dt * 0.5;
         (l.sprite.material as THREE.SpriteMaterial).opacity = Math.min(1, (l.until - now) / 600);
@@ -1051,10 +1278,10 @@ export class Engine {
     let wiping = false;
     for (const e of this.entities.values()) {
       const { x, y, z } = e.shownP;
-      if (e.model.vessel && Math.abs(z - e.model.half) < 0.12) walls.push([x * 100, -y * 100, e.model.vessel.r * 92]);
+      if (e.model.vessel && Math.abs(z - e.model.half) < 0.12) walls.push([x * 100, -y * 100, (e.model.vessel.foot ?? e.model.vessel.r) * 92]);
       if (PROPS[e.rec.kind].shape === 'napkin' && z > -0.5 && z < 1.2) {
         mops.push([x * 100, -y * 100, 165]);
-        wiping ||= e.rec.state !== RESTING;
+        wiping ||= e.rec.state !== RESTING || now < e.soakingUntil;
       }
     }
     this.fluid.step(now, walls, mops, wiping);
@@ -1095,6 +1322,8 @@ export class Engine {
     for (const f of this.cleanup) f();
     for (const e of this.entities.values()) disposeModel(e.model);
     this.entities.clear();
+    for (const p of this.puffs) p.sprite.material.dispose();
+    this.haze.dispose();
     this.fluid?.dispose();
     this.scene.environment?.dispose();
     this.world.free();

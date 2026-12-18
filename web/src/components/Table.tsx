@@ -13,7 +13,7 @@ import { ModalHost } from './Modals';
 import { ContextMenuHost } from './ContextMenu';
 import { voteMenuItem } from './TableDie';
 import { DiceOverlay, HoverPreview, LogPanel, TurnToast } from './Panels';
-import { realismModeItem, snackItems } from '../realism/menu';
+import { realismModeItems, snackItems } from '../realism/menu';
 import { useRealism } from '../realism/sync';
 import { TABLE, liveView, screenToWorld } from '../view';
 
@@ -256,7 +256,7 @@ export function Table() {
       : []),
     sep,
     { label: iHaveDeck ? 'Change deck…' : 'Choose deck…', action: () => ui.openModal({ kind: 'import' }) },
-    realismModeItem(),
+    ...realismModeItems(),
     sep,
     {
       label: 'New game…',

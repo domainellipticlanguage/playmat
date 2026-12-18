@@ -90,9 +90,8 @@ const guids = await ann.evaluate(async () => {
 
 // --- turn it on, through the menu ---
 await ann.getByRole('button', { name: 'Game ▾' }).click();
-await ann.locator('.ctx-menu .item.has-sub', { hasText: 'Realistic mode' }).hover();
-await ann.locator('.ctx-menu.sub .item', { hasText: 'Full' }).click();
-check('mode reaches the other player', await until(() => R(bob, (s) => s.useRealism.getState().mode === 'full')));
+await ann.locator('.ctx-menu .item', { hasText: 'Realistic mode' }).click();
+check('mode reaches the other player', await until(() => R(bob, (s) => s.useRealism.getState().mode === 'on')));
 check('canvas shows for both', (await until(() => bob.locator('.realism-canvas').count())) === 1 && (await ann.locator('.realism-canvas').count()) === 1);
 await ann.waitForTimeout(2500);
 
@@ -153,6 +152,21 @@ check('…and shows as on the floor', (await bob.locator('[data-guid=tokB].on-fl
 await ann.keyboard.press('Control+z');
 check('…and undo brings it back', await until(() => bob.evaluate((x) => window.__game.getState().cards.tokB.x === x, before.x)));
 
+// --- a light flick slides a little ---
+await ann.waitForTimeout(400);
+await ann.mouse.move(at.x, at.y);
+await ann.mouse.down();
+for (let i = 1; i <= 8; i++) {
+  await ann.mouse.move(at.x + i * 9, at.y);
+  await ann.waitForTimeout(14);
+}
+await ann.mouse.up();
+await ann.waitForTimeout(900);
+const slid = (await ann.evaluate(() => window.__game.getState().cards.tokB.x)) - before.x;
+const dragged = 72 / ((await toScreen(ann, 1000, 0)).x - (await toScreen(ann, 0, 0)).x) * 1000;
+check('a light flick carries a card a little further', slid > dragged + 30 && slid < dragged + 900, [dragged, slid]);
+await ann.keyboard.press('Control+z');
+
 // --- an ordinary drop stays put ---
 await ann.waitForTimeout(400);
 await ann.mouse.move(at.x, at.y);
@@ -188,6 +202,51 @@ const rolled = await until(() => bob.evaluate(() => window.__game.getState().log
 check('a thrown d20 is read out to everyone', !!rolled, rolled);
 console.log(`    “${rolled}”`);
 await shot(ann, '4-all');
+
+// --- spam pretzels and beer ---
+const had = (await propsOf(ann)).length;
+await ann.getByRole('button', { name: '🍺 ▾' }).click();
+await ann.locator('.ctx-menu .item.has-sub', { hasText: 'Snacks' }).hover();
+for (let i = 0; i < 6; i++) await ann.locator('.ctx-menu.sub .item', { hasText: 'Pretzel' }).click();
+check('the snack menu stays open for seconds', (await propsOf(ann)).length === had + 6, (await propsOf(ann)).length - had);
+await ann.keyboard.press('Escape');
+check('…and Escape closes it', (await ann.locator('.ctx-menu').count()) === 0);
+// All on one spot, as from the table's right-click menu.
+for (let i = 0; i < 4; i++) {
+  await R(ann, (sync) => { sync.spawn('pretzel', { x: 1900, y: 1900 }); sync.spawn('can', { x: 450, y: 450 }); });
+  await ann.waitForTimeout(60);
+}
+const pile = async () => (await propsOf(ann)).slice(had).map((p) => [p.kind, p.state, p.fill, p.p]);
+check('spammed props come to rest on the table', await until(async () => (await pile()).every((p) => p[1] === 1 && p[3][2] > 0.04), 25_000), await pile());
+check('spammed beers are all still full', (await pile()).every((p) => p[0] !== 'can' || p[2] > 0.9), await pile());
+
+// --- by the neck it stays up; pulled along by the base, it goes over ---
+await R(ann, (s) => s.removeProps([...s.props.keys()]));
+for (const [where, frac] of [['neck', 0.85], ['base', -0.8]]) {
+  await R(ann, (s) => s.spawn('lager', { x: 1200, y: 1000 }));
+  await ann.waitForTimeout(2500);
+  const b = (await propsOf(ann)).find((p) => p.kind === 'lager');
+  // Where that point of the glass is on screen: the eye is at (12, -29, 42).
+  const k = 42 / (42 - 3.8 * (1 + frac));
+  const q = await toScreen(ann, (12 + (b.p[0] - 12) * k) * 100, -(-29 + (b.p[1] - (frac < 0 ? 1.1 : 0.3) + 29) * k) * 100);
+  await ann.mouse.move(q.x, q.y);
+  await ann.mouse.down();
+  await ann.mouse.move(q.x + 100, q.y - 10, { steps: 10 });
+  await ann.waitForTimeout(1500);
+  await ann.mouse.up();
+  await ann.waitForTimeout(2000);
+  const after = (await propsOf(ann)).find((p) => p.id === b.id);
+  check(`a bottle dragged by the ${where} ${frac > 0 ? 'stays full' : 'spills'}`, after && (frac > 0 ? after.fill > 0.95 : after.fill < 0.9), after);
+  await R(ann, (s) => s.removeProps([...s.props.keys()]));
+}
+
+// --- smokeables ---
+for (const [i, kind] of ['bong', 'joint', 'bowl', 'lighter', 'grinder', 'bud'].entries()) await R(ann, (s, v, g, a) => s.spawn(a[0], { x: a[1], y: 1000 }), [kind, 400 + i * 320]);
+await R(ann, (s) => s.spawn('ipa', { x: 1200, y: 1500 }));
+check('smokeables settle', await until(async () => { const p = await propsOf(bob); return p.length === 7 && p.every((x) => x.state === 1 && x.p[2] > 0.04); }, 25_000), (await propsOf(bob)).map((p) => [p.kind, p.state, p.p]));
+await R(ann, (s) => [...s.props.values()].filter((p) => ['bong', 'lighter'].includes(p.kind)).forEach((p) => s.sendPuff(p.id)));
+await ann.waitForTimeout(600);
+await shot(bob, '5-smoke-bob');
 
 // --- Bob grabs Ann's bottle ---
 const bottle = (await propsOf(bob)).find((p) => p.kind === 'ipa');

@@ -1,6 +1,7 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
-export type Shape = 'bottle' | 'can' | 'pint' | 'stein' | 'wine' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd20';
+export type Shape = 'bottle' | 'can' | 'pint' | 'stein' | 'wine' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd20'
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'grinder' | 'bud';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -17,6 +18,7 @@ export const LIQUIDS = {
   red: { absorb: [0.35, 1.5, 2.4], body: '#8e2f10', foam: '#f3dcbc' },
   stout: { absorb: [1.7, 2.3, 2.8], body: '#1c0d06', foam: '#d9b98c' },
   wine: { absorb: [0.55, 2.6, 1.9], body: '#5c0a1e', foam: null },
+  bongwater: { absorb: [0.55, 0.42, 1.1], body: '#8d9158', foam: null },
 } satisfies Record<string, Liquid>;
 
 export interface PropKind {
@@ -29,7 +31,9 @@ export interface PropKind {
   /** Printed on the bottle or can. */
   brand?: [string, string];
   glass?: string;
-  group: 'drink' | 'food' | 'dice' | 'tool';
+  group: 'drink' | 'food' | 'smoke' | 'dice' | 'tool';
+  /** Its menu's way of using it: smoke, or a lighter's flame. */
+  puff?: string;
 }
 
 export const PROPS: Record<string, PropKind> = {
@@ -44,6 +48,12 @@ export const PROPS: Record<string, PropKind> = {
   cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food' },
   chip: { label: '🥔 Potato chip', noun: 'a chip', shape: 'chip', group: 'food' },
   pizza: { label: '🍕 Slice of pizza', noun: 'a slice of pizza', shape: 'pizza', group: 'food' },
+  joint: { label: '🚬 Joint', noun: 'a joint', shape: 'joint', group: 'smoke', puff: 'Take a hit' },
+  bong: { label: '🫧 Bong', noun: 'the bong', shape: 'bong', liquid: 'bongwater', group: 'smoke', puff: 'Take a hit' },
+  bowl: { label: '🥣 Bowl', noun: 'a bowl', shape: 'bowl', group: 'smoke', puff: 'Take a hit' },
+  lighter: { label: '🔥 Lighter', noun: 'a lighter', shape: 'lighter', group: 'smoke', puff: 'Flick it' },
+  grinder: { label: '⚙️ Grinder', noun: 'a grinder', shape: 'grinder', group: 'smoke' },
+  bud: { label: '🌿 Loose bud', noun: 'some bud', shape: 'bud', group: 'smoke' },
   d6: { label: '🎲 d6', noun: 'a d6', shape: 'd6', group: 'dice' },
   d20: { label: '🎲 d20', noun: 'a d20', shape: 'd20', group: 'dice' },
   napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool' },

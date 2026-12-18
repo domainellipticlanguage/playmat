@@ -1,6 +1,6 @@
 /**
- * Throwing cards: let go of a card while it's moving fast and it slides on,
- * off the table if you really mean it.
+ * Cards have momentum: let go of one while it's moving and it slides on, a
+ * little from a nudge, off the table if you really mean it.
  *
  * As far as the game goes it's an ordinary move to wherever the card ends up,
  * published once — undo, control changes and late joiners all just work. Only
@@ -9,16 +9,17 @@
 import { REACH, TABLE, liveView, screenToWorld } from '../view';
 import { sendFling, useRealism } from './sync';
 
-/** Table units/s at release. An ordinary drop, even a brisk one, is far below. */
-const THROW_SPEED = 3200;
+/** Table units/s at release, and units/s² lost to the table. */
 const MAX_SPEED = 10_500;
-const FRICTION = 12_000;
+const FRICTION = 7000;
+/** Slides shorter than this would only make careful placing imprecise. */
+const MIN_SLIDE = 30;
 
 let trail: { x: number; y: number; t: number }[] = [];
 window.addEventListener(
   'pointermove',
   (e) => {
-    if (useRealism.getState().mode !== 'full' || !e.buttons) return;
+    if (useRealism.getState().mode === 'off' || !e.buttons) return;
     trail.push({ x: e.clientX, y: e.clientY, t: performance.now() });
     if (trail.length > 24) trail = trail.slice(-12);
   },
@@ -27,7 +28,7 @@ window.addEventListener(
 
 export function throwCards<T extends { guid: string; x: number; y: number }>(moves: T[]): T[] {
   const { mode, unavailable } = useRealism.getState();
-  if (mode !== 'full' || unavailable) return moves;
+  if (mode === 'off' || unavailable) return moves;
   const now = performance.now();
   const recent = trail.filter((p) => now - p.t < 90);
   trail = [];
@@ -35,13 +36,13 @@ export function throwCards<T extends { guid: string; x: number; y: number }>(mov
   const a = recent[0];
   const b = recent[recent.length - 1];
   // Stopped before letting go: that's a placement.
-  if (b.t - a.t < 8 || now - b.t > 45) return moves;
+  if (b.t - a.t < 8 || now - b.t > 60) return moves;
   const from = screenToWorld(liveView.current, a.x, a.y);
   const to = screenToWorld(liveView.current, b.x, b.y);
   const vx = ((to.x - from.x) / (b.t - a.t)) * 1000;
   const vy = ((to.y - from.y) / (b.t - a.t)) * 1000;
   const speed = Math.hypot(vx, vy);
-  if (speed < THROW_SPEED) return moves;
+  if (!speed) return moves;
 
   const d = Math.min(speed, MAX_SPEED) ** 2 / (2 * FRICTION);
   const lead = moves[0];
@@ -52,10 +53,10 @@ export function throwCards<T extends { guid: string; x: number; y: number }>(mov
   const dx = c + out.x * k - lead.x;
   const dy = c + out.y * k - lead.y;
   const run = Math.hypot(dx, dy);
-  if (run < 40) return moves;
+  if (run < MIN_SLIDE) return moves;
   const ms = Math.sqrt((2 * run) / FRICTION) * 1000;
   // Whole turns only: the game has no such thing as a crooked card.
-  const spin = Math.sign(vx || 1) * 360 * Math.max(1, Math.round(run / 900));
+  const spin = Math.sign(vx || 1) * 360 * Math.round(run / 900);
   setTimeout(() => sendFling({ guids: moves.map((m) => m.guid), dx, dy, ms, spin }));
   return moves.map((m) => ({ ...m, x: m.x + dx, y: m.y + dy }));
 }

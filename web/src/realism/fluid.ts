@@ -7,6 +7,7 @@
  *  - a dry surface resists being wetted, so a puddle stops with a rounded,
  *    irregular edge instead of thinning out to nothing;
  *  - glasses standing in the way are walls;
+ *  - napkins draw it in from around them, and soak it up;
  *  - knife scratches are channels, so beer runs along whatever you carved;
  *  - each drink tints what's under it by absorbing light with depth, and
  *    drinks mix.
@@ -36,13 +37,22 @@ const QUAD = `varying vec2 uv_; void main() { uv_ = position.xy * 0.5 + 0.5; gl_
 /** Shared by the passes: bed height, with walls where glasses stand. */
 const GROUND = `
   uniform sampler2D depth, bed; uniform vec2 px; uniform vec3 walls[${MAX_DISCS}]; uniform int nWalls;
+  uniform vec3 mops[4]; uniform int nMops;
+  float napkin(vec2 p) {
+    float on = 0.0;
+    for (int i = 0; i < 4; i++) {
+      if (i >= nMops) break;
+      on = max(on, 1.0 - smoothstep(mops[i].z * 0.8, mops[i].z, distance(p, mops[i].xy)));
+    }
+    return on;
+  }
   bool onTable(vec2 p) { return all(greaterThan(p, vec2(${EDGE.toFixed(4)}))) && all(lessThan(p, vec2(${(1 - EDGE).toFixed(4)}))); }
   float ground(vec2 p) {
     for (int i = 0; i < ${MAX_DISCS}; i++) {
       if (i >= nWalls) break;
       if (distance(p, walls[i].xy) < walls[i].z) return 50.0;
     }
-    return -1.6 * texture2D(bed, p).r;
+    return -1.6 * texture2D(bed, p).r - 1.5 * napkin(p);
   }
 `;
 
@@ -80,7 +90,6 @@ const FLOW = `
 
 const MOVE = `
   precision highp float; varying vec2 uv_; uniform sampler2D flow; uniform float dry;
-  uniform vec3 mops[4]; uniform int nMops;
   ${GROUND}
   vec4 from(vec2 q, int side) {
     vec4 f = texture2D(flow, q);
@@ -98,10 +107,7 @@ const MOVE = `
     s += from(uv_ - vec2(px.x, 0.0), 0) + from(uv_ + vec2(px.x, 0.0), 1)
        + from(uv_ - vec2(0.0, px.y), 2) + from(uv_ + vec2(0.0, px.y), 3);
     float keep = s.r > 0.0 ? max(0.0, s.r - dry) / s.r : 0.0;
-    for (int i = 0; i < 4; i++) {
-      if (i >= nMops) break;
-      keep *= 1.0 - 0.09 * (1.0 - smoothstep(mops[i].z * 0.75, mops[i].z, distance(uv_, mops[i].xy)));
-    }
+    keep *= 1.0 - 0.035 * napkin(uv_);
     s *= keep;
     gl_FragColor = s.r < 0.002 ? vec4(0.0) : min(s, vec4(60.0));
   }`;
@@ -186,6 +192,7 @@ export class Fluid {
       px: { value: new THREE.Vector2(1 / size, 1 / size) },
       bed: { value: this.bed }, walls: { value: walls }, nWalls: { value: 0 },
       depth: { value: null }, flow: { value: null },
+      nMops: { value: 0 }, mops: { value: Array.from({ length: 4 }, () => new THREE.Vector3()) },
     };
     const pass = (fragmentShader: string, uniforms: Record<string, THREE.IUniform> = {}) =>
       new THREE.ShaderMaterial({
@@ -193,10 +200,8 @@ export class Fluid {
         depthTest: false, depthWrite: false, blending: THREE.NoBlending,
       });
     this.flowMat = pass(FLOW);
-    this.moveMat = pass(MOVE, {
-      dry: { value: 0 }, nMops: { value: 0 }, mops: { value: Array.from({ length: 4 }, () => new THREE.Vector3()) },
-    });
-    this.probeMat = pass(`varying vec2 uv_; uniform sampler2D depth; void main() { gl_FragColor = vec4(texture2D(depth, uv_).r * 0.5); }`);
+    this.moveMat = pass(MOVE, { dry: { value: 0 } });
+    this.probeMat = pass(`varying vec2 uv_; uniform sampler2D depth; void main() { vec4 s = texture2D(depth, uv_); gl_FragColor = vec4(s.r * 0.5, exp(-s.gba / max(s.r, 0.001))); }`);
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.flowMat);
     this.quad.frustumCulled = false;
     this.scene.add(this.quad);
@@ -296,7 +301,7 @@ export class Fluid {
       for (let i = 0; i < n.value; i++) u.value[i].set(from[i][0] / TABLE, from[i][1] / TABLE, from[i][2] / TABLE);
     };
     fill(this.shared.walls, this.shared.nWalls, walls);
-    fill(this.moveMat.uniforms.mops, this.moveMat.uniforms.nMops, mops);
+    fill(this.shared.mops, this.shared.nMops, mops);
 
     const before = this.r.getRenderTarget();
     const auto = this.r.autoClear;
@@ -351,8 +356,11 @@ export class Fluid {
     this.mesh.visible = true;
   }
 
-  /** Where it's wet: a coarse grid of 0–255 depths, read without stalling. */
-  async sample(): Promise<(x: number, y: number) => boolean> {
+  /**
+   * What's lying where, read back without stalling: asked about a spot, gives
+   * the color light comes through it, or null where it's dry.
+   */
+  async sample(): Promise<(x: number, y: number) => [number, number, number] | null> {
     const n = this.probe.width;
     const before = this.r.getRenderTarget();
     this.shared.depth.value = this.depth[0].texture;
@@ -363,7 +371,9 @@ export class Fluid {
     return (x, y) => {
       const i = Math.floor((x / TABLE) * n);
       const j = Math.floor((y / TABLE) * n);
-      return i >= 0 && j >= 0 && i < n && j < n && px[(j * n + i) * 4] > 25;
+      if (i < 0 || j < 0 || i >= n || j >= n) return null;
+      const at = (j * n + i) * 4;
+      return px[at] > 25 ? [px[at + 1] / 255, px[at + 2] / 255, px[at + 3] / 255] : null;
     };
   }
 
