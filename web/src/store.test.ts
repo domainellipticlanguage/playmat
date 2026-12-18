@@ -724,6 +724,17 @@ describe('undo/redo', () => {
     expect(lib().length + hand().length).toBe(20);
   });
 
+  it('a token of a real card is a token: it ceases to exist off the battlefield', () => {
+    actions.importDeck(mkPool(5));
+    const before = new Set(Object.keys(useGame.getState().pool));
+    actions.createTokenOf({ guid: 'x', ownerId: ME, sf: { id: 'bear', name: 'Grizzly Bears', layout: 'normal', faces: [{ name: 'Grizzly Bears', img: 'bear.jpg', type: 'Creature — Bear', power: '2', toughness: '2' }] } }, { x: 5, y: 6 });
+    const tok = Object.values(useGame.getState().pool).find((p) => !before.has(p.guid))!;
+    expect(tok.isToken).toBe(true);
+    expect(tok.custom).toMatchObject({ name: 'Grizzly Bears', typeLine: 'Token Creature — Bear', power: '2' });
+    actions.moveCard(tok.guid, { zone: 'graveyard' });
+    expect(useGame.getState().cards[tok.guid]).toBeUndefined();
+  });
+
   it('a card from outside survives choosing a deck after it', () => {
     actions.bringCard({ guid: 'wish', ownerId: ME }, { x: 5, y: 6 });
     actions.importDeck(mkPool(20));

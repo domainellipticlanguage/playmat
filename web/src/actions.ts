@@ -1050,6 +1050,12 @@ const FACE_DOWN_TOKEN: NonNullable<PoolCard['sf']> = {
   ],
 };
 
+/** A token that's a copy of a real card nobody has on the table ("create a
+ * token that's a copy of Lightning Greaves"), drawn as a token like any copy. */
+export function createTokenOf(card: PoolCard, at: { x: number; y: number }): void {
+  createTokens([{ guid: newGuid(), ownerId: ctx().me, isToken: true, custom: tokenDataFrom(card) }], at);
+}
+
 /** Token copy of an existing card (C-7), rendered as a crucible token face. */
 export const copyCardAsToken = undoable('copy as token', (guid: string, at: { x: number; y: number }): void => {
   const { s, me } = ctx();

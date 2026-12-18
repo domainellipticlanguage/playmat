@@ -862,7 +862,7 @@ function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: ()
       {tab !== 'custom' ? (
         <>
           {tab === 'card' ? (
-            <div className="subtle">Any real card, by name — for when something brings one in from outside the game.</div>
+            <div className="subtle">Any real card, by name — brought in from outside the game, or as a token copy.</div>
           ) : (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {QUICK_TOKENS.map((t) => (
@@ -899,6 +899,13 @@ function TokenModal({ at, onClose }: { at: { x: number; y: number }; onClose: ()
                     <>
                       <button className="small" onClick={() => bring(card, at)}>to table</button>
                       <button className="small" onClick={() => bring(card, 'hand')}>to hand</button>
+                      <button
+                        className="small"
+                        title="A token copy: gone for good when it leaves the battlefield"
+                        onClick={() => { actions.createTokenOf(toPoolCard(card, me), at); onClose(); }}
+                      >
+                        as token
+                      </button>
                     </>
                   ) : (
                     <>
