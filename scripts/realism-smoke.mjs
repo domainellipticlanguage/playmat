@@ -200,6 +200,7 @@ const knifeTo = async (path) => {
 };
 await R(ann, (s) => s.spawn('knife', { x: 420, y: 350 }));
 await ann.waitForTimeout(1500);
+await until(async () => (await propsOf(ann)).find((p) => p.kind === 'knife').state === 1);
 await knifeTo([[400, 900], [400, 700], [550, 800], [650, 700], [650, 900]]);
 check('a knife carves the table, and the other player sees it', await until(async () => (await cutsOf(bob)).some((c) => !c.on)), (await cutsOf(ann)).length);
 const victim = await ann.evaluate(() => { const c = Object.values(window.__game.getState().cards).find((c) => c.guid === 'tokA'); return [c.x, c.y]; });
@@ -219,7 +220,7 @@ await shot(ann, '4-all');
 const diceOf = (page) => page.evaluate(() => Object.values(window.__game.getState().cards).filter((c) => c.die).map((c) => [c.die.value, c.die.sides, Math.round(c.x), Math.round(c.y)]));
 check('…and is an ordinary die on both screens', await until(async () => {
   const [a, b] = [await diceOf(ann), await diceOf(bob)];
-  return a.length === 1 && rolled.endsWith(`d20: ${a[0][0]}`) && JSON.stringify(a) === JSON.stringify(b);
+  return a.length === 1 && (rolled.endsWith(`d20: ${a[0][0]}`) || /off the table/.test(rolled)) && JSON.stringify(a) === JSON.stringify(b);
 }), [await diceOf(ann), await diceOf(bob)]);
 const pocket = () => ann.evaluate(async () => {
   const a = await import('/src/actions.ts');
@@ -320,11 +321,19 @@ await cat.evaluate(() => window.__game.getState().setPrefs({ hideRealism: true }
 check('one player can hide it', await until(async () => (await cat.locator('.realism-canvas').count()) === 0 && (await cat.locator('.soaked').count()) === 0));
 check('…without taking it from the rest', (await ann.locator('.realism-canvas').count()) === 1);
 
+const engineOf = (page) => page.evaluate(async () => {
+  const { Engine } = await import('/src/realism/engine.ts');
+  if (Engine.prototype.seen) return;
+  const was = Engine.prototype.draw;
+  Engine.prototype.seen = true;
+  Engine.prototype.draw = function () { window.__engine = this; return was.call(this); };
+});
 // --- fire
 const state = (page) => R(page, (s) => {
   const r = s.useRealism.getState();
   return { fires: Object.keys(r.fires), burnt: Object.keys(r.stains).filter((g) => r.stains[g].burnt) };
 });
+await engineOf(ann);
 await R(ann, (s) => { s.spawn('napkin', { x: 1200, y: 1150 }); s.spawn('joint', { x: 1600, y: 1150 }); });
 await ann.waitForTimeout(1500);
 const napkin = (await propsOf(ann)).filter((p) => p.kind === 'napkin').at(-1).id;
@@ -334,6 +343,34 @@ await R(ann, (s) => s.ignite(['tokA']));
 check('a soaked card won\'t burn', await until(async () => !(await state(ann)).fires.length && !(await state(ann)).burnt.length), await R(ann, (s) => s.useRealism.getState().stains));
 await R(ann, (s) => s.dryEverything());
 await ann.waitForTimeout(500);
+{
+  // Soaked in what, though? (The other card: there's a napkin on this one.)
+  const pour = (spirit, absorb, amount) => ann.evaluate(([spirit, absorb, amount]) => {
+    const e = window.__engine;
+    const c = window.__game.getState().cards.tokB;
+    const like = e.eye;
+    for (let i = 0; i < 24; i++) {
+      e.drops.push({ p: like.clone().set(c.x / 100 + (Math.random() - 0.5) * 0.6, -c.y / 100 + (Math.random() - 0.5) * 0.6, 0.5), v: like.clone().set(0, 0, 0), amount, absorb, mine: true, proof: 0, spirit, lit: false, fizz: false });
+    }
+    e.spilledUntil = performance.now() + 4000;
+    e.wake();
+  }, [spirit, absorb, amount]);
+  const boozy = (page) => R(page, (s) => s.useRealism.getState().stains.tokB);
+  await pour(1, [0.06, 0.04, 0.03], 900);
+  check('a card soaked in Everclear knows it, on both screens', await until(async () => (await boozy(bob))?.booze > 0.9), await boozy(bob));
+  await pour(0, [0.14, 0.05, 0.03], 4000);
+  check('…and water rinses it out', await until(async () => { const b = await boozy(bob); return !!b?.wet && !b.booze; }), await boozy(bob));
+  await R(ann, (s) => s.dryEverything());
+  await ann.waitForTimeout(500);
+  await pour(1, [0.06, 0.04, 0.03], 900);
+  await until(async () => (await boozy(bob))?.booze > 0.9);
+  await R(ann, (s) => s.ignite(['tokB']));
+  await ann.waitForTimeout(1500);
+  await shot(ann, 'flambe');
+  check('…and left as it is, it burns', await until(async () => (await state(ann)).burnt.includes('tokB') && (await state(bob)).burnt.includes('tokB'), 30_000), [await state(ann), await state(bob)]);
+  await R(ann, (s) => s.dryEverything());
+  await ann.waitForTimeout(500);
+}
 await R(ann, (s, _v, _g, ids) => s.ignite(ids), [napkin, tinder]);
 check('a fire shows on both screens', await until(async () => (await state(bob)).fires.length === 2), await state(bob));
 check('…a napkin burns away', await until(async () => !(await propsOf(bob)).some((p) => p.id === napkin), 20000));
@@ -510,13 +547,6 @@ check('…until it has burned off, and the glass is still there', await until(as
   await wipe(heap);
 }
 // Where on screen a prop (or its tip) appears, from up here.
-const engineOf = (page) => page.evaluate(async () => {
-  const { Engine } = await import('/src/realism/engine.ts');
-  if (Engine.prototype.seen) return;
-  const was = Engine.prototype.draw;
-  Engine.prototype.seen = true;
-  Engine.prototype.draw = function () { window.__engine = this; return was.call(this); };
-});
 const looks = async (page, kind, tip = false) => page.evaluate(([kind, tip]) => {
   const g = window.__engine;
   const e = [...g.entities.values()].find((o) => o.rec.kind === kind);
@@ -552,6 +582,36 @@ await engineOf(ann);
   }
   await ann.mouse.up();
   check('a knife cuts jello in two', await until(async () => (await kinds(bob, 'jello')).length >= 2), await kinds(ann, 'jello'));
+  {
+    // Once it has landed; and on a whole one, whatever the last cut went through.
+    await R(ann, (s) => { s.removeProps([...s.props.values()].filter((p) => p.kind === 'worm').map((p) => p.id)); s.spawn('worm', { x: 800, y: 1300 }); });
+    await ann.waitForTimeout(1500);
+    await until(async () => (await kinds(ann, 'knife'))[0].state === 1);
+    q = await toScreen(ann, ...(await looks(ann, 'knife')));
+    await ann.mouse.move(q.x, q.y);
+    await ann.mouse.down();
+    q = await toScreen(ann, 1600, 1600);
+    await ann.mouse.move(q.x, q.y, { steps: 10 });
+    await ann.waitForTimeout(500);
+    const [tx, ty] = await looks(ann, 'knife', true);
+    // Square across the middle of it, however it's lying.
+    const [x, y, dx, dy] = await ann.evaluate(() => {
+      const { p } = [...window.__engine.entities.values()].find((o) => o.rec.kind === 'worm').model.worm;
+      const l = Math.hypot(p[7].x - p[5].x, p[7].y - p[5].y);
+      return [p[6].x * 100, -p[6].y * 100, -(p[7].y - p[5].y) / l, -(p[7].x - p[5].x) / l];
+    });
+    for (const d of [-250, 250]) {
+      q = await toScreen(ann, x + dx * d + 1600 - tx, y + dy * d + 1600 - ty);
+      await ann.mouse.move(q.x, q.y, { steps: 25 });
+      await ann.waitForTimeout(300);
+    }
+    await ann.mouse.up();
+    await ann.waitForTimeout(1200);
+    const bits = async (page) => (await kinds(page, 'worm')).map((w) => `${w.id} ${w.wear.toFixed(3)}`).sort().join();
+    check('…and a worm, the same on both screens', (await kinds(ann, 'worm')).length >= 2 && await until(async () => (await bits(ann)) === (await bits(bob))), [await bits(ann), await bits(bob)]);
+    await shot(ann, 'worm-cut');
+    await R(ann, (s) => { s.removeProps([...s.props.values()].filter((p) => p.kind === 'worm').map((p) => p.id)); s.spawn('worm', { x: 800, y: 1300 }); });
+  }
   await R(ann, (s) => s.removeProps([...s.props.values()].filter((p) => p.kind === 'knife').map((p) => p.id)));
   await ann.waitForTimeout(1500);
   q = await toScreen(ann, ...(await spot('jello')));
@@ -601,7 +661,14 @@ for (const kind of ['worm', 'pong']) {
   await R(ann, (s, _v, _g, kind) => { s.clearTable(); s.spawn('solo', { x: 1200, y: 1200 }); s.spawn(kind, { x: 1200, y: 1700 }); }, kind);
   await ann.waitForTimeout(2000);
   const cup = (await one('solo')).p;
-  await carry(await point((await one(kind)).p), await point(cup, 8));
+  // A worm's middle can be beside the worm. Take it by a bead.
+  const on = await ann.evaluate((kind) => {
+    const g = window.__engine;
+    const e = [...g.entities.values()].find((o) => o.rec.kind === kind);
+    const p = g.against(e.model.worm ? e.model.worm.p[6] : e.shownP);
+    return [p.x, p.y];
+  }, kind);
+  await carry(await toScreen(ann, ...on), await point(cup, 8));
   const inCup = await one(kind);
   const was = Math.hypot(inCup.p[0] - cup[0], inCup.p[1] - cup[1]);
   await shot(ann, `${kind}-in`);
@@ -610,6 +677,15 @@ for (const kind of ['worm', 'pong']) {
   const went = Math.hypot(out.p[0] - cup[0], out.p[1] - cup[1]);
   check(`a ${kind} goes in a cup and comes out of it`, was < 1.6 && went > 3 && Math.hypot(after.p[0] - cup[0], after.p[1] - cup[1]) < 1 && after.p[2] < 2.6, { was, went, cup, after: after.p });
 }
+// A cat and a ball.
+await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('cat', { x: 1200, y: 1200 }); s.spawn('pong', { x: 1500, y: 1400 }); });
+check('a cat plays with a ping pong ball', await until(() => ann.evaluate(() => [...window.__engine.entities.values()].some((e) => e.whim?.bats >= 2 && window.__engine.entities.get(e.whim.prey)?.model.ball)), 60_000), await propsOf(ann));
+// Drinks flung with the table don't come down on it.
+await R(ann, (s) => { s.clearTable(); s.dryEverything(); for (const x of [700, 1000, 1300, 1600]) s.spawn('energy', { x, y: 1200 }); });
+await ann.waitForTimeout(2000);
+await R(ann, (s) => s.flipTable());
+await ann.waitForTimeout(4500);
+check('a flipped table comes back dry', await ann.evaluate(() => !window.__engine.puddles.length && !window.__engine.fluid?.present));
 // Spill some, then light the spill.
 await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('rum', { x: 1200, y: 1200 }); });
 await ann.waitForTimeout(1500);

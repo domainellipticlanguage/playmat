@@ -159,17 +159,20 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
       solid: { value: 1 }, boil: { value: 0 }, time: { value: 0 },
       /** 1: hardly any head, only islands of it. */
       flat_: { value: 0 },
+      /** Carbonation: how much of it shows. `time` is how far it has risen. */
+      fizz: { value: 0 },
     },
     vertexShader: `
-      varying vec3 vP; varying vec3 vN;
+      varying vec3 vP; varying vec3 vN; varying vec3 vO;
       void main() {
+        vO = position;
         vec4 w = modelMatrix * vec4(position, 1.0);
         vP = w.xyz; vN = mat3(modelMatrix) * normal;
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: `
-      uniform vec3 up, body, foam; uniform float level, head, froth, solid, boil, time, flat_;
-      varying vec3 vP; varying vec3 vN;
+      uniform vec3 up, body, foam; uniform float level, head, froth, solid, boil, time, flat_, fizz;
+      varying vec3 vP; varying vec3 vN; varying vec3 vO;
       void main() {
         float depth = level - dot(vP, up);
         if (depth < 0.0) discard;
@@ -206,7 +209,31 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
           }
           c += boil * 0.4 * min(b, 1.0);
         }
-        gl_FragColor = vec4(c, solid);
+        float bead = 0.0;
+        if (fizz > 0.0) {
+          // Up the inside of the glass in strings; at the surface, popping.
+          for (int k = 0; k < 2; k++) {
+            float n = k == 0 ? 5.0 : 8.5;
+            vec2 at = top ? vO.xy * n : vec2((atan(vO.y, vO.x) + 3.14159) / 6.28319 * floor(n * 7.0), vO.z * n * 0.6);
+            vec2 r = fract(sin(vec2(dot(floor(top ? at : at.xx), vec2(127.1, 311.7)), dot(floor(top ? at : at.xx), vec2(269.5, 183.3)) + float(k))) * 43758.5);
+            vec2 q;
+            float size = 0.16 + 0.14 * r.y;
+            if (top) {
+              size *= 1.5 * fract(time * (0.6 + r.x) + r.y);
+              q = fract(at) - 0.5 - (r - 0.5) * 0.4;
+            } else {
+              float z = at.y - time * (1.6 + r.x * 1.6) + r.y * 7.0;
+              float one = fract(sin(floor(z) * 12.9898 + r.x * 78.233) * 43758.5);
+              size *= step(0.3, one);
+              q = vec2(fract(at.x) - 0.5 - (r.x - 0.5) * 0.4, fract(z) - 0.5 + (one - 0.5) * 0.4);
+            }
+            float d = length(q);
+            bead += step(0.3, r.y) * smoothstep(size, size * 0.7, d) * (0.45 + 0.55 * smoothstep(size * 0.3, size * 0.85, d));
+          }
+          bead = min(bead, 1.0) * fizz;
+          c += 0.45 * bead;
+        }
+        gl_FragColor = vec4(c, min(1.0, solid + bead * 0.35));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
@@ -344,7 +371,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     // Through colored glass, beer is mostly the color of the glass.
     const tint = (c: string) => (spec.glass ? `#${new THREE.Color(c).lerp(new THREE.Color(spec.glass), 0.78).getHexString()}` : c);
     liquidMat = liquidMaterial(tint(liquid.body), liquid.foam && tint(liquid.foam));
-    if (shape === 'bong' || shape === 'tumbler' || kind === 'water' || shape === 'shot' || shape === 'gin') {
+    if (shape === 'bong' || shape === 'tumbler' || kind === 'water' || kind === 'clubsoda' || shape === 'shot' || shape === 'gin') {
       liquidMat.transparent = true;
       liquidMat.depthWrite = false;
       liquidMat.uniforms.solid.value = shape === 'tumbler' ? 0.93 : 0.55;
@@ -1116,7 +1143,7 @@ const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza
 /** `id`: which cat. */
 export function buildModel(kind: string, id = '', wear = 0): Model {
   const { shape } = PROPS[kind];
-  if (shape === 'worm') return worm(id);
+  if (shape === 'worm') return worm(id, wear);
   if (shape === 'jello') return jello(id, wear);
   if (shape === 'jelloshot') return jelloshot(id);
   if (shape === 'papercup') return papercup(id);

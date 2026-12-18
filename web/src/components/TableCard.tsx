@@ -17,7 +17,7 @@ import {
   tapRotation,
   zRotation,
 } from '../cards';
-import { CARD_H, CARD_W, seatAngle, viewRotation } from '../view';
+import { CARD_H, CARD_W, seatAngle } from '../view';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { useGame } from '../store';
@@ -296,7 +296,6 @@ export const TableCard = memo(function TableCard({
 }: TableCardProps) {
   const pos = dragPos ?? remoteDrag ?? { x: card.x, y: card.y };
   const spectator = useGame((s) => s.session?.seat === null);
-  const mySeat = useGame((s) => s.session?.seat ?? null);
   const baseAngle = faceAngleOverride ?? seatAngle(seatOfController);
   const angle = baseAngle + (card.tapped ? tapRotation(pool, card.rotIndex) : 0) + (pool ? zRotation(pool, card.rotIndex) : 0);
   const customDisplay = useCustomDisplay(pool);
@@ -387,7 +386,6 @@ export const TableCard = memo(function TableCard({
           guid={card.guid}
           side={pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null}
           lifted={!!(dragPos ?? remoteDrag)}
-          down={-(angle + viewRotation(mySeat))}
         />
       )}
       {Object.keys(card.counters).some((k) => k !== 'tax') && (

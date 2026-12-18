@@ -29,6 +29,7 @@ export interface Splat {
 const MAX_SPLATS = 512;
 const MAX_DISCS = 16;
 const MAX_BLAZE = 16;
+const MAX_FIZZ = 12;
 const TABLE = 2400;
 /** The wooden part (see Battlefield's surfaceInset). */
 const EDGE = 60 / TABLE;
@@ -122,6 +123,17 @@ const MOVE = `
 
 const SHOW = `
   precision highp float; varying vec2 vUv; uniform sampler2D depth; uniform vec2 px; uniform vec3 eye; varying vec3 vP;
+  uniform vec4 fizz[${MAX_FIZZ}]; uniform int nFizz; uniform float time;
+  // Bubbles that swell, burst, and come up again somewhere else.
+  float bubbles(vec2 p, float rate) {
+    vec2 id = floor(p);
+    float r = fract(sin(dot(id, vec2(127.1, 311.7))) * 43758.5);
+    float t = time * rate * (0.6 + r) + r * 9.0;
+    vec2 o = fract(sin(vec2(dot(id, vec2(269.5, 183.3)), dot(id, vec2(113.5, 271.9))) + floor(t) * 1.7) * 43758.5);
+    float size = 0.32 * sqrt(fract(t)) * (0.5 + 0.5 * o.x);
+    float d = length(fract(p) - 0.5 - (o - 0.5) * 0.4);
+    return smoothstep(size, size * 0.75, d) * (0.35 + 0.65 * smoothstep(size * 0.35, size * 0.85, d)) * step(0.25, o.y);
+  }
   void main() {
     vec4 s = texture2D(depth, vUv);
     // Round off the grid: the edge is where a blurred depth crosses a line.
@@ -150,7 +162,17 @@ const SHOW = `
     vec3 gloss = vec3(1.0, 0.97, 0.9) * (shine + sky);
     float shade = length(n.xy) * 0.35;
     vec3 c = tint * (1.0 - shade) + gloss;
-    gl_FragColor = vec4(c, clamp(max(alpha + shade * 0.4, max(gloss.r, 0.0)), 0.0, 1.0)) * cover;
+    float white = 0.0;
+    for (int i = 0; i < ${MAX_FIZZ}; i++) {
+      if (i >= nFizz) break;
+      white = max(white, fizz[i].w * (1.0 - smoothstep(fizz[i].z * 0.6, fizz[i].z, distance(vUv, fizz[i].xy))));
+    }
+    if (white > 0.0) {
+      vec2 p = vUv * ${TABLE.toFixed(1)};
+      white = min(1.0, bubbles(p / 17.0, 1.2) + bubbles(p / 10.0 + 31.0, 1.8)) * sqrt(white) * 0.6;
+      c = mix(c, vec3(0.95), white);
+    }
+    gl_FragColor = vec4(c, clamp(max(max(alpha + shade * 0.4, white), max(gloss.r, 0.0)), 0.0, 1.0)) * cover;
   }`;
 
 export class Fluid {
@@ -247,7 +269,7 @@ export class Fluid {
     this.splatScene.add(this.splats);
 
     this.showMat = new THREE.ShaderMaterial({
-      uniforms: { depth: { value: null }, px: this.shared.px, eye: { value: new THREE.Vector3() } },
+      uniforms: { depth: { value: null }, px: this.shared.px, eye: { value: new THREE.Vector3() }, time: { value: 0 }, nFizz: { value: 0 }, fizz: { value: Array.from({ length: MAX_FIZZ }, () => new THREE.Vector4()) } },
       vertexShader: `varying vec2 vUv; varying vec3 vP; void main() { vUv = uv; vP = position; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
       fragmentShader: SHOW,
       transparent: true, premultipliedAlpha: true, depthWrite: false,
@@ -421,6 +443,18 @@ export class Fluid {
       const at = (j * n + i) * 4;
       return px[at] > 25 ? [px[at + 1] / 255, px[at + 2] / 255, px[at + 3] / 255] : null;
     };
+  }
+
+  /** Where it's fizzing: [x, y, radius, how much] in table units. */
+  setFizz(now: number, at: (readonly [number, number, number, number])[]): void {
+    const { fizz, nFizz, time } = this.showMat.uniforms;
+    time.value = (now / 1000) % 1000;
+    nFizz.value = Math.min(MAX_FIZZ, at.length);
+    at.slice(-MAX_FIZZ).forEach(([x, y, r, much], i) => fizz.value[i].set(x / TABLE, y / TABLE, r / TABLE, much));
+  }
+
+  get fizzing(): boolean {
+    return this.mesh.visible && this.showMat.uniforms.nFizz.value > 0;
   }
 
   setEye(x: number, y: number, z: number): void {

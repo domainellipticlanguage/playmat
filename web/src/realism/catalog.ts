@@ -10,6 +10,8 @@ export interface Liquid {
   body: string;
   /** Head color, or null for something that doesn't foam. */
   foam: string | null;
+  /** Carbonated: bubbles in the glass, and where it's spilled. */
+  fizz?: boolean;
 }
 
 export const LIQUIDS = {
@@ -21,12 +23,13 @@ export const LIQUIDS = {
   rum: { absorb: [0.5, 1.35, 2.6], body: '#6a2400', foam: null },
   everclear: { absorb: [0.06, 0.04, 0.03], body: '#d5e2e8', foam: null },
   gin: { absorb: [0.07, 0.04, 0.03], body: '#cfe0e8', foam: null },
-  cola: { absorb: [1.1, 1.9, 2.6], body: '#2a0f06', foam: null },
-  rootbeer: { absorb: [0.9, 1.7, 2.5], body: '#35170a', foam: '#d8b78c' },
-  orange: { absorb: [0.04, 0.62, 2.4], body: '#f07a12', foam: null },
-  lime: { absorb: [0.1, 0.05, 0.3], body: '#d8ecc0', foam: null },
-  energy: { absorb: [0.5, 0.08, 1.2], body: '#a6d62a', foam: null },
+  cola: { absorb: [1.1, 1.9, 2.6], body: '#2a0f06', foam: null, fizz: true },
+  rootbeer: { absorb: [0.9, 1.7, 2.5], body: '#35170a', foam: '#d8b78c', fizz: true },
+  orange: { absorb: [0.04, 0.62, 2.4], body: '#f07a12', foam: null, fizz: true },
+  lime: { absorb: [0.1, 0.05, 0.3], body: '#d8ecc0', foam: null, fizz: true },
+  energy: { absorb: [0.5, 0.08, 1.2], body: '#a6d62a', foam: null, fizz: true },
   water: { absorb: [0.14, 0.05, 0.03], body: '#b4d3e2', foam: null },
+  clubsoda: { absorb: [0.1, 0.05, 0.03], body: '#c3d9e2', foam: null, fizz: true },
   /** Clean. It doesn't stay that way (see DIRTY). */
   bongwater: { absorb: [0.16, 0.07, 0.04], body: '#a6cbe0', foam: null },
 } satisfies Record<string, Liquid>;
@@ -81,6 +84,7 @@ export const PROPS: Record<string, PropKind> = {
   lime: { label: '🍋 Can of lemon-lime', noun: 'a lemon-lime', shape: 'can', liquid: 'lime', brand: ['Giant', 'LEMON-LIME'], paint: ['#1f8a3c', '#f4f06a'], group: 'drink', soft: true },
   energy: { label: '⚡ Can of energy drink', noun: 'an energy drink', shape: 'can', liquid: 'energy', brand: ['Dark Ritual', 'ENERGY'], paint: ['#131015', '#a8e02e'], group: 'drink', soft: true, proof: -0.8 },
   rootbeer: { label: '🍾 Bottle of root beer', noun: 'a root beer', shape: 'bottle', liquid: 'rootbeer', brand: ['Wirewood', 'ROOT BEER'], glass: '#4a1f0c', group: 'drink', soft: true },
+  clubsoda: { label: '🫧 Glass of club soda', noun: 'a club soda', shape: 'pint', liquid: 'clubsoda', group: 'drink', soft: true },
   water: { label: '💧 Glass of water', noun: 'a glass of water', shape: 'pint', liquid: 'water', group: 'drink', soft: true },
   pretzel: { label: '🥨 Pretzel', noun: 'a pretzel', shape: 'pretzel', group: 'food', burns: 14 },
   cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food', burns: 11 },

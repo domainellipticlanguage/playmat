@@ -33,13 +33,20 @@ export class Worm {
   private readonly ties: number[][] = [];
   private placed = false;
 
-  constructor(private readonly g: THREE.BufferGeometry) {
-    for (let i = 0; i < LINKS; i++) {
+  /** How many beads, and how long. */
+  private readonly n: number;
+  private readonly long: number;
+
+  /** The part of a worm from one bead to another. */
+  constructor(private readonly g: THREE.BufferGeometry, readonly from: number, readonly to: number) {
+    this.n = to - from + 1;
+    this.long = (LONG * (to - from)) / (LINKS - 1);
+    for (let i = from; i <= to; i++) {
       const t = i / (LINKS - 1) - 0.5;
       this.rest.push(new THREE.Vector3(t * LONG * 0.97, 1.5 * t * t - 0.125 + 0.12 * Math.sin(t * 7), 0));
       for (const a of [this.p, this.was, this.goal]) a.push(new THREE.Vector3());
     }
-    const mid = this.rest.reduce((m, r) => m.add(r), new THREE.Vector3()).divideScalar(LINKS);
+    const mid = this.rest.reduce((m, r) => m.add(r), new THREE.Vector3()).divideScalar(this.n);
     for (const r of this.rest) r.sub(mid);
     for (let k = 1; k <= 3; k++) this.ties.push(this.rest.slice(k).map((r, i) => r.distanceTo(this.rest[i])));
     this.draw(new THREE.Vector3(), new THREE.Quaternion(), this.rest);
@@ -47,26 +54,26 @@ export class Worm {
 
   /** True while it's still wriggling. `grip`: where it's held, from its middle. */
   step(dt: number, at: THREE.Vector3, q: THREE.Quaternion, grip: THREE.Vector3 | null, glass: { x: number; y: number; z: number; wall: [number, number][]; lip: number } | null): boolean {
-    const { p, was, goal, rest } = this;
+    const { p, was, goal, rest, n } = this;
     goal.forEach((g, i) => g.copy(rest[i]).applyQuaternion(q).add(at));
-    if (!this.placed || p[LINKS >> 1].distanceTo(goal[LINKS >> 1]) > 5) {
+    if (!this.placed || p[n >> 1].distanceTo(goal[n >> 1]) > 5) {
       this.placed = true;
       goal.forEach((g, i) => was[i].copy(p[i].copy(g)));
     }
-    const pinch = grip ? Math.round(THREE.MathUtils.clamp(grip.x / LONG + 0.5, 0, 1) * (LINKS - 1)) : 0;
+    const pinch = grip ? Math.round(THREE.MathUtils.clamp(grip.x / this.long + 0.5, 0, 1) * (n - 1)) : 0;
     const steps = Math.min(10, Math.max(1, Math.round(dt * 120)));
     const d = new THREE.Vector3();
     let fastest = 0;
     const speed = p.map(() => new THREE.Vector3());
     for (let s = 0; s < steps; s++) {
-      for (let i = 0; i < LINKS; i++) {
+      for (let i = 0; i < n; i++) {
         speed[i].copy(p[i]).sub(was[i]).multiplyScalar(0.992);
         was[i].copy(p[i]);
       }
-      for (let i = 0; i < LINKS; i++) {
+      for (let i = 0; i < n; i++) {
         // It's dense, dead stuff: the parts drag on each other, so a shake
         // runs out fast, though the whole still flies.
-        d.copy(speed[Math.max(0, i - 1)]).add(speed[Math.min(LINKS - 1, i + 1)]).multiplyScalar(0.5);
+        d.copy(speed[Math.max(0, i - 1)]).add(speed[Math.min(n - 1, i + 1)]).multiplyScalar(0.5);
         p[i].add(d.lerp(speed[i], 0.65));
         // The same gravity as everything else's.
         p[i].z -= 160 / 120 ** 2;
@@ -79,10 +86,10 @@ export class Worm {
         a.add(d);
         b.sub(d);
       };
-      for (let n = 0; n < 8; n++) {
+      for (let pass = 0; pass < 8; pass++) {
         this.ties.forEach((far, k) => far.forEach((want, i) => tie(p[i], p[i + k + 1], want, [1, 0.22, 0.1][k])));
       }
-      for (let i = 0; i < LINKS; i++) {
+      for (let i = 0; i < n; i++) {
         const b = p[i];
         if (glass && b.z < glass.lip) {
           const off = Math.hypot(b.x - glass.x, b.y - glass.y);
@@ -112,16 +119,32 @@ export class Worm {
 
   /** Let go of: how the lump it hangs off would have to lie to be where the
    * worm has got to, so that it doesn't jump back. */
-  fit(): { at: THREE.Vector3; yaw: number; v: THREE.Vector3 } {
-    const at = this.p.reduce((m, b) => m.add(b), new THREE.Vector3()).divideScalar(LINKS);
-    const v = this.p.reduce((m, b, i) => m.add(b).sub(this.was[i]), new THREE.Vector3()).multiplyScalar(120 / LINKS);
+  fit(a = 0, b = this.n - 1): { at: THREE.Vector3; yaw: number; v: THREE.Vector3 } {
+    const some = <T>(of: T[]) => of.slice(a, b + 1);
+    const mean = (of: THREE.Vector3[]) => of.reduce((m, o) => m.add(o), new THREE.Vector3()).divideScalar(of.length);
+    const [p, was, rest] = [some(this.p), some(this.was), some(this.rest)];
+    const [at, mid] = [mean(p), mean(rest)];
+    const v = at.clone().sub(mean(was)).multiplyScalar(120);
     let [sin, cos] = [0, 0];
-    this.p.forEach((b, i) => {
-      const [x, y, r] = [b.x - at.x, b.y - at.y, this.rest[i]];
-      sin += r.x * y - r.y * x;
-      cos += r.x * x + r.y * y;
+    p.forEach((o, i) => {
+      const [x, y, rx, ry] = [o.x - at.x, o.y - at.y, rest[i].x - mid.x, rest[i].y - mid.y];
+      sin += rx * y - ry * x;
+      cos += rx * x + ry * y;
     });
     return { at, yaw: Math.atan2(sin, cos), v };
+  }
+
+  /** A blade went from one place to another: which bead it came down by, if
+   * it went through, and if that leaves enough on both sides. */
+  crossed(a: { x: number; y: number }, b: { x: number; y: number }): number | null {
+    if (!this.placed || this.n < 5) return null;
+    const side = (p: { x: number; y: number }, q: { x: number; y: number }, o: { x: number; y: number }) => (q.x - p.x) * (o.y - p.y) - (q.y - p.y) * (o.x - p.x);
+    for (let i = 1; i < this.n; i++) {
+      const [c, d] = [this.p[i - 1], this.p[i]];
+      if (c.z > 1 || side(a, b, c) * side(a, b, d) > 0 || side(c, d, a) * side(c, d, b) > 0) continue;
+      return THREE.MathUtils.clamp(Math.hypot(a.x - c.x, a.y - c.y) < Math.hypot(a.x - d.x, a.y - d.y) ? i - 1 : i, 2, this.n - 3);
+    }
+    return null;
   }
 
   private draw(at: THREE.Vector3, back: THREE.Quaternion, beads: THREE.Vector3[]): void {
@@ -132,16 +155,20 @@ export class Worm {
     const along = new THREE.Vector3();
     const up = new THREE.Vector3();
     for (let i = 0; i <= RINGS; i++) {
-      const t = i / RINGS;
-      curve.getPoint(t, c);
-      curve.getTangent(t, along);
+      const u = i / RINGS;
+      curve.getPoint(u, c);
+      curve.getTangent(u, along);
+      // How far along the whole worm, if it's a piece of one.
+      const t = (this.from + u * (this.to - this.from)) / (LINKS - 1);
+      // Cut square.
+      const end = Math.min(1, Math.min(i, RINGS - i) / 2);
       // Carried from ring to ring, so it doesn't twist.
       side.addScaledVector(along, -side.dot(along)).normalize();
       up.crossVectors(along, side);
       // Round at the ends, thinner toward the tail, and finely ridged but for
       // its head.
       const ridge = THREE.MathUtils.smoothstep(t, 0.12, 0.17) * (1 - THREE.MathUtils.smoothstep(t, 0.95, 0.98));
-      const r = GIRTH * Math.sqrt(Math.max(0, 1 - Math.abs(t * 2 - 1) ** 16)) * (1 - 0.22 * t * t) * (1 - ridge * 0.05 * Math.cos(t * Math.PI * 2 * 24) ** 2);
+      const r = GIRTH * Math.sqrt(Math.max(0, 1 - Math.abs(t * 2 - 1) ** 16)) * (1 - 0.22 * t * t) * end * (1 - ridge * 0.05 * Math.cos(t * Math.PI * 2 * 24) ** 2);
       for (let j = 0; j < SIDES; j++) {
         const a = (j / SIDES) * Math.PI * 2;
         const [x, y] = [Math.cos(a) * r, Math.sin(a) * r];
@@ -154,7 +181,14 @@ export class Worm {
   }
 }
 
-export function worm(id: string): Model {
+/** Which part of a worm a piece is, as its `wear`. */
+export const wormWear = (from: number, to: number): number => (from * LINKS + to) / LINKS ** 2;
+
+export function worm(id: string, wear = 0): Model {
+  const part = Math.round(wear * LINKS ** 2);
+  let [from, to] = [Math.floor(part / LINKS), part % LINKS];
+  if (to - from < 2) [from, to] = [0, LINKS - 1];
+  const share = (to - from) / (LINKS - 1);
   const seed = seedOf(id);
   const one = seed % GUMMY.length;
   const two = (one + 1 + ((seed >>> 8) % (GUMMY.length - 1))) % GUMMY.length;
@@ -163,7 +197,7 @@ export function worm(id: string): Model {
   const colors: number[] = [];
   const index: number[] = [];
   for (let i = 0; i <= RINGS; i++) {
-    const c = a.clone().lerp(b, THREE.MathUtils.smoothstep(i / RINGS, 0.4, 0.6));
+    const c = a.clone().lerp(b, THREE.MathUtils.smoothstep((from + (i / RINGS) * (to - from)) / (LINKS - 1), 0.4, 0.6));
     for (let j = 0; j < SIDES; j++) {
       colors.push(c.r, c.g, c.b);
       if (i === RINGS) continue;
@@ -178,8 +212,8 @@ export function worm(id: string): Model {
   const body = mesh(g, solid('#ffffff', 0.34, { vertexColors: true, side: THREE.DoubleSide, envMapIntensity: 0.35, transparent: true, opacity: 0.93 }));
   body.frustumCulled = false;
   object.add(body);
-  // Shorter than it looks: the ends give.
-  return { object, worm: new Worm(g), half: GIRTH, radius: 1.6, hulls: [boxHull(0.6, 0.24, 0.2)], density: 0.4, bounce: 0.35, friction: 1 };
+  // Shorter than it looks: the ends give. A knife goes through it.
+  return { object, worm: new Worm(g, from, to), layer: 0x0004fff7, half: GIRTH, radius: Math.max(0.5, 1.6 * share), hulls: [boxHull(Math.max(0.2, 0.6 * share), 0.24, 0.2)], density: 0.4, bounce: 0.35, friction: 1 };
 }
 
 // --- jello ------------------------------------------------------------------

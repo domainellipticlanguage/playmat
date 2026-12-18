@@ -1424,12 +1424,11 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
   box-shadow: 1px 3px 4px rgba(0, 0, 0, 0.45);
 }
 .beads.rolling i {
-  animation: roll-off 900ms cubic-bezier(0.6, 0, 0.9, 0.6) both;
+  animation: roll-off 700ms cubic-bezier(0.5, 0, 0.8, 0.5) both;
 }
+/* Leaving some of itself behind on the way. */
 @keyframes roll-off {
-  from { transform: rotate(var(--down)) translateY(0) scaleY(1); }
-  30% { transform: rotate(var(--down)) translateY(8px) scaleY(1.25); }
-  to { transform: rotate(var(--down)) translateY(var(--run)) scaleY(1.7); }
+  to { transform: translate(var(--x), var(--y)) scale(0.6); }
 }
 .tcard.soaked.drying .beads {
   opacity: 0;
