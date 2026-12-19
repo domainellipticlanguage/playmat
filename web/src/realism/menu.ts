@@ -79,8 +79,8 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
     { label: 'Put a drink here', children: put('drink', at) },
     { label: 'Put a soft drink here', children: put('drink', at, true) },
     { label: 'Put a smokeable here', children: put('smoke', at) },
-    { label: 'Put a snack here', children: [...put('food', at), ...put('tool', at)] },
-    { label: 'Put something else here', children: [...put('pet', at), ...put('gear', at), rackItem(at)] },
+    { label: 'Put a snack here', children: put('food', at) },
+    { label: 'Put something else here', children: [...put('pet', at), ...put('gear', at), ...put('tool', at), rackItem(at)] },
   ];
 }
 
@@ -92,9 +92,9 @@ export function snackItems(): CtxMenuItem[] {
   return [
     { label: 'Drinks', children: put('drink') },
     { label: 'Soft drinks', children: put('drink', undefined, true) },
-    { label: 'Snacks', children: [...put('food'), ...put('tool')] },
+    { label: 'Snacks', children: put('food') },
     { label: 'Smokeables', children: put('smoke') },
-    { label: 'Miscellaneous', children: [...put('pet'), ...put('gear'), rackItem()] },
+    { label: 'Miscellaneous', children: [...put('pet'), ...put('gear'), ...put('tool'), rackItem()] },
     { sep: true, label: '' },
     ...(Object.keys(fires).length ? [{ label: '🧯 Put out the fire', action: () => douse(Object.keys(useRealism.getState().fires)) }] : []),
     { label: 'Mop up, sand the table, fix the cards', action: dryEverything },
