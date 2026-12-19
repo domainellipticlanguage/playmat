@@ -1041,6 +1041,63 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
 .ctx-menu .sub { display: none; position: absolute; left: calc(100% - 6px); top: -5px; }
 .ctx-menu .item.has-sub:hover > .sub { display: block; }
 
+/* Under a finger (SHEET in touchMenus.ts is the same query), every menu is a
+   sheet along the bottom. Crucible styles its card menu inline, hence the
+   !importants. */
+@media (pointer: coarse), (max-width: 700px) {
+  .ctx-backdrop { position: fixed; inset: 0; z-index: 200; background: rgba(0, 0, 0, 0.45); }
+  .ctx-menu, .mtg-card-menu {
+    left: 0 !important;
+    right: 0 !important;
+    top: auto !important;
+    bottom: 0 !important;
+    box-sizing: border-box;
+    max-width: 520px;
+    margin: 0 auto;
+    max-height: 65vh;
+    max-height: 65dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    padding: 8px 8px calc(8px + env(safe-area-inset-bottom)) !important;
+    border: 1px solid var(--panel-border) !important;
+    border-bottom: 0 !important;
+    border-radius: 16px 16px 0 0 !important;
+    background: #1b1b1b !important;
+    font-size: 16px !important;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .mtg-card-menu { box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45) !important; }
+  .ctx-menu .item, .mtg-card-menu > div {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: 46px;
+    padding: 8px 14px !important;
+    border-radius: 8px;
+    white-space: normal;
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* A tap leaves :hover behind. */
+  .ctx-menu .item:hover, .mtg-card-menu > div { background: transparent !important; }
+  .ctx-menu .item:active, .mtg-card-menu > div:active { background: #333 !important; }
+  .ctx-menu .sub-arrow { font-size: 15px; }
+  .ctx-menu .back {
+    position: sticky;
+    top: -8px;
+    z-index: 1;
+    gap: 12px;
+    border-radius: 0;
+    border-bottom: 1px solid var(--panel-border);
+    background: #1b1b1b !important;
+    color: var(--ink-dim);
+  }
+  .ctx-menu.sheet-in, .mtg-card-menu { animation: sheet-in 160ms ease-out; }
+  @keyframes sheet-in { from { transform: translateY(40%); opacity: 0; } }
+}
+
 /* ---------------- Hover preview ---------------- */
 
 .hover-preview {

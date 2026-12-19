@@ -113,6 +113,74 @@ try {
   await page.waitForTimeout(500);
   check('touch-drag hand → battlefield', (await page.locator('.tcard').count()) === before + 2);
 
+  // ---- Menus: sheets that fit, opened by holding ----
+  const shots = process.env.SHOT;
+  const shot = (name) => shots && page.screenshot({ path: `${shots}/${name}.png` });
+  const hold = async (at, ms = 750) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+    await page.waitForTimeout(ms);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.waitForTimeout(350);
+  };
+  const menuFits = async (sel) => {
+    const b = await page.locator(sel).boundingBox();
+    const row = await page.locator(`${sel} > div:not(.sep)`).first().boundingBox();
+    return !!b && b.x >= 0 && b.y >= 0 && b.x + b.width <= vp.width && b.y + b.height <= vp.height + 1 && row.height >= 44;
+  };
+  const away = async () => {
+    await page.touchscreen.tap(206, 80);
+    await page.waitForTimeout(200);
+  };
+  const markers = await page.locator('[data-die]').count();
+
+  await page.getByRole('button', { name: /More/ }).tap();
+  await page.waitForTimeout(250);
+  check('☰ menu fits, with rows to tap', await menuFits('.ctx-menu'));
+  await shot('menu-more');
+  await away();
+  check('tapping outside closes it', (await page.locator('.ctx-menu').count()) === 0);
+
+  await hold({ x: 100, y: 560 });
+  check('holding the table opens its menu', (await page.locator('.ctx-menu').count()) === 1 && (await menuFits('.ctx-menu')));
+  await shot('menu-table');
+  await page.locator('.ctx-menu .item', { hasText: 'Add marker here' }).tap();
+  check('a submenu opens in its place', (await page.locator('.ctx-menu .back').count()) === 1 && (await menuFits('.ctx-menu')));
+  await shot('menu-sub');
+  await page.locator('.ctx-menu .back').tap();
+  check('…and goes back', (await page.locator('.ctx-menu .item', { hasText: 'Untap all' }).count()) === 1);
+  await page.locator('.ctx-menu .item', { hasText: 'Add marker here' }).tap();
+  await page.locator('.ctx-menu .item:not(.back)').first().tap();
+  await page.waitForTimeout(300);
+  check('…and its items work', (await page.locator('[data-die]').count()) === markers + 1 && (await page.locator('.ctx-menu').count()) === 0);
+
+  await hold(await center(lib));
+  check('holding the library opens its menu', (await page.locator('.ctx-menu').count()) === 1 && (await menuFits('.ctx-menu')));
+  await away();
+  const inHand = await page.locator('.hand-card').count();
+  // Low on the screen: the sheet comes up right under the finger.
+  await hold(await center(page.locator('.hand-card').last()));
+  check('holding a hand card opens its menu, and picks nothing', (await page.locator('.ctx-menu').count()) === 1 && (await page.locator('.hand-card').count()) === inHand);
+  await away();
+
+  await hold(await center(page.locator('.tcard').first()));
+  check("holding a card opens crucible's menu, as a sheet", (await page.locator('.mtg-card-menu').count()) === 1 && (await menuFits('.mtg-card-menu')));
+  await shot('menu-card');
+  await away();
+  check('tapping outside closes that too', (await page.locator('.mtg-card-menu').count()) === 0);
+
+  // ---- The snack menu: you stay in it while you put things down ----
+  await page.getByRole('button', { name: /More/ }).tap();
+  await page.locator('.ctx-menu .item', { hasText: 'Realistic mode' }).tap();
+  await page.getByRole('button', { name: /🍺/ }).tap({ timeout: 15_000 });
+  await page.locator('.ctx-menu .item', { hasText: /^Drinks/ }).tap();
+  const drinks = page.locator('.ctx-menu .item:not(.back)');
+  await drinks.nth(0).tap();
+  await drinks.last().tap();
+  check('the drinks menu scrolls, and stays for another', (await page.locator('.ctx-menu .back').count()) === 1 && (await menuFits('.ctx-menu')));
+  await page.waitForTimeout(1500);
+  await shot('menu-drinks');
+  await away();
+
   check('no console or page errors', errors.length === 0, errors[0]);
 } catch (e) {
   check(`aborted: ${String(e.message ?? e).split('\n')[0]}`, false);

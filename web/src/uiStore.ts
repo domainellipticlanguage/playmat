@@ -46,7 +46,7 @@ export interface CtxMenuItem {
   sep?: boolean;
   /** Stay open after a click, for things you'd do several times running. */
   keepOpen?: boolean;
-  /** Flyout submenu (one level deep), Archidekt-style. */
+  /** Submenu (one level deep): a flyout, Archidekt-style, or on a phone the next page of the sheet. */
   children?: CtxMenuItem[];
 }
 
