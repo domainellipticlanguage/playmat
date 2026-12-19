@@ -165,6 +165,8 @@ export const engineHooks: {
   dry?: () => void;
   flip?: (mine: boolean) => void;
   blast?: (at: number[][], mine: boolean) => void;
+  /** There's a new picture of it all, for as long as this takes. */
+  drawn?: () => void;
   fling?: (f: Fling, mine: boolean) => void;
 } = {};
 

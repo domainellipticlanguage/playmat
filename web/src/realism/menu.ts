@@ -1,4 +1,5 @@
 /** Realistic mode's entries in the table's menus. */
+import { buzzed, soberUp } from './buzz';
 import type { CtxMenuItem } from '../uiStore';
 import { newGuid } from '@playmat/shared';
 import * as actions from '../actions';
@@ -97,6 +98,7 @@ export function snackItems(): CtxMenuItem[] {
     { label: 'Miscellaneous', children: [...put('pet'), ...put('gear'), ...put('tool'), rackItem()] },
     { sep: true, label: '' },
     ...(Object.keys(fires).length ? [{ label: '🧯 Put out the fire', action: () => douse(Object.keys(useRealism.getState().fires)) }] : []),
+    ...(buzzed() ? [{ label: '☕ Sober up (me)', action: soberUp }] : []),
     { label: 'Mop up, sand the table, fix the cards', action: dryEverything },
     { label: 'Clear everything away', action: clearTable },
     { label: '(╯°□°)╯︵ ┻━┻  Flip the table', action: flipTable },

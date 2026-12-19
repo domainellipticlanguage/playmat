@@ -21,6 +21,7 @@ import { dieShape } from '../components/TableDie';
 import { CARD_BURNS, DIRTY, STALE, LIQUIDS, PROPS, type Liquid, type Shape } from './catalog';
 import { Fire, type Source } from './fire';
 import { Fluid } from './fluid';
+import { drink, toke } from './buzz';
 import { bulkOf, wholeOf, type Cloth } from './cloth';
 import { TWIST, buildModel, disposeModel, type Model } from './models';
 import { carveCardLive, carveLive } from './carve';
@@ -644,17 +645,7 @@ export class Engine {
           // Thin things landing fast: see the table coming.
           .setSoftCcdPrediction(1)
       );
-      for (const hull of model.hulls) {
-        const c = RAPIER.ColliderDesc.convexHull(hull);
-        // Cats slip past each other: none would ever give way.
-        if (model.cat) c?.setCollisionGroups(0x0002fffd);
-        else if (model.layer) c?.setCollisionGroups(model.layer);
-        if (model.mass) c?.setMass(model.mass / model.hulls.length);
-        else c?.setDensity(model.density);
-        // A napkin sees to itself (see cloth.ts).
-        if (model.cloth) c?.setSensor(true);
-        if (c) this.world.createCollider(c.setFriction(model.friction).setRestitution(model.bounce).setActiveEvents(model.cloth ? 0 : RAPIER.ActiveEvents.COLLISION_EVENTS), body);
-      }
+      this.harden(body, model, model.hulls);
       if (model.cloth) body.setGravityScale(0, false);
       if (model.ball) {
         // Or it would roll for ever.
@@ -1806,6 +1797,7 @@ export class Engine {
     if (hits && PROPS[e.rec.kind].shape === 'bowl' && e.rec.wear >= 1) return;
     sendPuff(e.rec.id);
     if (!hits) return;
+    toke(e.rec.kind);
     this.claim(e);
     e.rec = { ...e.rec, wear: Math.min(1, e.rec.wear + 1 / hits), ...(e.model.paperwork && { fill: 0 }) };
     props.set(e.rec.id, e.rec);
@@ -2971,6 +2963,13 @@ export class Engine {
       e.rec = { ...e.rec, fill: Math.max(0, fill) };
       props.set(id, e.rec);
     });
+    // Down the hatch, and some of it to the head.
+    const swig = (much: number) => () => {
+      const left = this.entities.get(id)?.rec.fill ?? 0;
+      if (!(left > 0)) return;
+      drink(e.rec.kind, Math.min(left, much));
+      refill(left - much)();
+    };
     const worn = (wear: number) => change(() => {
       e.rec = { ...e.rec, wear, fill: 1 };
       props.set(id, e.rec);
@@ -2983,15 +2982,19 @@ export class Engine {
         ...(e.model.ball ? aimItems('pong') : []),
         ...(e.model.ball ? [{ label: 'Bounce it', keepOpen: true, action: change(() => e.body.setLinvel({ x: 0, y: 0, z: 48 }, true)) }] : []),
         ...(e.rec.kind === 'jelloshot' ? [{ label: 'Crush the cup', action: () => this.entities.has(id) && this.unwrap(e, true) }] : []),
-        ...(e.model.bite ? [{ label: 'Take a bite', keepOpen: true, action: () => this.entities.has(id) && this.nibble(e) }] : []),
+        ...(e.model.bite ? [{ label: 'Take a bite', keepOpen: true, action: () => {
+          if (!this.entities.has(id)) return;
+          drink(e.rec.kind, 1 / 3);
+          this.nibble(e);
+        } }] : []),
         ...(puff ? [{ label: puff, keepOpen: true, action: () => this.takeHit(e) }] : []),
         ...(group === 'smoke' && e.rec.wear > 0 && !vessel && PROPS[e.rec.kind].shape === 'bowl' ? [{ label: 'Pack it again', action: worn(0) }] : []),
         ...(e.model.paperwork && e.rec.fill < 0.5 ? [{ label: 'Stub it out', action: refill(1) }] : []),
         ...(PROPS[e.rec.kind].burns && useRealism.getState().fires[id] ? [{ label: 'Put it out', action: () => douse([id]) }] : []),
         ...(vessel
           ? [
-              { label: bong ? 'Drink the bong water' : 'Take a sip', action: refill(e.rec.fill - 0.15) },
-              ...(bong ? [] : [{ label: 'Chug it', action: refill(0) }]),
+              { label: bong ? 'Drink the bong water' : 'Take a sip', action: swig(0.15) },
+              ...(bong ? [] : [{ label: 'Chug it', action: swig(1) }]),
               bong ? { label: 'Fresh water', action: worn(0) } : { label: 'Refill', action: refill(1) },
               {
                 label: 'Stand it up',
@@ -3018,8 +3021,12 @@ export class Engine {
         e.whim
           ? { label: 'Shoo!', action: change(() => this.shoo(e)) }
           : e.model.filled && e.rec.fill > 0.5
-            ? { label: 'Slurp it down', action: refill(0) }
-            : { label: edible(e.rec.kind) ? 'Eat it' : 'Take it away', action: () => removeProps([id]) },
+            ? { label: 'Slurp it down', action: swig(1) }
+            : { label: edible(e.rec.kind) ? 'Eat it' : 'Take it away', action: () => {
+                const now = this.entities.get(id);
+                if (now?.model.bite) drink(now.rec.kind, now.rec.fill);
+                removeProps([id]);
+              } },
       ],
     });
   }
@@ -3482,6 +3489,21 @@ export class Engine {
 
   // --- soft things ----------------------------------------------------------
 
+  /** Something to bump into. */
+  private harden(body: RAPIER.RigidBody, model: Model, hulls: Float32Array[]): void {
+    for (const hull of hulls) {
+      const c = RAPIER.ColliderDesc.convexHull(hull);
+      // Cats slip past each other: none would ever give way.
+      if (model.cat) c?.setCollisionGroups(0x0002fffd);
+      else if (model.layer) c?.setCollisionGroups(model.layer);
+      if (model.mass) c?.setMass(model.mass / hulls.length);
+      else c?.setDensity(model.density);
+      // A napkin sees to itself (see cloth.ts).
+      if (model.cloth) c?.setSensor(true);
+      if (c) this.world.createCollider(c.setFriction(model.friction).setRestitution(model.bounce).setActiveEvents(model.cloth ? 0 : RAPIER.ActiveEvents.COLLISION_EVENTS), body);
+    }
+  }
+
   /** Worms and jello, between one frame and the next. */
   private squirm(dt: number, now: number): void {
     for (const e of this.entities.values()) {
@@ -3495,8 +3517,12 @@ export class Engine {
         lively = worm.step(dt, 1 - e.rec.fill, e.rec.state === RESTING, e.shownP, e.shownQ, held?.clone() ?? null, glass && v ? { at: glass.shownP, q: glass.shownQ, wall: v.cup!.wall, lip: v.zLip } : null);
       }
       if (bite && e.bitten !== e.rec.fill) {
-        bite(e.rec.fill);
-        if (e.bitten !== undefined) wobble!.kick(5, 3, -2);
+        const hulls = bite(e.rec.fill);
+        if (hulls) {
+          while (e.body.numColliders()) this.world.removeCollider(e.body.collider(0), true);
+          this.harden(e.body, e.model, hulls);
+        }
+        if (e.bitten !== undefined) wobble?.kick(5, 3, -2);
         e.bitten = e.rec.fill;
       }
       e.model.filled?.(e.rec.fill, (e.loose ?? 0) * 0.35);
@@ -3575,10 +3601,12 @@ export class Engine {
     if (drink) take(drink, sip * 0.2);
   }
 
-  /** A bite out of some jello. The last one finishes it. */
+  /** A bite out of it. The last one finishes it. */
   private nibble(e: Prop): void {
-    const fill = e.rec.fill - 1 / 3;
-    if (fill < 0.2) return removeProps([e.rec.id]);
+    const bites = e.model.bites ?? 3;
+    const fill = e.rec.fill - 1 / bites;
+    if (e.model.bites) play(fill * bites < 2.5 ? 'crunch' : 'squish', 0.5, this.pan(e.shownP.x, e.shownP.y));
+    if (fill < 0.6 / bites) return removeProps([e.rec.id]);
     this.claim(e);
     e.rec = { ...e.rec, fill };
     this.publish(e, e.rec.state, performance.now());
@@ -3962,7 +3990,7 @@ export class Engine {
       const { proof, noun } = PROPS[prey.rec.kind];
       // Jello goes a bite at a time, and to its head.
       if (proof) this.tipple(e, w, proof, now);
-      if (prey.model.bite && prey.rec.fill > 0.5) {
+      if (prey.model.wobble && prey.model.bite && prey.rec.fill > 0.5) {
         this.nibble(prey);
         w.until = now + 2600;
         return;
@@ -4153,6 +4181,7 @@ export class Engine {
     g.setDrawRange(0, this.drops.length);
     g.attributes.position.needsUpdate = g.attributes.color.needsUpdate = true;
     this.r.render(this.scene, this.camera);
+    engineHooks.drawn?.();
   }
 
   dispose(): void {

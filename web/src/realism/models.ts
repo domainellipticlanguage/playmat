@@ -69,8 +69,10 @@ export interface Model {
   wobble?: Jiggle;
   /** Lighter: what the heat has done to the plastic, 0 to 1. */
   swell?(t: number): void;
-  /** Jello: show this much of it left. */
-  bite?(left: number): void;
+  /** Show this much of it left. What's left may be another shape to bump into. */
+  bite?(left: number): Float32Array[] | void;
+  /** How many bites there are in it, if not three. */
+  bites?: number;
   /** A jello shot: whether it's still in there, and how far it has slid out. */
   filled?(left: number, slid: number): void;
   /** Collision groups, if it passes through anything. */
@@ -595,6 +597,10 @@ function chip(): Model {
   return { object, half: 0.15, radius: 1.2, hulls: [boxHull(1, 0.8, 0.17)], density: 0.15, bounce: 0.2, friction: 0.6 };
 }
 
+/** Bites in the slice, and then in its crust. */
+const SLICE = 5;
+const CRUST = 3;
+
 function pizza(): Model {
   const object = new THREE.Group();
   const s = (k: number) => (Math.random() - 0.5) * k;
@@ -660,10 +666,15 @@ function pizza(): Model {
   sheet.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   sheet.setIndex(index);
   sheet.computeVertexNormals();
-  object.add(mesh(sheet, solid('#ffffff', 0.42, { map: top, side: THREE.DoubleSide })));
+  const slice = new THREE.Group();
+  object.add(slice);
+  slice.add(mesh(sheet, solid('#ffffff', 0.42, { map: top, side: THREE.DoubleSide })));
 
-  const base = new THREE.Shape([new THREE.Vector2(0, -2.48), new THREE.Vector2(1.6, 1.7), new THREE.Vector2(0.8, 1.92), new THREE.Vector2(-0.8, 1.92), new THREE.Vector2(-1.6, 1.7)]);
-  object.add(mesh(new THREE.ExtrudeGeometry(base, { depth: 0.1, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2 }).translate(0, 0, -0.17), solid('#d9a860', 0.9)));
+  const dough = (outline: [number, number][]) =>
+    new THREE.ExtrudeGeometry(new THREE.Shape(outline.map(([x, y]) => new THREE.Vector2(x, y))), { depth: 0.1, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2 }).translate(0, 0, -0.17);
+  const back: [number, number][] = [[1.6, 1.7], [0.8, 1.92], [-0.8, 1.92], [-1.6, 1.7]];
+  const base = mesh(dough([[0, -2.48], ...back]), solid('#d9a860', 0.9));
+  slice.add(base);
 
   // Crust: uneven, blistered, darkest on top.
   const baked = canvasTexture(256, 128, (g) => {
@@ -683,8 +694,10 @@ function pizza(): Model {
   });
   const crustMat = solid('#ffffff', 0.85, { map: baked });
   const path = new THREE.CatmullRomCurve3([[-1.68, 1.62], [-0.85, 1.93], [0, 2.02], [0.85, 1.93], [1.68, 1.62]].map(([x, y]) => new THREE.Vector3(x, y, 0.04)));
-  object.add(mesh(roughen(roughen(new THREE.TubeGeometry(path, 60, 0.3, 18), 0.07, 3.1), 0.035, 11), crustMat));
-  for (const e of [-1.68, 1.68]) object.add(mesh(roughen(new THREE.SphereGeometry(0.29, 16, 12), 0.04, 7).translate(e, 1.62, 0.04), crustMat));
+  const crust = new THREE.Group();
+  object.add(crust);
+  crust.add(mesh(roughen(roughen(new THREE.TubeGeometry(path, 60, 0.3, 18), 0.07, 3.1), 0.035, 11), crustMat));
+  for (const e of [-1.68, 1.68]) crust.add(mesh(roughen(new THREE.SphereGeometry(0.29, 16, 12), 0.04, 7).translate(e, 1.62, 0.04), crustMat));
 
   // Pepperoni: cupped by the oven, charred round the rim.
   const meat = canvasTexture(128, 128, (g) => {
@@ -713,14 +726,67 @@ function pizza(): Model {
       p.setZ(i, 0.13 + d ** 3 * (0.1 + 0.04 * Math.sin(a * 3 + phase)));
     }
     ring.computeVertexNormals();
-    object.add(mesh(ring.rotateZ(s(6)).translate(x, y, 0), meatMat));
+    slice.add(mesh(ring.rotateZ(s(6)).translate(x, y, 0), meatMat));
   }
   // A couple of basil leaves.
   for (const [x, y, a] of [[0.45, 0.2, 0.7], [-0.4, -0.45, 2.3]]) {
     const leaf = new THREE.SphereGeometry(0.27, 14, 8).scale(1, 0.5, 0.12).rotateZ(a).translate(x, y, 0.17);
-    object.add(mesh(roughen(leaf, 0.02, 9), solid('#2f5a1e', 0.6)));
+    slice.add(mesh(roughen(leaf, 0.02, 9), solid('#2f5a1e', 0.6)));
   }
-  return { object, half: 0.25, radius: 2.6, hulls: [new Float32Array([-0.2, 0.2].flatMap((z) => [[0, -2.5], [-1.7, 1.6], [1.7, 1.6], [-0.8, 2.1], [0.8, 2.1]].flatMap(([x, y]) => [x, y, z])))], density: 0.4, bounce: 0.05, friction: 0.9 };
+  const flat = (outline: number[][]) => [new Float32Array([-0.2, 0.2].flatMap((z) => outline.flatMap(([x, y]) => [x, y, z])))];
+  /** Whatever of it is past the teeth is pushed back to where they went in. */
+  const push = (group: THREE.Group, f: (p: THREE.BufferAttribute, i: number) => void) => {
+    for (const o of group.children as THREE.Mesh[]) {
+      if (o === base) continue;
+      const p = o.geometry.attributes.position as THREE.BufferAttribute;
+      (p.array as Float32Array).set((o.geometry.userData.was ??= (p.array as Float32Array).slice()) as Float32Array);
+      for (let i = 0; i < p.count; i++) f(p, i);
+      p.needsUpdate = true;
+      o.geometry.computeVertexNormals();
+    }
+  };
+  const teeth = (u: number) => 0.07 * Math.abs(Math.sin(u * 6.5));
+  return {
+    object, half: 0.25, radius: 2.6, hulls: flat([[0, -2.5], [-1.7, 1.6], [1.7, 1.6], [-0.8, 2.1], [0.8, 2.1]]), density: 0.4, bounce: 0.05, friction: 0.9,
+    bites: SLICE + CRUST,
+    // From the tip up to the crust, and then that, from one end.
+    bite(left) {
+      const n = Math.round((1 - left) * (SLICE + CRUST));
+      slice.visible = n < SLICE;
+      const y0 = -2.5 + n * 0.8;
+      // A mouth is round, and never quite in the middle.
+      const front = (x: number) => (n ? y0 + 0.28 * Math.cos((x - 0.25 * Math.sin(n * 2.4)) * 1.5) + teeth(x) : -9);
+      const x0 = n > SLICE ? -2 + (n - SLICE) * 1.3 : -9;
+      if (slice.visible) {
+        push(slice, (p, i) => {
+          if (p.getY(i) >= front(p.getX(i))) return;
+          p.setY(i, front(p.getX(i)));
+        });
+        const uvs = sheet.attributes.uv as THREE.BufferAttribute;
+        for (let i = 0; i < uvs.count; i++) uvs.setY(i, (sheet.attributes.position.getY(i) + 2.5) / H);
+        uvs.needsUpdate = true;
+        const wide = (y: number) => Math.max(0, (1.6 * (y + 2.48)) / 4.18);
+        const bitten: [number, number][] = [];
+        for (let k = 0; n && k <= 24; k++) {
+          const x = (k / 12 - 1) * wide(y0 + 0.1);
+          bitten.push([x, Math.min(1.65, front(x) + 0.03)]);
+        }
+        base.geometry.dispose();
+        base.geometry = dough([...(n ? bitten : [[0, -2.48] as [number, number]]), ...back]);
+      }
+      push(crust, (p, i) => {
+        // (It's curved: along it, not just across.)
+        const mid = (x: number) => 2.02 - 0.142 * x * x;
+        const x = p.getX(i);
+        const off = p.getY(i) - mid(x);
+        const to = x0 + teeth(off * 2 + p.getZ(i));
+        if (x < to) p.setXY(i, to, mid(to) + off);
+      });
+      if (!n) return;
+      const w = Math.max(0.4, (1.65 * (y0 + 2.5)) / 4.1);
+      return flat(n < SLICE ? [[-w, y0], [w, y0], [-1.7, 1.6], [1.7, 1.6], [-0.8, 2.1], [0.8, 2.1]] : [[Math.max(-1.9, x0), 1.35], [1.9, 1.35], [Math.max(-1.9, x0), 2.2], [1.9, 2.2]]);
+    },
+  };
 }
 
 /** Dice have only a soft shine: they're there to be read. */

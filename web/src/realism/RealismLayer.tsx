@@ -3,6 +3,7 @@ import type { CardState } from '@playmat/shared';
 import { useGame } from '../store';
 import { CARD_H, CARD_W, TABLE, type ViewTransform } from '../view';
 import { CARVE_PX, CUT_LAYERS, drawCuts, joined, setCarveCanvas, slit } from './carve';
+import { showBuzz } from './buzz';
 import type { Engine } from './engine';
 import { drawRings } from './rings';
 import { engineHooks, onFloor, useRealism, dryingSince } from './sync';
@@ -22,6 +23,9 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
   // A new seat (or spectating) means new hands.
   const who = useGame((s) => `${s.session?.roomCode}:${s.session?.playerId}:${s.session?.seat}`);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const trail = useRef<HTMLCanvasElement>(null);
+  const haze = useRef<HTMLDivElement>(null);
+  const buzz = useRef<SVGFilterElement>(null);
   const engine = useRef<Engine | null>(null);
   const viewNow = useRef(view);
   viewNow.current = view;
@@ -68,6 +72,10 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
     };
   }, [running, who, viewport]);
 
+  useEffect(() => {
+    if (running && viewport.current) return showBuzz(viewport.current, buzz.current!, haze.current!, canvas.current!, trail.current!);
+  }, [running, who, viewport]);
+
   // Before paint, so the props and the table under them move as one.
   useLayoutEffect(() => engine.current?.setView(view), [view]);
 
@@ -75,7 +83,9 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
   return (
     <>
       {/* A canvas can't be given a second WebGL context once its first is gone. */}
+      <canvas ref={trail} className="realism-trail" />
       <canvas key={who} ref={canvas} className="realism-canvas" />
+      <div ref={haze} className="buzz-haze" />
       {/* What a soaking does to a card's shape (.soaked in styles.css). */}
       <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden>
         {/* CSS can't animate a filter's insides, so there's one for each step of the way. */}
@@ -85,6 +95,14 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
             <feDisplacementMap in="SourceGraphic" scale={i + 1} xChannelSelector="R" yChannelSelector="G" />
           </filter>
         ))}
+        {/* A few drinks: the table swims, blurs, and there are two of it (buzz.ts). */}
+        <filter id="buzz" ref={buzz} x="0" y="0" width="1" height="1" colorInterpolationFilters="sRGB">
+          <feTurbulence type="fractalNoise" baseFrequency="0.0035 0.005" numOctaves={1} seed={3} result="swell" />
+          <feDisplacementMap in="SourceGraphic" in2="swell" scale={0} xChannelSelector="R" yChannelSelector="G" />
+          <feGaussianBlur stdDeviation={0} result="one" />
+          <feOffset dx={0} dy={0} result="two" />
+          <feComposite in="one" in2="two" operator="arithmetic" k1={0} k2={1} k3={0} k4={0} />
+        </filter>
       </svg>
     </>
   );

@@ -1009,6 +1009,56 @@ await ann.waitForTimeout(1500);
 await stroke(ann, [11.2, -11.6], [11.4, -11.9]);
 check('…but a nick does nothing', (await cloths(ann)).length === 4);
 
+// --- eating and drinking ---
+const pick = async (kind, label, times = 1, crust = false) => {
+  const p = (await propsOf(ann)).find((o) => o.kind === kind)?.p;
+  if (!p) return false;
+  const at = crust ? await ann.evaluate(() => {
+    const e = window.__engine;
+    const o = [...e.entities.values()].find((x) => x.rec.kind === 'pizza');
+    const a = e.against(e.spot(o, o.shownP.clone().set(0, 2.02, 0.2)));
+    return [a.x, a.y];
+  }) : [p[0] * 100, -p[1] * 100];
+  const q = await toScreen(ann, ...at);
+  await ann.mouse.click(q.x, q.y, { button: 'right' });
+  const item = ann.getByText(label, { exact: true });
+  const there = await until(() => item.count(), 3000);
+  for (let i = 0; there && i < times; i++) {
+    if (i) await ann.waitForTimeout(250);
+    if (await item.count()) await item.first().click();
+  }
+  await ann.keyboard.press('Escape');
+  await ann.waitForTimeout(350);
+  return !!there;
+};
+const buzz = (page) => page.evaluate(async () => (await import('/src/realism/buzz.ts')).feeling());
+const swims = (page) => page.evaluate(() => document.querySelector('.battlefield-viewport').style.filter.includes('#buzz'));
+await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('pizza', { x: 1200, y: 1200 }); });
+await ann.waitForTimeout(2000);
+await pick('pizza', 'Take a bite');
+const slice = async (page) => (await propsOf(page)).find((p) => p.kind === 'pizza')?.fill;
+check('a bite of pizza leaves the rest, on both screens', await until(async () => Math.abs((await slice(bob)) - 7 / 8) < 0.01), [await slice(ann), await slice(bob)]);
+await pick('pizza', 'Take a bite', 4);
+check('…down to the crust', await until(async () => Math.abs((await slice(bob)) - 3 / 8) < 0.01, 4000), await slice(bob));
+// (By the crust: there's nothing left in the middle to point at.)
+await pick('pizza', 'Take a bite', 3, true);
+check('…and then that too', await until(async () => !(await propsOf(bob)).length), (await propsOf(bob)).length);
+const before0 = await buzz(ann);
+await R(ann, (s) => s.spawn('everclear', { x: 1200, y: 1200 }));
+await ann.waitForTimeout(1500);
+for (let i = 0; i < 3; i++) {
+  await pick('everclear', 'Chug it');
+  await pick('everclear', 'Refill');
+}
+check('Everclear goes to your head', !before0.drunk && await until(async () => (await buzz(ann)).drunk > 0.3 && swims(ann), 20_000), [before0, await buzz(ann)]);
+check('…and to nobody else’s', !(await buzz(bob)).drunk && !(await swims(bob)));
+await R(ann, (s) => { s.clearTable(); s.spawn('joint', { x: 1200, y: 1200 }); });
+await ann.waitForTimeout(1500);
+await pick('joint', 'Take a hit');
+check('a hit makes you high', await until(async () => (await buzz(ann)).high > 0.03, 15_000), await buzz(ann));
+await ann.evaluate(async () => (await import('/src/realism/buzz.ts')).soberUp());
+check('…until you sober up', await until(async () => !(await swims(ann)) && !(await buzz(ann)).drunk, 3000));
+
 const gameNow = (page) => page.evaluate(() => JSON.stringify(Object.values(window.__game.getState().cards).map((c) => [c.guid, c.zone, c.x, c.y, c.tapped])));
 const gameWas = await gameNow(ann);
 await R(ann, (s) => s.spawn('pils', { x: 1800, y: 1000 }));
