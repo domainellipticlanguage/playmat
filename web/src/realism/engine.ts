@@ -2781,8 +2781,15 @@ export class Engine {
     return pull.multiplyScalar(far / ((hit - down) / GRAVITY + (KEEP * 2 * up) / GRAVITY)).setZ(-down);
   }
 
-  /** Off the table it comes, as cleanly as it was shown: the one thing about a
-   * shot that isn't left to the physics. */
+  /** End over end, more or less the way it's going. */
+  private spinOff(body: RAPIER.RigidBody, v: { x: number; y: number }, rate: number): void {
+    const a = Math.atan2(v.y, v.x) + (Math.random() - 0.5) * 1.6;
+    body.setAngvel({ x: -Math.sin(a) * rate, y: Math.cos(a) * rate, z: 14 * (Math.random() - 0.5) }, true);
+  }
+
+  /** Off the table it comes, as a ball does cleanly, just as it was shown: the
+   * one thing about a shot that isn't left to the physics. A coin is another
+   * matter. It depends how it lands, and nobody can tell how it'll land. */
   private rebound(e: Prop, was: RAPIER.Vector): void {
     const v = e.body.linvel();
     if (v.z - was.z < 6) {
@@ -2795,9 +2802,20 @@ export class Engine {
     // Met something else first? Then it's on its own.
     if (p.z > e.model.half + 0.8 || hit < 8 || this.glassAround(p, e)) return;
     const [x, y] = [was.x * KEEP, was.y * KEEP];
-    e.body.setLinvel({ x, y, z: hit * REBOUND }, true);
     const r = e.model.ball;
-    e.body.setAngvel(r ? { x: -y / r, y: x / r, z: 0 } : { x: 0, y: 0, z: 14 }, true);
+    if (r) {
+      e.body.setLinvel({ x, y, z: hit * REBOUND }, true);
+      e.body.setAngvel({ x: -y / r, y: x / r, z: 0 }, true);
+      return;
+    }
+    // Mostly a bit off; and now and then it catches its edge, and that's that.
+    const bit = () => Math.random() + Math.random() + Math.random() - 1.5;
+    const edge = Math.random() < 0.15;
+    const a = bit() * (edge ? 1.6 : 0.27);
+    const k = edge ? 0.6 : 1 + bit() * 0.3;
+    const out = { x: (x * Math.cos(a) - y * Math.sin(a)) * k, y: (x * Math.sin(a) + y * Math.cos(a)) * k };
+    e.body.setLinvel({ ...out, z: hit * REBOUND * (edge ? 0.55 : 1 + bit() * 0.2) }, true);
+    this.spinOff(e.body, out, edge ? 25 : 5 + Math.random() * 11);
   }
 
   /** Where it'll go if I let go now, as far as the table has a say in it.
@@ -2901,7 +2919,9 @@ export class Engine {
     if (!release) return;
     if (h.sling) {
       body.setLinvel(shot ?? { x: 0, y: 0, z: 0 }, true);
-      body.setAngvel({ x: 0, y: 0, z: shot && !model.ball ? 14 : 0 }, true);
+      // A coin turns over as it goes; off the table, it only wobbles on the way down.
+      if (shot && !model.ball) this.spinOff(body, shot, h.sling.how === 'lob' ? 6 + Math.random() * 8 : 2 + Math.random() * 5);
+      else body.setAngvel({ x: 0, y: 0, z: 0 }, true);
       h.prop.bank = shot && h.sling.how === 'bounce' ? shot.z : undefined;
       return;
     }

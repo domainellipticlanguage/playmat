@@ -624,9 +624,12 @@ check('…until it has burned off, and the glass is still there', await until(as
     const d = window.__engine.dice.get(g);
     return d && { ...window.__engine.against(d.p), px: d.p.x, py: d.p.y };
   }, quarter);
+  // A coin is a gamble, however well it's aimed; so, without the luck.
+  await ann.evaluate(() => { window.__luck = Math.random; Math.random = () => 0.5; });
   await ann.keyboard.down('Shift');
   await shoot(lies, (await propsOf(ann)).find((p) => p.kind === 'rum').id, 'aim-quarter');
   await ann.keyboard.up('Shift');
+  await ann.evaluate(() => { Math.random = window.__luck; });
   check('shift-drag bounces a quarter into a glass', await ann.evaluate((g) => !!window.__engine.dice.get(g)?.cup, quarter), await where([quarter]));
   await wipe([quarter]);
 
