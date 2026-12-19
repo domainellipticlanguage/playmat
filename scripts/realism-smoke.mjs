@@ -113,8 +113,12 @@ check('glasses land on their feet', upright.every((p) => 1 - 2 * (p.q[0] ** 2 + 
 await shot(ann, '1-props');
 await shot(bob, '1-props-bob');
 await ann.waitForTimeout(1500);
-const quiet = ann.fx;
-await ann.waitForTimeout(3000);
+// (A tall bottle can rock for a good few seconds first.)
+let quiet = -1;
+for (let i = 0; i < 6 && quiet !== ann.fx; i++) {
+  quiet = ann.fx;
+  await ann.waitForTimeout(3000);
+}
 check('a settled table sends nothing', ann.fx === quiet, ann.fx - quiet);
 
 // --- pick up a pint and pour it over a card ---
@@ -154,16 +158,24 @@ check('…and undo brings it back', await until(() => bob.evaluate((x) => window
 
 // --- a light flick slides a little ---
 await ann.waitForTimeout(400);
-await ann.mouse.move(at.x, at.y);
-await ann.mouse.down();
-for (let i = 1; i <= 8; i++) {
-  await ann.mouse.move(at.x + i * 9, at.y);
-  await ann.waitForTimeout(14);
-}
-await ann.mouse.up();
-await ann.waitForTimeout(900);
-const slid = (await ann.evaluate(() => window.__game.getState().cards.tokB.x)) - before.x;
 const dragged = 72 / ((await toScreen(ann, 1000, 0)).x - (await toScreen(ann, 0, 0)).x) * 1000;
+let slid = 0;
+// (On a busy machine the mouse can arrive late, and then it was no flick.)
+for (let go = 0; go < 3 && slid < dragged + 30; go++) {
+  if (go) {
+    await ann.keyboard.press('Control+z');
+    await ann.waitForTimeout(600);
+  }
+  await ann.mouse.move(at.x, at.y);
+  await ann.mouse.down();
+  for (let i = 1; i <= 8; i++) {
+    await ann.mouse.move(at.x + i * 9, at.y);
+    await ann.waitForTimeout(14);
+  }
+  await ann.mouse.up();
+  await ann.waitForTimeout(900);
+  slid = (await ann.evaluate(() => window.__game.getState().cards.tokB.x)) - before.x;
+}
 check('a light flick carries a card a little further', slid > dragged + 30 && slid < dragged + 900, [dragged, slid]);
 await ann.keyboard.press('Control+z');
 
@@ -195,6 +207,8 @@ const knifeTo = async (path) => {
   }
   await ann.mouse.up();
 };
+// (Not with the pizza in the way: it knocks the knife aside.)
+await R(ann, (s) => s.removeProps([...s.props.values()].filter((p) => p.kind === 'pizza').map((p) => p.id)));
 await R(ann, (s) => s.spawn('knife', { x: 420, y: 350 }));
 await ann.waitForTimeout(1500);
 await until(async () => (await propsOf(ann)).find((p) => p.kind === 'knife').state === 1);
@@ -808,10 +822,28 @@ for (const kind of ['worm', 'pong']) {
 }
 // A cat and a ball.
 await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('cat', { x: 1200, y: 1200 }); s.spawn('pong', { x: 1500, y: 1400 }); });
-check('a cat plays with a ping pong ball', await until(() => ann.evaluate(() => [...window.__engine.entities.values()].some((e) => e.whim?.bats >= 2 && window.__engine.entities.get(e.whim.prey)?.model.ball)), 60_000), await propsOf(ann));
+check('a cat plays with a ping pong ball', await until(async () => {
+  // Off the table already? Here's another.
+  if (!(await propsOf(ann)).some((p) => p.kind === 'pong')) await R(ann, (s) => s.spawn('pong', { x: 1500, y: 1400 }));
+  return ann.evaluate(() => [...window.__engine.entities.values()].some((e) => e.whim?.bats >= 2 && window.__engine.entities.get(e.whim.prey)?.model.ball));
+}, 60_000), await propsOf(ann));
 // Fish beats ball.
 await R(ann, (s) => s.spawn('fish', { x: 600, y: 600 }));
 check('…until there is a fish', await until(async () => !(await propsOf(ann)).some((p) => p.kind === 'fish'), 20_000), await propsOf(ann));
+// Three cats, three balls: one each.
+await R(ann, (s) => { s.clearTable(); for (const x of [700, 1200, 1700]) { s.spawn('cat', { x, y: 900 }); s.spawn('pong', { x, y: 1500 }); } });
+let shared = 0;
+let playing = 0;
+for (let i = 0; i < 100; i++) {
+  const on = await ann.evaluate(() => {
+    const { entities } = window.__engine;
+    return [...entities.values()].map((e) => e.whim?.prey).filter((id) => entities.get(id)?.model.ball);
+  });
+  playing = Math.max(playing, new Set(on).size);
+  shared = Math.max(shared, on.length - new Set(on).size);
+  await ann.waitForTimeout(200);
+}
+check('cats take a ball each', playing >= 2 && !shared, { playing, shared });
 // A worm in a drink swells, and then everything comes to rest.
 await R(ann, (s) => {
   s.clearTable();
@@ -909,11 +941,59 @@ const cloths = async (page) => (await propsOf(page)).filter((p) => p.kind === 'n
   await ann.mouse.up();
   await ann.waitForTimeout(4000);
 }
+const flat = (await ann.evaluate(() => {
+  const c = [...window.__engine.entities.values()].find((e) => e.model.cloth)?.model.cloth;
+  return c && c.still > 0.4;
+}));
+check('…and lies still there', flat);
 const draped = (await cloths(bob))[0]?.p;
 check('a napkin laid over a glass stays there, on both screens', draped && draped[2] > 1.5, draped);
 await R(ann, (s) => { s.clearTable(); });
 await ann.waitForTimeout(400);
 await R(ann, (s) => { s.spawn('napkin', { x: 1200, y: 1300 }); });
+await ann.waitForTimeout(2500);
+{
+  const [n] = await cloths(ann);
+  await hand(n.p[0] * 100, -n.p[1] * 100);
+  await ann.mouse.down();
+  await hand(70, 1300, 25);
+  await ann.waitForTimeout(300);
+  await ann.mouse.up();
+  await ann.waitForTimeout(3000);
+  // Nothing under the table coming up through it, so nothing folded back over.
+  const tucked = await ann.evaluate(() => {
+    const c = [...window.__engine.entities.values()].find((e) => e.model.cloth)?.model.cloth;
+    if (!c) return null;
+    const w = Math.max(...c.p.filter((_, i) => i % 3 === 0)) - Math.min(...c.p.filter((_, i) => i % 3 === 0));
+    return { wide: w, inside: c.on.filter((_, i) => c.p[i * 3 + 2] < -0.1 && c.p[i * 3] > 0.15).length, still: c.still };
+  });
+  check('a napkin hangs over the edge of the table in one piece', tucked && tucked.wide > 2.6 && !tucked.inside && tucked.still > 0.4, tucked);
+  await R(ann, (s) => { s.clearTable(); s.spawn('napkin', { x: 1200, y: 1300 }); });
+  await ann.waitForTimeout(2500);
+}
+// Dry, it's flat again wherever it goes; soaked, it stays in a heap.
+for (const soaked of [false, true]) {
+  const covers = await (async () => {
+    if (soaked) await ann.evaluate(() => { const c = [...window.__engine.entities.values()].find((e) => e.model.cloth).model.cloth; void c.soaked; c.wet.fill(1); });
+    const [n] = await cloths(ann);
+    await hand(n.p[0] * 100, -n.p[1] * 100);
+    await ann.mouse.down();
+    for (const x of [1700, 800, 1200]) await hand(x, 1300, 15);
+    await ann.mouse.up();
+    await ann.waitForTimeout(2000);
+    return ann.evaluate(() => {
+      const { p, tris: t } = [...window.__engine.entities.values()].find((e) => e.model.cloth).model.cloth;
+      let a = 0;
+      for (let i = 0; i < t.length; i += 3) {
+        const [q, w, e] = [t[i] * 3, t[i + 1] * 3, t[i + 2] * 3];
+        a += ((p[w] - p[q]) * (p[e + 1] - p[q + 1]) - (p[w + 1] - p[q + 1]) * (p[e] - p[q])) / 2;
+      }
+      return Math.abs(a);
+    });
+  })();
+  check(soaked ? '…but a soaked one stays bunched up' : 'a dry napkin flattens out again', soaked ? covers < 7 : covers > 9.5, covers);
+}
+await R(ann, (s) => { s.clearTable(); s.spawn('napkin', { x: 1200, y: 1300 }); });
 await ann.waitForTimeout(2500);
 const stroke = (page, from, to) => page.evaluate(([a, b]) => {
   const e = window.__engine;

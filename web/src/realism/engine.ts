@@ -1763,13 +1763,16 @@ export class Engine {
       if (this.dead) return;
       for (const e of napkins) {
         if (!this.entities.has(e.rec.id)) continue;
-        const { p, near, g } = e.model.cloth!;
+        const { p, near, g, wet: damp } = e.model.cloth!;
+        const was = damp.slice();
         const color = g.attributes.color as THREE.BufferAttribute;
         const c = color.array as Float32Array;
         const old = c.slice();
         for (let i = 0; i < near.length; i++) {
           const wet = Math.abs(p[i * 3 + 2]) < 0.4 ? at(p[i * 3] * 100, -p[i * 3 + 1] * 100) : null;
           if (wet) e.soakingUntil = now + 1000;
+          if (wet) damp[i] += (1 - damp[i]) * 0.5;
+          if (now < e.soakingUntil) damp[i] += (near[i].reduce((sum, j) => sum + was[j], 0) / near[i].length - was[i]) * 0.3;
           for (let k = 0; k < 3; k++) {
             let v = old[i * 3 + k];
             // Wicking only ever darkens: the wet spreads, the dry doesn't.
@@ -3519,6 +3522,12 @@ export class Engine {
       return [{ p: o.shownP, q: o.shownQ, v: this.velocity(o), reach, bulk: bulkOf(o.model) }];
     });
     const home = mine || held || e.rec.p[2] < -1 ? null : tmpV2.set(...e.rec.p);
+    // Put down on top of whichever others are there, the latest uppermost.
+    if (held || kick || !cloth.landed) {
+      const below = [...this.entities.values()].filter((o) => o !== e && o.model.cloth && o.shownP.distanceTo(e.shownP) < o.model.radius + cloth.radius);
+      cloth.level = Math.min(6, Math.max(0, ...below.map((o) => o.model.cloth!.level + 1)));
+      cloth.landed = cloth.touching > 0.5 && !held;
+    }
     const lively = cloth.step(dt, e.shownP, e.shownQ, { pinch: held ? e.shownP.clone() : null, home, kick, lumps, table: !this.flippedUntil });
     if (mine && !held) {
       if (lively) {
@@ -3526,6 +3535,8 @@ export class Engine {
         e.body.setTranslation(cloth.mid, true);
         e.body.setLinvel(cloth.v, true);
         e.shownP.copy(cloth.mid);
+        e.body.setRotation(cloth.q, true);
+        e.shownQ.copy(cloth.q);
       } else if (e.drift) {
         e.drift = undefined;
         e.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -3746,7 +3757,10 @@ export class Engine {
       // Something is standing there, minding its own business.
       const prey = [...this.entities.values()].filter((o) => !o.whim && !dieOf(o.rec.id) && o.rec.state === RESTING && o.shownP.z > 0 && !this.hot(o.shownP.x, o.shownP.y));
       // Nothing else on the table comes close.
-      const ball = [...this.entities.values()].find((o) => o.model.ball && o.rec.state !== HELD && o.shownP.z > 0 && !this.glassAround(o.shownP, o) && !this.hot(o.shownP.x, o.shownP.y));
+      // (One each, though: the nearest that nobody else is playing with.)
+      const ball = [...this.entities.values()]
+        .filter((o) => o.model.ball && o.rec.state !== HELD && o.shownP.z > 0 && !this.spokenFor(o, e) && !this.glassAround(o.shownP, o) && !this.hot(o.shownP.x, o.shownP.y))
+        .sort((a, b) => a.shownP.distanceTo(p) - b.shownP.distanceTo(p))[0];
       if (ball && Math.random() < 0.8) return go(ball.shownP.x, ball.shownP.y, SIT, ball.rec.id);
       const food = prey.filter((o) => edible(o.rec.kind) && !this.spokenFor(o, e));
       if (food.length && Math.random() < 0.6) {
@@ -3821,6 +3835,19 @@ export class Engine {
     }
   }
 
+  /** Cats go through each other, or they'd get stuck. They'd rather not. */
+  private elbowRoom(e: Prop, speed: number): THREE.Vector3 {
+    const p = e.body.translation();
+    const shove = new THREE.Vector3();
+    for (const o of this.entities.values()) {
+      if (o === e || !o.whim) continue;
+      const away = tmpV.set(p.x - o.shownP.x, p.y - o.shownP.y, 0);
+      const d = away.length();
+      if (d > 0.01 && d < 2.6) shove.addScaledVector(away, (speed * 0.7 * (1 - d / 2.6)) / d);
+    }
+    return shove;
+  }
+
   /** A ball! After it, smack it, after it again. */
   private play(e: Prop, w: Whim, ball: Prop, turn: (yaw: number, rate: number) => number, dt: number, now: number): void {
     const { body } = e;
@@ -3830,6 +3857,16 @@ export class Engine {
     const far = Math.hypot(dx, dy);
     // Into a cup, or over the edge while it watched.
     if (this.glassAround(ball.shownP, ball)) return this.settleCat(e, SIT, 4000);
+    // Two balls that have crossed paths: each cat takes the one that came to it.
+    for (const o of this.entities.values()) {
+      const other = o !== e && o.whim && this.mine(o) ? this.entities.get(o.whim.prey ?? '') : undefined;
+      if (!other?.model.ball || other === ball) continue;
+      const d = (a: Prop, b: Prop) => a.shownP.distanceTo(b.shownP);
+      if (d(e, ball) + d(o, other) < d(e, other) + d(o, ball) + 2) continue;
+      w.prey = other.rec.id;
+      o.whim!.prey = ball.rec.id;
+      return;
+    }
     // Right under it, which way it is means nothing.
     const off = far > 1 ? turn(Math.atan2(dy, dx), 9) : 0;
     // It would roll clean off the table every time otherwise.
@@ -3849,7 +3886,8 @@ export class Engine {
       // Not off the table, not even for this.
       const inside = p.x + dx / far > 1.2 && p.x + dx / far < TABLE / 100 - 1.2 && p.y + dy / far < -1.2 && p.y + dy / far > 1.2 - TABLE / 100;
       const speed = inside ? (w.bats ? 11 : 7) * Math.max(0.1, Math.cos(Math.min(off, 1.5))) * THREE.MathUtils.clamp((far - 2.4) / 1.5, 0, 1) : 0;
-      body.setLinvel({ x: Math.cos(w.yaw) * speed, y: Math.sin(w.yaw) * speed, z }, true);
+      const shove = inside ? this.elbowRoom(e, speed) : tmpV.set(0, 0, 0);
+      body.setLinvel({ x: Math.cos(w.yaw) * speed + shove.x, y: Math.sin(w.yaw) * speed + shove.y, z }, true);
       return;
     }
     body.setLinvel({ x: 0, y: 0, z }, true);
@@ -4002,14 +4040,7 @@ export class Engine {
     const wired = wiredOf(e.rec.fill);
     const off = turn(Math.atan2(dy, dx) + weave, 5 + wired * 7);
     const speed = (w.mode === 'leave' ? 15 : now < w.calmAt ? 14 : prey?.rec.kind === 'fish' ? 12 : 5 - drunk * 1.5 + wired * 12) * Math.max(0.1, Math.cos(Math.min(off, 1.5)));
-    // Cats go through each other, or they'd get stuck. They'd rather not.
-    const shove = new THREE.Vector3();
-    for (const o of this.entities.values()) {
-      if (o === e || !o.whim) continue;
-      const away = tmpV.set(p.x - o.shownP.x, p.y - o.shownP.y, 0);
-      const d = away.length();
-      if (d > 0.01 && d < 2.6) shove.addScaledVector(away, (speed * 0.7 * (1 - d / 2.6)) / d);
-    }
+    const shove = this.elbowRoom(e, speed);
     body.setLinvel({ x: Math.cos(w.yaw) * speed + shove.x, y: Math.sin(w.yaw) * speed + shove.y, z: v.z }, true);
   }
 
@@ -4072,14 +4103,14 @@ export class Engine {
   private stepFluid(now: number): void {
     if (!this.fluid) return;
     const walls: [number, number, number][] = [];
-    const mops: [number, number, number][] = [];
+    const mops: [number, number, number, number][] = [];
     let wiping = false;
     for (const e of this.entities.values()) {
       const { x, y, z } = e.shownP;
       if (e.model.vessel && Math.abs(z - e.model.half) < 0.12) walls.push([x * 100, -y * 100, (e.model.vessel.foot ?? e.model.vessel.r) * 92]);
       const { cloth } = e.model;
       if (cloth && cloth.touching > 0.06) {
-        mops.push([cloth.touch.x * 100, -cloth.touch.y * 100, 52 * Math.sqrt(cloth.area * Math.min(1, cloth.touching * 1.5))]);
+        mops.push([cloth.touch.x * 100, -cloth.touch.y * 100, 52 * Math.sqrt(cloth.area * Math.min(1, cloth.touching * 1.5)), 1 - (2 / 3) * Math.min(1, cloth.soaked * 1.25)]);
         wiping ||= e.rec.state !== RESTING || now < e.soakingUntil;
       }
     }
@@ -4087,7 +4118,7 @@ export class Engine {
     for (const e of this.entities.values()) {
       if (!e.whim || poseOf(e.rec.wear) !== EAT || e.rec.state === HELD || this.eating(e)) continue;
       const m = this.muzzle(e);
-      mops.push([m.x * 100, -m.y * 100, 60]);
+      mops.push([m.x * 100, -m.y * 100, 60, 1]);
       wiping = true;
     }
     this.fluid.setFizz(now, this.puddles.flatMap((s) => {

@@ -39,12 +39,12 @@ const QUAD = `varying vec2 uv_; void main() { uv_ = position.xy * 0.5 + 0.5; gl_
 /** Shared by the passes: bed height, with walls where glasses stand. */
 const GROUND = `
   uniform sampler2D depth, bed; uniform vec2 px; uniform vec3 walls[${MAX_DISCS}]; uniform int nWalls;
-  uniform vec3 mops[4]; uniform int nMops;
+  uniform vec4 mops[4]; uniform int nMops;
   float napkin(vec2 p) {
     float on = 0.0;
     for (int i = 0; i < 4; i++) {
       if (i >= nMops) break;
-      on = max(on, 1.0 - smoothstep(mops[i].z * 0.8, mops[i].z, distance(p, mops[i].xy)));
+      on = max(on, mops[i].w * (1.0 - smoothstep(mops[i].z * 0.8, mops[i].z, distance(p, mops[i].xy))));
     }
     return on;
   }
@@ -233,7 +233,7 @@ export class Fluid {
       px: { value: new THREE.Vector2(1 / size, 1 / size) },
       bed: { value: this.bed }, walls: { value: walls }, nWalls: { value: 0 },
       depth: { value: null }, flow: { value: null },
-      nMops: { value: 0 }, mops: { value: Array.from({ length: 4 }, () => new THREE.Vector3()) },
+      nMops: { value: 0 }, mops: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
     };
     const pass = (fragmentShader: string, uniforms: Record<string, THREE.IUniform> = {}) =>
       new THREE.ShaderMaterial({
@@ -339,9 +339,10 @@ export class Fluid {
 
   /**
    * Advance the puddles. Circles are [x, y, radius] in table units: `walls`
-   * are glasses standing on the table, `mops` are napkins (`busy`: on the move).
+   * are glasses standing on the table, `mops` are napkins (`busy`: on the move),
+   * with how well each still takes anything up.
    */
-  step(now: number, walls: [number, number, number][], mops: [number, number, number][], busy: boolean): void {
+  step(now: number, walls: [number, number, number][], mops: [number, number, number, number][], busy: boolean): void {
     if (!this.mesh.visible && !this.queue.length) return;
     const lively = this.lively(now) || busy || this.blaze.length > 0;
     if (!lively && now - this.lastStep < Fluid.IDLE_MS) return;
@@ -353,7 +354,9 @@ export class Fluid {
       for (let i = 0; i < n.value; i++) u.value[i].set(from[i][0] / TABLE, from[i][1] / TABLE, from[i][2] / TABLE);
     };
     fill(this.shared.walls, this.shared.nWalls, walls);
-    fill(this.shared.mops, this.shared.nMops, mops);
+    const { mops: m, nMops } = this.shared;
+    nMops.value = Math.min(mops.length, m.value.length);
+    for (let i = 0; i < nMops.value; i++) m.value[i].set(mops[i][0] / TABLE, mops[i][1] / TABLE, mops[i][2] / TABLE, mops[i][3]);
 
     const before = this.r.getRenderTarget();
     const auto = this.r.autoClear;

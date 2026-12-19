@@ -1,6 +1,7 @@
 /**
- * The napkin: a sheet of points tied to their neighbors, pulled down by the
- * same gravity as everything else and caught by the air on the way. To the
+ * The napkin: a sheet of points tied to their neighbors, and forever trying to
+ * be flat again. It's paper: it droops and flexes, but it doesn't hang like a
+ * rag. Next to no weight, so the air catches it on the way down. To the
  * rest of the engine, and to the other players, it's one point and where it's
  * going; which way it folds each screen works out for itself.
  *
@@ -8,13 +9,17 @@
  * id, so there's nothing extra to send.
  */
 import * as THREE from 'three';
-import { boxHull, mesh, solid, type Model } from './models';
+import { boxHull, canvasTexture, mesh, solid, type Model } from './models';
 
 const SIZE = 3.2;
 const CELLS = 22;
 const STEP = 1 / 120;
-const GRAVITY = 160;
-const PASSES = 7;
+/** Less than anything else here falls with, for being mostly air. */
+const GRAVITY = 75;
+const PASSES = 5;
+/** How hard it goes back to being flat, each step. */
+const STIFF = 0.11;
+const DRY_MS = 180_000;
 /** How far it stays off whatever it's lying on. */
 const THICK = 0.05;
 const TOP = 24;
@@ -109,16 +114,26 @@ export class Cloth {
   touching = 0;
   readonly touch = new THREE.Vector3();
 
+  /** How wet each point is: paper that's soaked has no stiffness left in it. */
+  readonly wet: Float32Array;
+  private dried = 0;
   private readonly ties: Int32Array;
   private readonly long: Float32Array;
   private readonly firm: Float32Array;
   private readonly tris: Int32Array;
   private readonly rough: Float32Array;
+  /** How many other napkins it's lying on. */
+  level = 0;
+  /** Down, since it was last picked up or thrown. */
+  landed = false;
+  /** How it's lying, as a whole. */
+  readonly q = new THREE.Quaternion();
   private placed = false;
   private held = -1;
   /** What's under the fingers, and where each bit is from the one in the middle. */
   private grip: { i: number; x: number; y: number }[] = [];
   private still = 0;
+  private readonly spot = new THREE.Vector3();
   private since = 0;
   private scene = '';
 
@@ -178,10 +193,12 @@ export class Cloth {
     this.middle = [this.on.reduce((s, [x]) => s + x, 0) / n, this.on.reduce((s, [, y]) => s + y, 0) / n];
     this.p = new Float32Array(n * 3);
     this.was = new Float32Array(n * 3);
+    this.wet = new Float32Array(n);
     // Never quite flat, even lying on a table.
-    this.rough = new Float32Array(this.on.map(([x, y]) => 0.12 + 0.06 * Math.sin(x * 2.1 + y) + 0.045 * Math.sin(y * 3.3 - x * 1.7) + 0.012 * Math.sin(x * 7 + y * 5)));
+    this.rough = new Float32Array(this.on.map(([x, y]) => 0.07 + 0.035 * Math.sin(x * 1.6 + y) + 0.025 * Math.sin(y * 1.9 - x * 1.3)));
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
     g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(this.on.flatMap(([x, y]) => [x / SIZE + 0.5, y / SIZE + 0.5])), 2));
     g.setIndex(tris);
     this.lay(new THREE.Vector3(), new THREE.Quaternion());
     this.placed = false;
@@ -191,6 +208,16 @@ export class Cloth {
     return Math.max(...this.on.map(([x, y]) => Math.hypot(x - this.middle[0], y - this.middle[1])));
   }
 
+  /** All of it, from dry to dripping; and drying, over a few minutes. */
+  get soaked(): number {
+    const now = performance.now();
+    const left = Math.exp((this.dried - now) / DRY_MS);
+    this.dried = now;
+    let sum = 0;
+    for (let i = 0; i < this.wet.length; i++) sum += this.wet[i] *= left;
+    return sum / this.wet.length;
+  }
+
   /** Flat, here. */
   private lay(at: THREE.Vector3, q: THREE.Quaternion): void {
     const d = new THREE.Vector3();
@@ -198,6 +225,7 @@ export class Cloth {
       d.set(x - this.middle[0], y - this.middle[1], this.rough[i]).applyQuaternion(q).add(at).toArray(this.p, i * 3);
     });
     this.was.set(this.p);
+    this.q.copy(q);
     this.placed = true;
     this.sum();
     this.draw(at);
@@ -208,12 +236,15 @@ export class Cloth {
     const colors = this.g.attributes.color.array as Float32Array;
     this.on.forEach((on, i) => {
       const s = whole.find(on);
+      this.wet[i] = s.reduce((n, [j, w]) => n + whole.wet[j] * w, 0);
       for (let k = 0; k < 3; k++) {
         this.p[i * 3 + k] = s.reduce((n, [j, w]) => n + whole.p[j * 3 + k] * w, 0);
         colors[i * 3 + k] = s.reduce((n, [j, w]) => n + (whole.g.attributes.color.array as Float32Array)[j * 3 + k] * w, 0);
       }
     });
+    this.dried = whole.dried;
     this.was.set(this.p);
+    this.q.copy(whole.q);
     this.placed = true;
     this.sum();
     this.draw(at);
@@ -301,6 +332,54 @@ export class Cloth {
     });
   }
 
+  /** Back towards flat. Not a spring, or it would be made of rubber: it's
+   * moved there without being any faster for it. */
+  private flatten(home: THREE.Quaternion | null): void {
+    const { p, was, on, middle, q, wet } = this;
+    const n = on.length;
+    let [cx, cy, cz] = [0, 0, 0];
+    for (let i = 0; i < p.length; i += 3) {
+      cx += p[i] / n;
+      cy += p[i + 1] / n;
+      cz += p[i + 2] / n;
+    }
+    // Which way the sheet's own x and y have ended up pointing, on the whole.
+    const [a, b] = [new THREE.Vector3(), new THREE.Vector3()];
+    for (let i = 0; i < n; i++) {
+      const [u, v] = [on[i][0] - middle[0], on[i][1] - middle[1]];
+      const [x, y, z] = [p[i * 3] - cx, p[i * 3 + 1] - cy, p[i * 3 + 2] - cz];
+      a.set(a.x + u * x, a.y + u * y, a.z + u * z);
+      b.set(b.x + v * x, b.y + v * y, b.z + v * z);
+    }
+    const [x, y, turn] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    for (let k = 0; k < 4; k++) {
+      x.set(1, 0, 0).applyQuaternion(q);
+      y.set(0, 1, 0).applyQuaternion(q);
+      const fit = Math.abs(x.dot(a) + y.dot(b)) + 1e-6;
+      turn.crossVectors(x, a).add(y.cross(b)).divideScalar(fit);
+      const by = Math.min(1, turn.length());
+      if (by < 1e-5) break;
+      q.premultiply(new THREE.Quaternion().setFromAxisAngle(turn.normalize(), by)).normalize();
+    }
+    if (home) q.slerp(home, 0.06);
+    x.set(1, 0, 0).applyQuaternion(q);
+    y.set(0, 1, 0).applyQuaternion(q);
+    for (let i = 0; i < n; i++) {
+      const [u, v] = [on[i][0] - middle[0], on[i][1] - middle[1]];
+      const j = i * 3;
+      const k = STIFF * (1 - wet[i]) ** 3;
+      const dx = (cx + x.x * u + y.x * v - p[j]) * k;
+      const dy = (cy + x.y * u + y.y * v - p[j + 1]) * k;
+      const dz = (cz + x.z * u + y.z * v - p[j + 2]) * k;
+      p[j] += dx;
+      p[j + 1] += dy;
+      p[j + 2] += dz;
+      was[j] += dx * 0.85;
+      was[j + 1] += dy * 0.85;
+      was[j + 2] += dz * 0.85;
+    }
+  }
+
   private sum(): void {
     const { p, was, mid, v, touch } = this;
     const n = p.length / 3;
@@ -338,7 +417,7 @@ export class Cloth {
     this.scene = scene;
     this.since += dt;
     // It could fidget for ever over something awkward.
-    if (this.still > 0.5 || this.since > 12) return false;
+    if (this.still > 0.7 || this.since > 12) return false;
 
     if (pinch && this.held < 0) {
       let least = Infinity;
@@ -361,7 +440,10 @@ export class Cloth {
     const turns = lumps.map((l) => ({ ...l, m: new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationFromQuaternion(l.q)).elements }));
     const steps = Math.min(8, Math.max(1, Math.round(dt / STEP)));
     const from = pinch && this.held >= 0 ? new THREE.Vector3().fromArray(p, held) : null;
-    let fastest = 0;
+    const before = p.slice();
+    const { wet } = this;
+    const soaked = this.soaked;
+    const floor = THICK + this.level * 0.09;
     for (let s = 1; s <= steps; s++) {
       for (let i = 0; i < p.length; i += 3) {
         let vx = p[i] - was[i];
@@ -380,8 +462,21 @@ export class Cloth {
         was[i + 2] = p[i + 2];
         p[i] += vx * cap;
         p[i + 1] += vy * cap;
-        p[i + 2] += vz * cap - GRAVITY * STEP * STEP;
+        p[i + 2] += vz * cap - GRAVITY * (1 + wet[i / 3]) * STEP * STEP;
       }
+      if (from) {
+        // The rest of it comes along with the hand, a bit behind.
+        const [dx, dy, dz] = [pinch!.x - from.x, pinch!.y - from.y, pinch!.z - from.z].map((d) => (d / steps) * 0.75 * (1 - soaked) ** 2);
+        for (let i = 0; i < p.length; i += 3) {
+          p[i] += dx;
+          was[i] += dx;
+          p[i + 1] += dy;
+          was[i + 1] += dy;
+          p[i + 2] += dz;
+          was[i + 2] += dz;
+        }
+      }
+      this.flatten(home ? q : null);
       for (let pass = 0; pass < PASSES; pass++) {
         if (from) {
           const t = s / steps;
@@ -390,9 +485,10 @@ export class Cloth {
           p[held + 2] = from.z + (pinch!.z - from.z) * t;
           // Smoothed out as it's picked up, but not in a snap.
           for (const { i, x, y } of this.grip) {
-            p[i] += (p[held] + x - p[i]) * 0.04;
-            p[i + 1] += (p[held + 1] + y - p[i + 1]) * 0.04;
-            p[i + 2] += (p[held + 2] - p[i + 2]) * 0.04;
+            const k = 0.04 * (1 - 0.95 * wet[i / 3]);
+            p[i] += (p[held] + x - p[i]) * k;
+            p[i + 1] += (p[held + 1] + y - p[i + 1]) * k;
+            p[i + 2] += (p[held + 2] - p[i + 2]) * k;
           }
         }
         for (let t = 0; t < long.length; t++) {
@@ -402,7 +498,9 @@ export class Cloth {
           const dy = p[b + 1] - p[a + 1];
           const dz = p[b + 2] - p[a + 2];
           const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6;
-          const k = ((d - long[t]) / d) * firm[t];
+          // The ones that only keep it from bending go when it's wet.
+          const limp = firm[t] < 0.2 ? 1 - 0.9 * Math.max(wet[a / 3], wet[b / 3]) : 1;
+          const k = ((d - long[t]) / d) * firm[t] * limp;
           p[a] += dx * k;
           p[a + 1] += dy * k;
           p[a + 2] += dz * k;
@@ -414,15 +512,25 @@ export class Cloth {
       for (const l of turns) this.rest(l);
       for (let i = 0; i < p.length; i += 3) {
         const [x, y] = [p[i], p[i + 1]];
-        if (table && p[i + 2] < THICK && p[i + 2] > -1.5 && x > 0 && x < TOP && y < 0 && y > -TOP) {
-          p[i + 2] = THICK;
-          was[i + 2] = THICK;
+        // How far in from the edge of the table. Hanging over it, it goes
+        // against the side, not underneath and up through the top.
+        const edge = Math.min(x, TOP - x, -y, y + TOP);
+        const under = table && edge > 0 && p[i + 2] < floor;
+        if (under && was[i + 2] < 0 && edge < Math.min(1.2, floor - p[i + 2])) {
+          const to = edge + 0.01;
+          const k = edge === x || edge === TOP - x ? 0 : 1;
+          const way = edge === x || edge === y + TOP ? -1 : 1;
+          p[i + k] += way * to;
+          // And stops swinging.
+          for (let j = 0; j < 3; j++) was[i + j] = p[i + j] - (j === k ? 0 : (p[i + j] - was[i + j]) * 0.6);
+        } else if (under && p[i + 2] > -1.5) {
+          p[i + 2] = floor;
+          was[i + 2] = floor;
           // It clings.
           const slip = Math.hypot(x - was[i], y - was[i + 1]) < 0.006 ? 0.1 : 0.72;
           was[i] = x - (x - was[i]) * slip;
           was[i + 1] = y - (y - was[i + 1]) * slip;
         }
-        fastest = Math.max(fastest, (p[i] - was[i]) ** 2 + (p[i + 1] - was[i + 1]) ** 2 + (p[i + 2] - was[i + 2]) ** 2);
       }
       if (home && !pinch) {
         // All together, so it doesn't look pulled.
@@ -438,7 +546,14 @@ export class Cloth {
     }
     if (!Number.isFinite(p[0] + p[p.length - 1])) this.lay(at, q);
     this.sum();
-    this.still = Math.sqrt(fastest) / STEP < 0.9 ? this.still + dt : 0;
+    // By how far it really got: what holds it up looks like speed otherwise.
+    let far = 0;
+    for (let i = 0; i < p.length; i++) far = Math.max(far, Math.abs(p[i] - before[i]));
+    // (Hung on an edge it may tremble for good: not getting anywhere will do.)
+    if (this.mid.distanceTo(this.spot) > 0.05 || far / (steps * STEP) > 2.5) {
+      this.spot.copy(this.mid);
+      this.still = 0;
+    } else this.still += dt;
     return true;
   }
 
@@ -499,6 +614,29 @@ export class Cloth {
     }
   }
 
+  /** Each point leans the way its neighbors do, so the triangles don't show. */
+  private smooth(): void {
+    const { near } = this;
+    const to = this.g.attributes.normal as THREE.BufferAttribute;
+    const n = to.array as Float32Array;
+    for (let pass = 0; pass < 2; pass++) {
+      const old = n.slice();
+      for (let i = 0; i < near.length; i++) {
+        let [x, y, z] = [old[i * 3] * 2, old[i * 3 + 1] * 2, old[i * 3 + 2] * 2];
+        for (const j of near[i]) {
+          x += old[j * 3];
+          y += old[j * 3 + 1];
+          z += old[j * 3 + 2];
+        }
+        const d = Math.hypot(x, y, z) || 1;
+        n[i * 3] = x / d;
+        n[i * 3 + 1] = y / d;
+        n[i * 3 + 2] = z / d;
+      }
+    }
+    to.needsUpdate = true;
+  }
+
   draw(at: THREE.Vector3): void {
     const { p, rough } = this;
     const pos = this.g.attributes.position as THREE.BufferAttribute;
@@ -510,6 +648,7 @@ export class Cloth {
     }
     pos.needsUpdate = true;
     this.g.computeVertexNormals();
+    this.smooth();
     this.g.computeBoundingSphere();
   }
 }
@@ -526,10 +665,49 @@ function within(x: number, y: number, a: Pt, b: Pt, c: Pt): [number, number, num
 /** Whose piece this is, if it's a piece. */
 export const wholeOf = (id: string): string | null => /^(.*)\.s\d+_\d+_[01]$/.exec(id)?.[1] ?? null;
 
+/** What makes it a paper napkin: pressed dots, and a border along two sides.
+ * The other two are folds, since it's as it came out of the packet: in four,
+ * with only the one quarter showing. Once as heights, and once faintly as what's in
+ * shadow, since lying flat under a big soft light there's little else to see. */
+const embossed = (high: string, low: string, plain: string, deep: number) => canvasTexture(1024, 1024, (g) => {
+  const S = 1024;
+  g.scale(2, 2);
+  g.fillStyle = plain;
+  g.fillRect(0, 0, S, S);
+  // Pulp.
+  for (let i = 0; i < 30000; i++) {
+    g.fillStyle = `rgba(${Math.random() < 0.5 ? high : low},${0.05 * deep})`;
+    const [w, h] = Math.random() < 0.5 ? [2 + Math.random() * 12, 2] : [2, 2 + Math.random() * 12];
+    g.fillRect(Math.random() * S, Math.random() * S, w, h);
+  }
+  const dot = (x: number, y: number, r: number, k: number) => {
+    for (const [c, o, d] of [[high, 1.5, 0.5], [low, -0.7, 0.32]] as const) {
+      g.fillStyle = `rgba(${c},${d * deep * k})`;
+      g.beginPath();
+      g.arc(x + o, y + o, r, 0, 7);
+      g.fill();
+    }
+  };
+  // All over, in a lattice; then the border.
+  for (let y = 0; y * 16 < S - 250; y++) for (let x = y % 2; x * 16 < S - 250; x += 2) dot(125 + x * 16, 125 + y * 16, 3, 0.5);
+  for (const at of [30, 48, 84, 102]) for (let t = at; t <= S - at; t += 18) for (const [x, y] of [[t, at], [t, S - at], [at, t], [S - at, t]]) dot(x, y, 5.5, 1);
+  // The folds, rounding away.
+  for (const [w, d] of [[60, 0.05], [24, 0.08], [8, 0.14]] as const) {
+    g.fillStyle = `rgba(${low},${d * deep})`;
+    g.fillRect(S / 2 - w / 2, 0, w, S);
+    g.fillRect(0, S / 2 - w / 2, S, w);
+  }
+  g.strokeStyle = `rgba(${low},${0.25 * deep})`;
+  g.lineWidth = 5;
+  g.strokeRect(0, 0, S, S);
+});
+let heights: THREE.CanvasTexture | null = null;
+let shades: THREE.CanvasTexture | null = null;
+
 export function napkin(id: string): Model {
   const g = new THREE.BufferGeometry();
   const cloth = new Cloth(g, id);
-  const sheet = mesh(g, solid('#f4f1ea', 0.95, { side: THREE.DoubleSide, vertexColors: true }));
+  const sheet = mesh(g, solid('#f4f1ea', 0.95, { side: THREE.DoubleSide, vertexColors: true, map: shades ??= embossed('255,255,255', '70,62,55', '#f6f4f1', 1), bumpMap: heights ??= embossed('255,255,255', '0,0,0', '#909090', 1), bumpScale: 3 }));
   sheet.frustumCulled = false;
   const object = new THREE.Group();
   object.add(sheet);
