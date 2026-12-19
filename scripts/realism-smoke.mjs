@@ -886,6 +886,49 @@ await ann.waitForTimeout(1500);
   check('…and the game is as it was', (await ann.evaluate(() => JSON.stringify(Object.values(window.__game.getState().cards).map((c) => [c.guid, c.zone, c.x, c.y])))) === board);
   await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.douse(Object.keys(s.useRealism.getState().fires)); });
 }
+// --- the napkin ---
+const hand = async (x, y, steps = 12) => { const q = await toScreen(ann, x, y); await ann.mouse.move(q.x, q.y, { steps }); };
+await R(ann, (s) => { s.clearTable(); });
+await ann.waitForTimeout(400);
+await R(ann, (s) => { s.spawn('napkin', { x: 900, y: 1300 }); s.spawn('rum', { x: 1500, y: 1300 }); });
+await ann.waitForTimeout(2500);
+const cloths = async (page) => (await propsOf(page)).filter((p) => p.kind === 'napkin');
+{
+  const [n] = await cloths(ann);
+  await hand(n.p[0] * 100, -n.p[1] * 100);
+  await ann.mouse.down();
+  await hand(1200, 1000, 20);
+  const rim = await ann.evaluate(() => {
+    const e = window.__engine;
+    const g = [...e.entities.values()].find((o) => o.rec.kind === 'rum');
+    const at = e.against(g.shownP.clone().setZ(g.shownP.z + g.model.vessel.zLip));
+    return [at.x, at.y];
+  });
+  await hand(...rim, 14);
+  await ann.waitForTimeout(700);
+  await ann.mouse.up();
+  await ann.waitForTimeout(4000);
+}
+const draped = (await cloths(bob))[0]?.p;
+check('a napkin laid over a glass stays there, on both screens', draped && draped[2] > 1.5, draped);
+await R(ann, (s) => { s.clearTable(); });
+await ann.waitForTimeout(400);
+await R(ann, (s) => { s.spawn('napkin', { x: 1200, y: 1300 }); });
+await ann.waitForTimeout(2500);
+const stroke = (page, from, to) => page.evaluate(([a, b]) => {
+  const e = window.__engine;
+  const V = e.eye.constructor;
+  for (let i = 0; i <= 40; i++) e.snip(new V(a[0] + ((b[0] - a[0]) * i) / 40, a[1] + ((b[1] - a[1]) * i) / 40, 0.1));
+}, [from, to]);
+await stroke(ann, [9, -12.8], [15, -13.2]);
+check('a knife right across a napkin makes two, on both screens', await until(async () => (await cloths(ann)).length === 2 && (await cloths(bob)).length === 2));
+await ann.waitForTimeout(1500);
+await stroke(ann, [12.1, -10], [11.9, -16]);
+check('…and the pieces cut again', await until(async () => (await cloths(bob)).length === 4), (await cloths(bob)).map((p) => p.id));
+await ann.waitForTimeout(1500);
+await stroke(ann, [11.2, -11.6], [11.4, -11.9]);
+check('…but a nick does nothing', (await cloths(ann)).length === 4);
+
 const gameNow = (page) => page.evaluate(() => JSON.stringify(Object.values(window.__game.getState().cards).map((c) => [c.guid, c.zone, c.x, c.y, c.tapped])));
 const gameWas = await gameNow(ann);
 await R(ann, (s) => s.spawn('pils', { x: 1800, y: 1000 }));

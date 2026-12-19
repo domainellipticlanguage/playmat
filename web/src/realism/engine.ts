@@ -21,7 +21,8 @@ import { dieShape } from '../components/TableDie';
 import { CARD_BURNS, DIRTY, STALE, LIQUIDS, PROPS, type Liquid, type Shape } from './catalog';
 import { Fire, type Source } from './fire';
 import { Fluid } from './fluid';
-import { TWIST, NAPKIN_CELLS, buildModel, disposeModel, type Model } from './models';
+import { bulkOf, wholeOf, type Cloth } from './cloth';
+import { TWIST, buildModel, disposeModel, type Model } from './models';
 import { carveCardLive, carveLive } from './carve';
 import { MAX_CUTS, cutsOf, halfAngle, middle, wormWear } from './soft';
 import { BACK, BAT, EAT, LEG_UP, LOAF, PAW, REACH, SIT, SOBER, STAND, drunkOf, poseOf, washing, wearOf, wiredOf } from './cat';
@@ -75,6 +76,8 @@ interface Prop {
   heatAt?: number;
   swollen?: number;
   told?: number;
+  /** Napkins: how fast I last said it was going. Any difference is a shove. */
+  drift?: THREE.Vector3;
   /** Worms: the glass it's in. */
   inside?: Prop | null;
   /** Dice: in the middle of a roll worth announcing. */
@@ -247,6 +250,7 @@ interface Flare { x: number; y: number; blue: number; until: number }
 const closeCardMenus = () => document.dispatchEvent(new PointerEvent('pointerdown'));
 
 const tmpV = new THREE.Vector3();
+const tmpV2 = new THREE.Vector3();
 const tmpQ = new THREE.Quaternion();
 const tmpC = new THREE.Color();
 const UP = new THREE.Vector3(0, 0, 1);
@@ -341,6 +345,9 @@ export class Engine {
   /** What the knife is partway through, and where it went in. */
   /** Where the knife's point was last. */
   private blade: { x: number; y: number; at: number } | null = null;
+  /** Napkins gone this very moment, and where the knife went into one. */
+  private readonly snipped = new Map<string, Cloth>();
+  private snipping: { id: string; from: [number, number]; to: [number, number] } | null = null;
   private slicing: { id: string; x: number; y: number; done: boolean } | null = null;
   /** Things in drinks. */
   private readonly wading = new WeakSet<Prop>();
@@ -644,8 +651,11 @@ export class Engine {
         else if (model.layer) c?.setCollisionGroups(model.layer);
         if (model.mass) c?.setMass(model.mass / model.hulls.length);
         else c?.setDensity(model.density);
-        if (c) this.world.createCollider(c.setFriction(model.friction).setRestitution(model.bounce).setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), body);
+        // A napkin sees to itself (see cloth.ts).
+        if (model.cloth) c?.setSensor(true);
+        if (c) this.world.createCollider(c.setFriction(model.friction).setRestitution(model.bounce).setActiveEvents(model.cloth ? 0 : RAPIER.ActiveEvents.COLLISION_EVENTS), body);
       }
+      if (model.cloth) body.setGravityScale(0, false);
       if (model.ball) {
         // Or it would roll for ever.
         body.setLinearDamping(0.25);
@@ -671,6 +681,8 @@ export class Engine {
       if (mine && rec.n === 1) body.setTranslation(this.placeFor(rec.p, model), true);
       this.entities.set(id, e);
       this.scene.add(model.object);
+      const whole = model.cloth && this.snipped.get(wholeOf(id) ?? '');
+      if (whole) model.cloth!.from(whole, e.shownP);
       if (e.whim) this.face(e, 2 * Math.atan2(rec.q[2], rec.q[3]));
       if (e.whim && rec.state === MOVING) play('meow', 0.8, this.pan(rec.p[0], rec.p[1]), rec.id);
     } else {
@@ -1095,6 +1107,11 @@ export class Engine {
     this.sweat(e, performance.now(), true);
     if (!die) this.overboard(e);
     this.entities.delete(id);
+    if (e.model.cloth) {
+      // In case this was a knife's doing, and here come the pieces.
+      this.snipped.set(id, e.model.cloth);
+      setTimeout(() => this.snipped.delete(id), 3000);
+    }
     this.scene.remove(e.model.object);
     this.world.removeRigidBody(e.body);
     disposeModel(e.model);
@@ -1180,7 +1197,7 @@ export class Engine {
           if (this.hold?.prop === e) e.inside = null;
           else this.keepIn(e);
         }
-        if (!e.model.vessel && !e.whim && this.hold?.prop !== e) this.steep(e, dt);
+        if (!e.model.vessel && !e.whim && !e.model.cloth && this.hold?.prop !== e) this.steep(e, dt);
         if (e.model.filled && e.rec.fill > 0.5) this.loosen(e, dt);
         const v = e.body.linvel();
         const speed = Math.hypot(v.x, v.y, v.z);
@@ -1286,7 +1303,8 @@ export class Engine {
         pose: poseOf(e.rec.wear), held: e.rec.state === HELD, content: now - e.hitAt < HIT_MS, drunk: drunkOf(e.rec.fill), wired: wiredOf(e.rec.fill),
       });
       if (e.whim && poseOf(e.rec.wear) >= EAT) this.munch(e, now);
-      if (e.model.paper && e.rec.state !== RESTING && useRealism.getState().rings.length && p.z < 1.2) wipeRings(p.x * 100, -p.y * 100, 130);
+      const { cloth } = e.model;
+      if (cloth?.touching && e.rec.state !== RESTING && useRealism.getState().rings.length) wipeRings(cloth.touch.x * 100, -cloth.touch.y * 100, 130 * Math.sqrt(cloth.touching));
 
       if (this.mine(e)) {
         if (e.whim?.mode === 'left') {
@@ -1724,8 +1742,8 @@ export class Engine {
       const { stains } = useRealism.getState();
       const cards = useGame.getState().cards;
       for (const e of this.entities.values()) {
-        if (PROPS[e.rec.kind].shape !== 'napkin' || !this.mine(e) || e.rec.state === RESTING) continue;
-        const { x, y } = e.shownP;
+        if (!e.model.cloth?.touching || !this.mine(e) || e.rec.state === RESTING) continue;
+        const { x, y } = e.model.cloth.touch;
         const wiped = Object.keys(stains).filter((g) => cards[g]?.zone === 'battlefield' && Math.hypot(cards[g].x - x * 100, cards[g].y + y * 100) < CARD_W * 0.7);
         if (wiped.length) stain('clean', wiped);
       }
@@ -1738,29 +1756,25 @@ export class Engine {
    */
   private soakNapkins(now: number): void {
     if (!this.fluid?.present || now - this.lastSoak < 120) return;
-    const napkins = [...this.entities.values()].filter((e) => e.model.paper && Math.abs(e.shownP.z) < 1.2);
+    const napkins = [...this.entities.values()].filter((e) => e.model.cloth?.touching);
     if (!napkins.length) return;
     this.lastSoak = now;
     void this.fluid.sample().then((at) => {
       if (this.dead) return;
       for (const e of napkins) {
         if (!this.entities.has(e.rec.id)) continue;
-        const pos = e.model.paper!.attributes.position;
-        const color = e.model.paper!.attributes.color as THREE.BufferAttribute;
+        const { p, near, g } = e.model.cloth!;
+        const color = g.attributes.color as THREE.BufferAttribute;
         const c = color.array as Float32Array;
         const old = c.slice();
-        const row = NAPKIN_CELLS + 1;
-        for (let i = 0; i < pos.count; i++) {
-          tmpV.fromBufferAttribute(pos, i).applyQuaternion(e.shownQ).add(e.shownP);
-          const wet = at(tmpV.x * 100, -tmpV.y * 100);
+        for (let i = 0; i < near.length; i++) {
+          const wet = Math.abs(p[i * 3 + 2]) < 0.4 ? at(p[i * 3] * 100, -p[i * 3 + 1] * 100) : null;
           if (wet) e.soakingUntil = now + 1000;
-          const x = i % row;
-          const near = [x ? i - 1 : i, x < row - 1 ? i + 1 : i, i >= row ? i - row : i, i + row < pos.count ? i + row : i];
           for (let k = 0; k < 3; k++) {
             let v = old[i * 3 + k];
             // Wicking only ever darkens: the wet spreads, the dry doesn't.
             if (wet) v += (Math.min(v, 0.2 + 0.68 * wet[k]) - v) * 0.5;
-            const around = near.reduce((sum, j) => sum + old[j * 3 + k], 0) / 4;
+            const around = near[i].reduce((sum, j) => sum + old[j * 3 + k], 0) / near[i].length;
             if (now < e.soakingUntil && around < v) v += (around - v) * 0.5;
             c[i * 3 + k] = v;
           }
@@ -2607,7 +2621,7 @@ export class Engine {
 
   /** How far off the table things are carried. */
   private lift(e: Prop): number {
-    return (e.model.vessel ? 1.1 : e.model.worm ? 1.5 : PROPS[e.rec.kind].shape === 'napkin' ? 0.12 : 1);
+    return (e.model.vessel ? 1.1 : e.model.worm ? 1.5 : 1);
   }
 
   private grab(e: Prop, point: THREE.Vector3, ev: PointerEvent, at: { x: number; y: number }, how?: Shot): void {
@@ -2619,7 +2633,7 @@ export class Engine {
       low: e.model.vessel ? 1 - THREE.MathUtils.smoothstep(grip.z / e.model.half, -0.5, -0.2) : 0,
       offset: hand.clone().sub(this.onPlane(this.rayFrom(at), hand.z)).setZ(0),
       v: new THREE.Vector3(), a: new THREE.Vector3(),
-      tilt: 0, raise: e.model.worm ? 1.9 : 5, tipping: 0, moved: false, menuTimer: null,
+      tilt: 0, raise: e.model.cloth ? 0.22 : e.model.worm ? 1.9 : 5, tipping: 0, moved: false, menuTimer: null,
     };
     if (how) {
       // Up where a hand would have it, or clear of whatever it's in.
@@ -2643,6 +2657,13 @@ export class Engine {
       }, 500);
     }
     e.body.setGravityScale(0, true);
+    if (e.model.cloth) {
+      // By the bit between my fingers, which is as much of it as there is to
+      // say anything about.
+      e.body.setTranslation(hand, true);
+      e.shownP.copy(hand);
+      this.hold.grip.set(0, 0, 0);
+    }
     // Held up by hand, these come out of a glass without taking it along.
     if (how || e.model.ball || e.model.worm) for (let i = 0; i < e.body.numColliders(); i++) e.body.collider(i).setCollisionGroups(0);
     e.body.wakeUp();
@@ -2663,7 +2684,7 @@ export class Engine {
     const { body, model } = h.prop;
     if (h.sling) return this.steerSling(h, h.sling, dt);
     if (PROPS[h.prop.rec.kind].shape === 'knife') return this.steerKnife(h, dt);
-    if (model.ball || model.worm) return this.steerBall(h);
+    if (model.ball || model.worm || model.cloth) return this.steerBall(h);
     h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
     const low = h.tilt ? 0 : h.low;
     const free = h.moved ? low : 0;
@@ -2850,6 +2871,12 @@ export class Engine {
       if (rim < top || Math.hypot(at.x - e.shownP.x, at.y - e.shownP.y) > v.lipR) continue;
       top = rim;
       // Clear of the rim, if it fits: nobody means to balance it there.
+      // But a napkin goes over it.
+      if (h.prop.model.cloth) {
+        top = rim + 0.9;
+        spot = at;
+        continue;
+      }
       const room = v.cup ? Math.max(0, v.cup.r - h.prop.model.radius) * 0.6 : 0;
       spot = at.sub(e.shownP).setZ(0).clampLength(0, room).add(e.shownP);
     }
@@ -2874,7 +2901,7 @@ export class Engine {
     if (h.menuTimer) clearTimeout(h.menuTimer);
     if (this.host.hasPointerCapture(h.pointerId)) this.host.releasePointerCapture(h.pointerId);
     const { body, model } = h.prop;
-    body.setGravityScale(1, true);
+    body.setGravityScale(model.cloth ? 0 : 1, true);
     if (h.sling || model.ball || model.worm) for (let i = 0; i < body.numColliders(); i++) body.collider(i).setCollisionGroups(model.layer ?? 0xffffffff);
     if (!release) return;
     if (h.sling) {
@@ -2885,6 +2912,15 @@ export class Engine {
     }
     const v = body.linvel();
     const speed = Math.hypot(v.x, v.y);
+    if (model.cloth) {
+      // The rest of it was coming along behind.
+      const { mid } = model.cloth;
+      const c = Math.min(1, 45 / Math.max(1, speed));
+      body.setTranslation(mid, true);
+      body.setLinvel({ x: v.x * c, y: v.y * c, z: speed < 7 ? 0 : 8 }, true);
+      h.prop.drift = new THREE.Vector3(speed < 7 ? v.x : v.x * c * 0.4, speed < 7 ? v.y : v.y * c * 0.4, 0);
+      return;
+    }
     if (model.worm) {
       const { at, yaw, v } = model.worm.fit();
       const fast = Math.hypot(v.x, v.y);
@@ -3094,7 +3130,7 @@ export class Engine {
     if (!out || !this.hold!.moved || e.shownQ.angleTo(this.knifeGrip()) > 0.35) return this.liftKnife();
     const point = this.spot(e, e.model.tip!);
     this.sever(point, now);
-    if (this.slice(point)) return this.liftKnife();
+    if (this.slice(point) || this.snip(point)) return this.liftKnife();
     const p = this.against(point);
     const card = this.cardUnder(p);
     if (!card && !(p.x > 62 && p.y > 62 && p.x < TABLE - 62 && p.y < TABLE - 62)) return this.liftKnife();
@@ -3446,8 +3482,8 @@ export class Engine {
   /** Worms and jello, between one frame and the next. */
   private squirm(dt: number, now: number): void {
     for (const e of this.entities.values()) {
-      const { worm, wobble, bite } = e.model;
-      let lively = false;
+      const { worm, wobble, bite, cloth } = e.model;
+      let lively = cloth ? this.drape(e, cloth, dt) : false;
       if (worm) {
         const held = this.hold?.prop === e ? this.hold.grip : e.rec.state === HELD ? tmpV.set(0, 0, 0) : null;
         const glass = held ? null : e.inside && this.entities.has(e.inside.rec.id) ? e.inside : this.glassAround(e.shownP, e);
@@ -3464,6 +3500,42 @@ export class Engine {
       if (wobble?.step(dt, e.shownP, e.shownQ)) lively = true;
       if (lively) this.busyUntil = Math.max(this.busyUntil, now + 100);
     }
+  }
+
+  /** A napkin goes where its points go, and I say where that is. Somebody
+   * else's goes by its own lights too, so long as it ends up in the same place. */
+  private drape(e: Prop, cloth: Cloth, dt: number): boolean {
+    const mine = this.mine(e);
+    const held = e.rec.state === HELD || this.hold?.prop === e;
+    let kick: THREE.Vector3 | null = null;
+    if (mine && !held) {
+      const v = e.body.linvel();
+      const d = new THREE.Vector3(v.x, v.y, v.z).sub(e.drift ?? tmpV.set(0, 0, 0));
+      if (d.length() > 2.5) kick = d;
+    }
+    const lumps = [...this.entities.values()].flatMap((o) => {
+      const reach = o.model.radius + 0.3;
+      if (o === e || o.model.cloth || o.model.worm || (o.rec.state === HELD && o.rec.kind === 'knife') || o.shownP.distanceTo(cloth.mid) > reach + cloth.radius + 1) return [];
+      return [{ p: o.shownP, q: o.shownQ, v: this.velocity(o), reach, bulk: bulkOf(o.model) }];
+    });
+    const home = mine || held || e.rec.p[2] < -1 ? null : tmpV2.set(...e.rec.p);
+    const lively = cloth.step(dt, e.shownP, e.shownQ, { pinch: held ? e.shownP.clone() : null, home, kick, lumps, table: !this.flippedUntil });
+    if (mine && !held) {
+      if (lively) {
+        e.drift = cloth.v.clone();
+        e.body.setTranslation(cloth.mid, true);
+        e.body.setLinvel(cloth.v, true);
+        e.shownP.copy(cloth.mid);
+      } else if (e.drift) {
+        e.drift = undefined;
+        e.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      }
+      e.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
+    }
+    e.model.object.position.copy(e.shownP);
+    e.model.object.quaternion.identity();
+    if (lively || held || !mine) cloth.draw(e.shownP);
+    return lively;
   }
 
   /** A gummy worm in a drink, or lying in a spill, soaks it up: `fill` is how
@@ -3570,6 +3642,30 @@ export class Engine {
       play('squish', 0.5, this.pan(p.x, p.y));
       return;
     }
+  }
+
+  /** A knife's point, going across a napkin? All the way, and it's in two. */
+  private snip(p: THREE.Vector3): boolean {
+    const was = this.snipping;
+    for (const e of this.entities.values()) {
+      const on = e.rec.state !== HELD && e.shownP.distanceTo(p) < e.model.radius + 2 ? e.model.cloth?.under(p.x, p.y) : null;
+      if (!on) continue;
+      if (was?.id === e.rec.id) was.to = on;
+      else this.snipping = { id: e.rec.id, from: on, to: on };
+      return true;
+    }
+    this.snipping = null;
+    const e = was && this.entities.get(was.id);
+    const pieces = e?.model.cloth?.snip(was!.id, was!.from, was!.to);
+    if (!e || !pieces) return false;
+    const { q, fill, wear } = e.rec;
+    const apart = pieces[1].at.clone().sub(pieces[0].at).setZ(0).normalize();
+    removeProps([e.rec.id]);
+    place(pieces.map(({ id, at }, k) => ({
+      id, kind: e.rec.kind, fill, wear, q, p: at.toArray(), v: [apart.x * (k ? 3 : -3), apart.y * (k ? 3 : -3), 0],
+    })));
+    play('scratch', 0.6, this.pan(p.x, p.y));
+    return false;
   }
 
   /** A knife's point, going through some jello? All the way across and it's in
@@ -3981,8 +4077,9 @@ export class Engine {
     for (const e of this.entities.values()) {
       const { x, y, z } = e.shownP;
       if (e.model.vessel && Math.abs(z - e.model.half) < 0.12) walls.push([x * 100, -y * 100, (e.model.vessel.foot ?? e.model.vessel.r) * 92]);
-      if (PROPS[e.rec.kind].shape === 'napkin' && z > -0.5 && z < 1.2) {
-        mops.push([x * 100, -y * 100, 165]);
+      const { cloth } = e.model;
+      if (cloth && cloth.touching > 0.06) {
+        mops.push([cloth.touch.x * 100, -cloth.touch.y * 100, 52 * Math.sqrt(cloth.area * Math.min(1, cloth.touching * 1.5))]);
         wiping ||= e.rec.state !== RESTING || now < e.soakingUntil;
       }
     }

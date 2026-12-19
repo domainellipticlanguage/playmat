@@ -4,6 +4,7 @@
  * at mid-height.
  */
 import * as THREE from 'three';
+import { napkin, type Cloth } from './cloth';
 import { fish, jello, jelloshot, papercup, worm, type Jiggle, type Worm } from './soft';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildCat, type CatRig } from './cat';
@@ -61,7 +62,7 @@ export interface Model {
   /** Bong: the smoke in the chamber. */
   chamber?: THREE.MeshBasicMaterial;
   /** Napkin: the sheet, whose vertex colors are what it has soaked up. */
-  paper?: THREE.BufferGeometry;
+  cloth?: Cloth;
   cat?: CatRig;
   /** The squishy ones' soft parts (see soft.ts). */
   worm?: Worm;
@@ -722,23 +723,6 @@ function pizza(): Model {
   return { object, half: 0.25, radius: 2.6, hulls: [new Float32Array([-0.2, 0.2].flatMap((z) => [[0, -2.5], [-1.7, 1.6], [1.7, 1.6], [-0.8, 2.1], [0.8, 2.1]].flatMap(([x, y]) => [x, y, z])))], density: 0.4, bounce: 0.05, friction: 0.9 };
 }
 
-export const NAPKIN_CELLS = 28;
-
-function napkin(): Model {
-  const g = new THREE.PlaneGeometry(3.2, 3.2, NAPKIN_CELLS, NAPKIN_CELLS);
-  g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array((NAPKIN_CELLS + 1) ** 2 * 3).fill(1), 3));
-  const p = g.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i);
-    const y = p.getY(i);
-    p.setZ(i, 0.07 * Math.sin(x * 2.1 + y) + 0.05 * Math.sin(y * 3.3 - x * 1.7) + 0.06 * Math.pow(Math.max(Math.abs(x), Math.abs(y)) / 1.6, 4) * Math.sin(x * 5 + y * 4) + 0.13);
-  }
-  g.computeVertexNormals();
-  const object = new THREE.Group();
-  object.add(mesh(g, solid('#f4f1ea', 0.95, { side: THREE.DoubleSide, vertexColors: true })));
-  return { object, paper: g, half: 0.08, radius: 2.2, hulls: [boxHull(1.5, 1.5, 0.07)], density: 0.15, bounce: 0, friction: 0.8 };
-}
-
 /** Dice have only a soft shine: they're there to be read. */
 const dieFace = (map: THREE.Texture, extra: THREE.MeshStandardMaterialParameters = {}) =>
   solid('#ffffff', 0.8, { map, envMapIntensity: 0.4, ...extra });
@@ -1231,11 +1215,12 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, napkin, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, bud };
+const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, bud };
 
 /** `id`: which cat. */
 export function buildModel(kind: string, id = '', wear = 0): Model {
   const { shape } = PROPS[kind];
+  if (shape === 'napkin') return napkin(id);
   if (shape === 'worm') return worm(id, wear);
   if (shape === 'jello') return jello(id, wear);
   if (shape === 'jelloshot') return jelloshot(id);
