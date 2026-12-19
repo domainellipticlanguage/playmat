@@ -3,7 +3,7 @@
  * screen, and only to the table: the hand, the menus and the card preview stay
  * as sharp as ever, so the game can still be played. Nothing is sent.
  */
-import { play } from './sound';
+import { hearing, play } from './sound';
 import { PROPS } from './catalog';
 import { engineHooks } from './sync';
 
@@ -71,6 +71,7 @@ export function showBuzz(table: HTMLElement, filter: SVGFilterElement, haze: HTM
   };
   const clear = () => {
     linger = 0;
+    hearing(0, 0);
     g.clearRect(0, 0, trail.width, trail.height);
     table.style.filter = '';
     haze.style.opacity = '0';
@@ -89,6 +90,7 @@ export function showBuzz(table: HTMLElement, filter: SVGFilterElement, haze: HTM
     g.globalCompositeOperation = 'destination-out';
     g.globalAlpha = 0.2 - 0.12 * linger;
     g.fillRect(0, 0, trail.width, trail.height);
+    hearing(d, h);
     const t = steady ? 1 : now / 1000;
     const wave = (period: number, off = 0) => (steady ? 0.5 : Math.sin((t / period) * 2 * Math.PI + off));
     const two = Math.min(1, Math.max(0, (d - 0.1) / 0.5));

@@ -198,6 +198,56 @@ export function wakeSound(): void {
   if (ctx?.state === 'suspended') void ctx.resume().catch(() => undefined);
 }
 
+/** What it's like to hear all this after a few. Drink stuffs your ears with
+ * wool and lets the pitch slide about; weed puts it all in a big soft room. */
+export function head(ctx: BaseAudioContext, to: AudioNode): { in: AudioNode; feel(drunk: number, high: number): void } {
+  const wool = ctx.createBiquadFilter();
+  wool.type = 'lowpass';
+  wool.frequency.value = 20_000;
+  // A delay that keeps changing its mind is a pitch that does.
+  const slide = ctx.createDelay(0.1);
+  slide.delayTime.value = 0;
+  const depth = ctx.createGain();
+  depth.gain.value = 0;
+  const sway = ctx.createOscillator();
+  sway.frequency.value = 0.8;
+  sway.connect(depth).connect(slide.delayTime);
+  sway.start();
+  wool.connect(slide).connect(to);
+  const room = ctx.createGain();
+  room.gain.value = 0;
+  const echo = ctx.createDelay(1);
+  echo.delayTime.value = 0.31;
+  const again = ctx.createGain();
+  again.gain.value = 0;
+  const soft = ctx.createBiquadFilter();
+  soft.type = 'lowpass';
+  soft.frequency.value = 1800;
+  slide.connect(room).connect(echo).connect(soft).connect(to);
+  soft.connect(again).connect(echo);
+  return {
+    in: wool,
+    feel(drunk, high) {
+      const set = (p: AudioParam, v: number) => p.setTargetAtTime(v, ctx.currentTime, 0.15);
+      set(wool.frequency, 20_000 * (900 / 20_000) ** (drunk ** 0.7));
+      const swing = 0.018 * drunk + 0.005 * high;
+      set(depth.gain, swing);
+      set(slide.delayTime, swing * 1.05);
+      set(room.gain, 0.6 * high + 0.15 * drunk);
+      set(again.gain, 0.6 * high);
+    },
+  };
+}
+
+let mine: ReturnType<typeof head> | null = null;
+let mood: [number, number] = [0, 0];
+/** How far gone I am, 0 to 1 each way. */
+export function hearing(drunk: number, high: number): void {
+  if (Math.abs(drunk - mood[0]) + Math.abs(high - mood[1]) < 0.01 && (drunk + high > 0 || mood[0] + mood[1] === 0)) return;
+  mood = [drunk, high];
+  mine?.feel(drunk, high);
+}
+
 /** `pan`: −1 at the left of my screen, 1 at the right. */
 /** `who`: whose voice, for the ones with a voice. */
 export function play(what: Noise, power = 1, pan = 0, who = ''): void {
@@ -215,7 +265,10 @@ export function play(what: Noise, power = 1, pan = 0, who = ''): void {
       const squash = ctx.createDynamicsCompressor();
       const volume = ctx.createGain();
       volume.gain.value = 0.6;
-      volume.connect(squash).connect(ctx.destination);
+      mine = head(ctx, squash);
+      mine.feel(...mood);
+      volume.connect(mine.in);
+      squash.connect(ctx.destination);
       out = volume;
     }
     // Not allowed yet: say nothing, rather than everything at once later.
