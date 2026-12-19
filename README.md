@@ -156,9 +156,10 @@ docs/          the original requirements doc
 
 ## Realistic mode
 
-Game ▾ → Realistic mode puts drinks, snacks, smokeables, cats and throwable dice
-on the table, for everyone at it. Drinks spill, cards get wet or catch fire, and
-the whole table can be flipped. It's a joke, and it never touches the game state.
+Game ▾ → Realistic mode lets you put drinks, snacks, smokeables, cats and
+throwable dice on the table. Turning it on turns it on for the whole room. Drinks
+spill, cards get wet or catch fire, and the whole table can be flipped. It's a
+joke, and it never touches the game state.
 
 ![Realistic mode: a bong, a lighter, a joint, an energy drink, pizza and cheese puffs on the table, and a beer bottle lying across the cards](docs/realistic-mode.jpg)
 
