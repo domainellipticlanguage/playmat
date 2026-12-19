@@ -241,6 +241,9 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
           }
           c += 0.4 * min(bead, 1.0) * fizz;
         } else if (fizz > 0.0 && !top && depth > head * froth * (1.0 - flat_)) {
+          // Angle and height say where on the side it is, but nothing about where
+          // on the floor of the glass: there it's specks on a plain grid.
+          bool ground = abs(normalize(cross(dFdx(vO), dFdy(vO))).z) > 0.8;
           // Strings of specks, each from its own spot on the glass.
           float r = length(vO.xy);
           float turn = (atan(vO.y, vO.x) + 3.14159) / 6.28319;
@@ -250,11 +253,11 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
           float one = fract(sin(floor(z) * 78.233 + o.x * 37.7) * 43758.5);
           vec2 q = vec2((fract(col) - 0.5 - (o.z - 0.5) * 0.6) * 6.28319 * r / 30.0 + 0.012 * sin(z * 2.0), (fract(z) - 0.5 - (one - 0.5) * 0.6) / 3.4);
           float size = 0.028 + 0.016 * one;
-          bead = step(o.y, 0.42) * step(0.2, one) * smoothstep(size, size * 0.4, length(q));
+          bead = ground ? 0.0 : step(o.y, 0.42) * step(0.2, one) * smoothstep(size, size * 0.4, length(q));
           // And some that only sit there.
-          vec2 g = vec2(turn * 44.0, vO.z * 4.5);
+          vec2 g = ground ? vO.xy * 4.5 + 50.0 : vec2(turn * 44.0, vO.z * 4.5);
           vec2 s = fract(sin(vec2(dot(floor(g), vec2(127.1, 311.7)), dot(floor(g), vec2(269.5, 183.3)))) * 43758.5);
-          q = (fract(g) - 0.5 - (s - 0.5) * 0.6) * vec2(6.28319 * r / 44.0, 1.0 / 4.5);
+          q = (fract(g) - 0.5 - (s - 0.5) * 0.6) * vec2(ground ? 1.0 / 4.5 : 6.28319 * r / 44.0, 1.0 / 4.5);
           bead += step(fract(s.x * 17.3 + s.y), 0.16) * smoothstep(0.024, 0.01, length(q)) * 0.7;
           bead = min(bead, 1.0) * fizz;
           c += 0.42 * bead;
