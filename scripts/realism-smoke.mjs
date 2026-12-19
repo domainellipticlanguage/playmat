@@ -454,6 +454,16 @@ await bob.mouse.up();
 check('…and from a lighter in someone else\'s hand', fled >= 4.8, fled);
 // Cats please themselves; loaded dice make these ones hungry, then thirsty.
 const loaded = (on) => ann.evaluate((on) => { window.__rand ??= Math.random; Math.random = on ? () => 0.1 : window.__rand; }, on);
+// Three cats and one fish, which only one of them can have.
+await R(ann, (s) => { s.clearTable(); for (const x of [700, 1200, 1700]) s.spawn('cat', { x, y: 900 }); s.spawn('fish', { x: 1200, y: 1700 }); });
+let crowd = 99;
+check('one cat goes for a fish, not all of them', await until(async () => {
+  const all = await propsOf(ann);
+  const fish = all.find((p) => p.kind === 'fish');
+  if (!fish) return true;
+  crowd = all.filter((p) => p.kind === 'cat' && Math.hypot(p.p[0] - fish.p[0], p.p[1] - fish.p[1]) < 3.6).length;
+  if (crowd > 1) throw new Error(`${crowd} cats on one fish`);
+}, 30_000).catch(() => false), crowd);
 await R(ann, (s) => { s.clearTable(); s.spawn('cat', { x: 1200, y: 1000 }); s.spawn('cheeto', { x: 1700, y: 1000 }); });
 await loaded(true);
 check('a cat eats a Cheeto', await until(async () => (await kindsOf(bob)) === 'cat', 30_000), await kindsOf(bob));

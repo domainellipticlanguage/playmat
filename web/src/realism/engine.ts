@@ -3383,7 +3383,7 @@ export class Engine {
       // Nothing else on the table comes close.
       const ball = [...this.entities.values()].find((o) => o.model.ball && o.rec.state !== HELD && o.shownP.z > 0 && !this.glassAround(o.shownP, o) && !this.hot(o.shownP.x, o.shownP.y));
       if (ball && Math.random() < 0.8) return go(ball.shownP.x, ball.shownP.y, SIT, ball.rec.id);
-      const food = prey.filter((o) => edible(o.rec.kind));
+      const food = prey.filter((o) => edible(o.rec.kind) && !this.spokenFor(o, e));
       if (food.length && Math.random() < 0.6) {
         const d = (o: Prop) => o.shownP.distanceTo(p);
         const o = food.reduce((a, b) => (d(b) < d(a) ? b : a));
@@ -3394,10 +3394,12 @@ export class Engine {
       if (roll < 0.5 && prey.length) {
         // Glasses for preference.
         const glasses = prey.filter((o) => o.model.vessel);
-        const from = glasses.length && Math.random() < 0.85 ? glasses : prey;
+        const from = (glasses.length && Math.random() < 0.85 ? glasses : prey).filter((o) => !this.spokenFor(o, e));
         const o = from[Math.floor(Math.random() * from.length)];
-        const at = this.beside(o);
-        return go(at.x, at.y, SIT, o.rec.id);
+        if (o) {
+          const at = this.beside(o);
+          return go(at.x, at.y, SIT, o.rec.id);
+        }
       }
       if (Math.random() < 0.22) return this.wash(e);
       const { cards } = useGame.getState();
@@ -3426,12 +3428,32 @@ export class Engine {
     return this.outward(o).multiplyScalar(-(2.5 + this.footprint(o) * 0.6)).add(o.shownP);
   }
 
-  /** Fish! Whatever else it was doing can wait. */
-  private fishFor(e: Prop): Prop | undefined {
-    const d = (o: Prop) => o.shownP.distanceTo(e.shownP);
-    return [...this.entities.values()]
-      .filter((o) => o.rec.kind === 'fish' && o.rec.state === RESTING && o.shownP.z > 0 && !this.hot(o.shownP.x, o.shownP.y) && !useRealism.getState().fires[o.rec.id])
-      .sort((a, b) => d(a) - d(b))[0];
+  /** Is another cat after it already? Of somebody else's cats all that can be
+   * seen is where they are. */
+  private spokenFor(o: Prop, e: Prop): boolean {
+    return [...this.entities.values()].some((c) => c !== e && c.whim && (this.mine(c) ? c.whim.prey === o.rec.id : c.shownP.distanceTo(o.shownP) < 4));
+  }
+
+  /** Free to go after a fish? */
+  private hungry(e: Prop, w: Whim, now: number): boolean {
+    return this.mine(e) && this.hold?.prop !== e && w.mode !== 'eat' && w.mode !== 'leave' && w.mode !== 'left' && now > w.calmAt
+      && this.entities.get(w.prey ?? '')?.rec.kind !== 'fish' && (w.mode !== 'idle' || now - w.since > 700);
+  }
+
+  /** Fish! Whatever else it was doing can wait. One each, to whoever is
+   * nearest; the others get on with their day. */
+  private fishFor(e: Prop, now: number): Prop | undefined {
+    const all = [...this.entities.values()];
+    let fish = all.filter((o) => o.rec.kind === 'fish' && o.rec.state === RESTING && o.shownP.z > 0 && !this.hot(o.shownP.x, o.shownP.y) && !useRealism.getState().fires[o.rec.id] && !this.spokenFor(o, e));
+    if (!fish.length) return;
+    let cats = all.filter((c) => c.whim && this.hungry(c, c.whim, now));
+    const pairs = cats.flatMap((c) => fish.map((o) => ({ c, o, d: c.shownP.distanceTo(o.shownP) }))).sort((a, b) => a.d - b.d);
+    for (const { c, o } of pairs) {
+      if (!cats.includes(c) || !fish.includes(o)) continue;
+      if (c === e) return o;
+      cats = cats.filter((x) => x !== c);
+      fish = fish.filter((x) => x !== o);
+    }
   }
 
   /** A ball! After it, smack it, after it again. */
@@ -3514,8 +3536,8 @@ export class Engine {
       const fire = this.fireNear(p.x, p.y);
       if (fire) this.bolt(e, w, fire, now);
     }
-    if (w.mode !== 'eat' && w.mode !== 'leave' && now > w.calmAt && this.entities.get(w.prey ?? '')?.rec.kind !== 'fish' && (w.mode !== 'idle' || now - w.since > 700)) {
-      const fish = this.fishFor(e);
+    if (this.hungry(e, w, now)) {
+      const fish = this.fishFor(e, now);
       if (fish) {
         const at = this.beside(fish);
         Object.assign(w, { mode: 'walk', since: now, until: now + 9000, x: at.x, y: at.y, then: SIT, prey: fish.rec.id, puddle: null, bats: 0 });
@@ -3615,7 +3637,15 @@ export class Engine {
     const wired = wiredOf(e.rec.fill);
     const off = turn(Math.atan2(dy, dx) + weave, 5 + wired * 7);
     const speed = (w.mode === 'leave' ? 15 : now < w.calmAt ? 14 : prey?.rec.kind === 'fish' ? 12 : 5 - drunk * 1.5 + wired * 12) * Math.max(0.1, Math.cos(Math.min(off, 1.5)));
-    body.setLinvel({ x: Math.cos(w.yaw) * speed, y: Math.sin(w.yaw) * speed, z: v.z }, true);
+    // Cats go through each other, or they'd get stuck. They'd rather not.
+    const shove = new THREE.Vector3();
+    for (const o of this.entities.values()) {
+      if (o === e || !o.whim) continue;
+      const away = tmpV.set(p.x - o.shownP.x, p.y - o.shownP.y, 0);
+      const d = away.length();
+      if (d > 0.01 && d < 2.6) shove.addScaledVector(away, (speed * 0.7 * (1 - d / 2.6)) / d);
+    }
+    body.setLinvel({ x: Math.cos(w.yaw) * speed + shove.x, y: Math.sin(w.yaw) * speed + shove.y, z: v.z }, true);
   }
 
   /** The engine sleeps when nothing moves; a sitting cat needs looking in on. */
