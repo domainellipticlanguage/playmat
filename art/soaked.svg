@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 250 350" preserveAspectRatio="none">
-  <!-- Laid over a wet card with hard-light: mid gray does nothing, darker is
+  <!-- Source of web/src/realism/soaked.webp. Laid over a wet card with hard-light: mid gray does nothing, darker is
        damp or in shadow, lighter is shine. -->
   <filter id="buckle" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
     <feTurbulence type="fractalNoise" baseFrequency=".011 .017" numOctaves="2" seed="8"/>
