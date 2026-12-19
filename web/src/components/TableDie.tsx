@@ -8,7 +8,7 @@ import type { CardState, DieState } from '@playmat/shared';
 import { BALLOT_H, BALLOT_W, DIE } from '../view';
 import * as actions from '../actions';
 import { inkFor } from '../colors';
-import { rollDieFor, useRealism } from '../realism/sync';
+import { aimItems, rollDieFor, useRealism } from '../realism/sync';
 import { useGame } from '../store';
 import type { CtxMenuItem } from '../uiStore';
 
@@ -160,7 +160,7 @@ export function dieMenuItems(guid: string): CtxMenuItem[] {
     return items;
   }
   const coin = die.kind === 'die' && actions.isCoin(die);
-  if (coin) items.push({ label: 'Flip it', action: () => rollDieFor(guid, 2) });
+  if (coin) items.push({ label: 'Flip it', action: () => rollDieFor(guid, 2) }, ...aimItems('coin'));
   else if (die.kind === 'die') {
     items.push(
       {

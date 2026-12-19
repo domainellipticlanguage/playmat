@@ -101,11 +101,26 @@ export interface Fling {
   spin: number;
 }
 
+/** Over the top, or off the table. */
+export type Shot = 'lob' | 'bounce';
+
+/** For the menu of a thing you might shoot: pull it back like a slingshot. */
+export function aimItems(kind: 'pong' | 'coin'): { label: string; action: () => void }[] {
+  const { aim, mode, unavailable } = useRealism.getState();
+  if (mode !== 'on' || unavailable) return [];
+  return (['lob', 'bounce'] as const).map((how) => ({
+    label: `${aim[kind] === how ? '✓' : '🎯'} Pull back to ${how} it`,
+    action: () => useRealism.setState((s) => ({ aim: { ...s.aim, [kind]: s.aim[kind] === how ? undefined : how } })),
+  }));
+}
+
 /** This tab. Not the player id: a seat can be open in two tabs. */
 export const TAB = Math.random().toString(36).slice(2, 8);
-const newId = () => Math.random().toString(36).slice(2, 9);
+export const newId = () => Math.random().toString(36).slice(2, 9);
 
 interface RealismStore {
+  /** How I shoot these when I drag them, if I do, by kind of prop. Local. */
+  aim: Partial<Record<string, Shot>>;
   mode: Mode;
   modeTs: number;
   /** I have a knife in my hand. Local. */
@@ -123,6 +138,7 @@ interface RealismStore {
 }
 
 export const useRealism = create<RealismStore>(() => ({
+  aim: {},
   mode: 'off',
   modeTs: 0,
   knifeOut: false,

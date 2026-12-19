@@ -181,6 +181,30 @@ try {
   await shot('menu-drinks');
   await away();
 
+  // ---- Beer pong by finger: hold the ball for its menu, then pull back ----
+  await page.evaluate(async () => {
+    const r = await import('/src/realism/sync.ts');
+    r.clearTable();
+    r.spawn('pong', { x: 1200, y: 1200 });
+  });
+  await page.waitForTimeout(2500);
+  const ball = () => page.evaluate(async () => {
+    const { props } = await import('/src/realism/sync.ts');
+    const { liveView, worldToScreen } = await import('/src/view.ts');
+    const [x, y] = [...props.values()].find((p) => p.kind === 'pong').p;
+    const r = document.querySelector('.battlefield-viewport').getBoundingClientRect();
+    const at = worldToScreen(liveView.current, x * 100, -y * 100);
+    return { x: at.x + r.left, y: at.y + r.top, world: -y * 100 };
+  });
+  const was = await ball();
+  await hold(was);
+  await page.locator('.ctx-menu .item', { hasText: 'Pull back to lob it' }).tap();
+  await page.waitForTimeout(600);
+  const now = await ball();
+  await touchDrag(now, { x: now.x, y: now.y + 34 });
+  await page.waitForTimeout(400);
+  check('a ball pulled back flies the other way', (await ball()).world < now.world - 250, JSON.stringify([now, await ball()]));
+
   check('no console or page errors', errors.length === 0, errors[0]);
 } catch (e) {
   check(`aborted: ${String(e.message ?? e).split('\n')[0]}`, false);

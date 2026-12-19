@@ -29,8 +29,8 @@ import { GONE_MS } from './flip';
 import { GROUND, Shards } from './shards';
 import { play, wakeSound, type Noise } from './sound';
 import {
-  HELD, MOVING, RESTING, TAB, addRing, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, place, props, removeProps, sendProps, sendPuff, stain, useRealism, wipeRings,
-  type Fling, type PropRec,
+  HELD, MOVING, RESTING, TAB, addRing, aimItems, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, place, props, removeProps, sendProps, sendPuff, stain, useRealism, wipeRings,
+  type Fling, type PropRec, type Shot,
   fireproof,
 } from './sync';
 
@@ -42,6 +42,8 @@ const EYE_BACK = 17;
 /** Below this a prop has fallen past the table and is gone. */
 const FLOOR = -28;
 const MAX_DROPS = 1600;
+/** Dots, at most, along the path of a shot. */
+const ARC = 90;
 /** A peer silent this long mid-motion has left; someone else picks it up. */
 const ABANDONED_MS = 3000;
 
@@ -58,6 +60,15 @@ interface Prop {
   post: { p: THREE.Vector3; for: number };
   /** Napkins: wet underneath until about this time. */
   soakingUntil: number;
+  /** Shot at the table, to come up off it: how fast it's falling. */
+  bank?: number;
+  /** Joints: how near to catching light, where its body was last cut off, how
+   * long it's been pressed on something, and when it went out. */
+  warm?: number;
+  flameAt?: number;
+  cutAt?: number;
+  pressed?: number;
+  outAt?: number;
   /** Worms: the glass it's in. */
   inside?: Prop | null;
   /** Dice: in the middle of a roll worth announcing. */
@@ -167,7 +178,24 @@ interface Die {
   mineAt: number;
 }
 
+/** Being pulled back like a slingshot, rather than carried. */
+interface Sling {
+  how: Shot;
+  /** A lob's angle up from the table. */
+  loft: number;
+  /** How high a bounced one comes back up. */
+  hop: number;
+  /** Where it's held meanwhile. */
+  at: THREE.Vector3;
+}
+/** What's left of its speed after a bounce: upward, and along. */
+const REBOUND = 0.8;
+const KEEP = 0.85;
+/** How much further it goes than it's pulled. */
+const REACHES = 3.5;
+
 interface Hold {
+  sling?: Sling;
   /** A ball: how far up it's held. */
   raise: number;
   prop: Prop;
@@ -259,13 +287,13 @@ const CHEWY = new Set(['jello', 'worm', 'fish']);
 const BREAKS = new Set<Shape>(['bottle', 'gin', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl']);
 
 /** A soft white blob, for smoke. */
-function softDot(): THREE.CanvasTexture {
+function softDot(core = 0): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = c.height = 64;
   const g = c.getContext('2d')!;
   const fade = g.createRadialGradient(32, 32, 0, 32, 32, 32);
   fade.addColorStop(0, 'rgba(255,255,255,1)');
-  fade.addColorStop(0.5, 'rgba(255,255,255,0.45)');
+  fade.addColorStop(core || 0.5, `rgba(255,255,255,${core ? 1 : 0.45})`);
   fade.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = fade;
   g.fillRect(0, 0, 64, 64);
@@ -308,6 +336,13 @@ export class Engine {
   private readonly myFires = new Set<string>();
   private lastSpread = 0;
   private lastSprite = 0;
+  private lastDip = 0;
+  /** Where a shot will go: dots along it, and a ring where it comes down. */
+  private readonly arc = new THREE.Points(
+    new THREE.BufferGeometry(),
+    new THREE.PointsMaterial({ sizeAttenuation: false, transparent: true, vertexColors: true, depthWrite: false })
+  );
+  private readonly mark = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.56, 36), new THREE.MeshBasicMaterial({ color: '#ffe9ad', transparent: true, opacity: 0.9, depthWrite: false }));
   private drops: Drop[] = [];
   private readonly dropPoints: THREE.Points;
   private flying: { body: RAPIER.RigidBody; from: THREE.Vector3; d: THREE.Vector3; t0: number; ms: number }[] = [];
@@ -390,6 +425,14 @@ export class Engine {
     this.scene.add(shade, slab);
     this.tabletop = [shade, slab];
     this.ground = this.world.createCollider(RAPIER.ColliderDesc.cuboid(11.4, 11.4, 4).setTranslation(12, -12, -4).setFriction(0.6).setRestitution(0.2));
+
+    (this.arc.material as THREE.PointsMaterial).map = softDot(0.7);
+    this.arc.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ARC * 3), 3));
+    this.arc.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(ARC * 4), 4));
+    this.arc.frustumCulled = false;
+    this.arc.visible = this.mark.visible = false;
+    this.arc.renderOrder = this.mark.renderOrder = 9;
+    this.scene.add(this.arc, this.mark);
 
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_DROPS * 3), 3));
@@ -1194,6 +1237,8 @@ export class Engine {
       this.knock(e, Math.hypot(w.x - v.x, w.y - v.y, w.z - v.z + GRAVITY * dt), true);
     }
 
+    for (const [e, v] of before) if (e.bank != null) this.rebound(e, v);
+
     for (const d of this.drops) {
       d.v.z -= GRAVITY * 0.55 * dt;
       d.p.addScaledVector(d.v, dt);
@@ -1301,6 +1346,7 @@ export class Engine {
       }
     }
     this.landDrops(now);
+    this.showAim();
   }
 
   private velocity(e: Prop): [number, number, number] {
@@ -1448,6 +1494,13 @@ export class Engine {
         return false;
       }
       if (d.mine && !d.spirit) this.splashFires(d.p);
+      if (d.mine && d.spirit <= BURNABLE) {
+        for (const e of this.entities.values()) {
+          if (!e.model.paperwork || e.rec.fill >= 0.5 || (e.rec.state === HELD && !this.mine(e)) || this.spot(e, e.model.tip!).distanceTo(d.p) > 0.7) continue;
+          this.claim(e);
+          this.setJoint(e, { fill: 1 });
+        }
+      }
       const c = THREE.MathUtils.clamp;
       this.fluid?.splat({ x, y, amount: d.amount, vx: c(d.v.x / 25, -1, 1), vy: c(-d.v.y / 25, -1, 1), absorb: d.absorb });
       const old = this.puddles.find((s) => Math.hypot(s.x - x, s.y - y) < 120);
@@ -1842,6 +1895,7 @@ export class Engine {
       done.forEach((id) => this.myFires.delete(id));
       burnedOut(done, charred);
     }
+    for (const e of this.entities.values()) if (e.model.paperwork) this.mindJoint(e, dt, now, out);
     if (now - this.lastSpread > 600) {
       this.lastSpread = now;
       this.spread();
@@ -1893,7 +1947,13 @@ export class Engine {
         props.set(rec.id, e.rec);
         this.publish(e, rec.state, now);
       }
-    } else this.smouldering.delete(e);
+    } else {
+      if (this.smouldering.delete(e)) {
+        e.outAt = now;
+        play('fizzle', 0.7, this.pan(e.shownP.x, e.shownP.y));
+      }
+      if (model.paperwork && now - (e.outAt ?? -Infinity) < 1100) out.push({ ...at, r: 16, heat: 0, smoke: 0.9 });
+    }
     if (model.liquid) {
       const u = model.liquid.uniforms;
       // It seeps in while you draw. One hit turns it; after that it only gets worse.
@@ -1923,6 +1983,94 @@ export class Engine {
     }
   }
 
+  /** What puts a joint out, what it sets off, and what lights it. */
+  private mindJoint(e: Prop, dt: number, now: number, out: Source[]): void {
+    const tip = this.spot(e, e.model.tip!);
+    const at = this.against(tip);
+    const held = this.hold?.prop === e;
+    if (this.mine(e)) this.trim(e);
+    if (e.rec.fill >= 0.5) {
+      // Not if it has only just been put out.
+      const flame = now - (e.outAt ?? -Infinity) > 2500 && out.some((s) => s.heat > 0.35 && Math.hypot(s.x - at.x, s.y - at.y) < s.r + 60);
+      // Flames dance about: one near it a moment ago is near it.
+      if (flame) e.flameAt = now;
+      e.warm = now - (e.flameAt ?? -Infinity) < 500 ? (e.warm ?? 0) + dt : 0;
+      // Whoever had it last sees to it; if they've gone, somebody else does.
+      if (e.warm < (this.mine(e) ? 0.6 : 2 + (TAB.charCodeAt(0) % 9) * 0.3) || (e.rec.state === HELD && !held)) return;
+      e.warm = 0;
+      this.claim(e);
+      this.setJoint(e, { fill: 0, wear: Math.max(e.rec.wear, 0.02) });
+      return;
+    }
+    if (!this.mine(e)) return;
+
+    // Into a drink.
+    const glass = this.glassAround(tip, e);
+    const { vessel } = glass?.model ?? {};
+    if (glass && vessel && glass.rec.fill > 0.02 && tip.z < glass.shownP.z + vessel.zEmpty + glass.rec.fill * (vessel.zFull - vessel.zEmpty)) {
+      const { burns, spirit, noun } = PROPS[glass.rec.kind];
+      if (!burns || !spirit) return this.setJoint(e, { fill: 1 });
+      if (!useRealism.getState().fires[glass.rec.id]) {
+        this.light([glass.rec.id]);
+        actions.logNote(`set ${noun} on fire`);
+      }
+      return;
+    }
+    if (held) {
+      this.holdFlame(at, dt, e);
+      e.pressed = this.pressing(e, tip) ? (e.pressed ?? 0) + dt : 0;
+      if (e.pressed > 0.22) this.setJoint(e, { fill: 1 });
+      return;
+    }
+    // Lying in something somebody spilled.
+    if (tip.z > 0.6 || now - this.lastDip < 500 || !this.puddles.some((s) => Math.hypot(s.x - tip.x * 100, s.y + tip.y * 100) < 400)) return;
+    this.lastDip = now;
+    const [x, y] = [tip.x * 100, -tip.y * 100];
+    const wet = () => {
+      if (this.dead || e.rec.fill >= 0.5 || !this.mine(e) || this.alight(tip.x, tip.y)) return;
+      if (this.spiritAt(x, y) <= BURNABLE) this.setJoint(e, { fill: 1 });
+      else if (this.touchOff(x, y)) actions.logNote('set the spill on fire');
+    };
+    if (this.fluid?.present) void this.fluid.sample().then((is) => is(x, y) && wet()).catch(() => undefined);
+    else if (!this.fluid && this.puddles.some((s) => Math.hypot(s.x - x, s.y - y) < 60)) wet();
+  }
+
+  private setJoint(e: Prop, to: { fill: number; wear?: number }): void {
+    e.pressed = 0;
+    e.rec = { ...e.rec, ...to };
+    props.set(e.rec.id, e.rec);
+    this.publish(e, e.rec.state, performance.now());
+    this.wake();
+  }
+
+  /** Is the lit end up against something? */
+  private pressing(e: Prop, tip: THREE.Vector3): boolean {
+    if (tip.z < 0.3 && this.overTable(tip)) return true;
+    for (const o of this.entities.values()) {
+      if (o === e || o.whim || o.model.paperwork || tip.distanceTo(o.shownP) > o.model.radius + 0.6) continue;
+      // That lights, rather.
+      const { burns, spirit } = PROPS[o.rec.kind];
+      if (burns && spirit && o.rec.fill > 0.05) continue;
+      for (let i = 0; i < o.body.numColliders(); i++) {
+        const to = o.body.collider(i).projectPoint(tip, true);
+        if (to && Math.hypot(to.point.x - tip.x, to.point.y - tip.y, to.point.z - tip.z) < 0.22) return true;
+      }
+    }
+    return false;
+  }
+
+  /** It's only as long as what hasn't burned. */
+  private trim(e: Prop): void {
+    const end = Math.min(1.5, e.model.paperwork!.end);
+    if ((e.cutAt ?? 1.5) - end < 0.15) return;
+    e.cutAt = end;
+    while (e.body.numColliders()) this.world.removeCollider(e.body.collider(0), true);
+    const half = Math.max(0.12, (end + 1.4) / 2);
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(half, 0.17, 0.17).setTranslation(end - half, 0, 0).setMass(0.1).setFriction(e.model.friction).setRestitution(e.model.bounce)
+        .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), e.body);
+  }
+
   /** A flaming shot: false once there's nothing left of it. */
   private burnDrink(e: Prop, dt: number, now: number, out: Source[]): boolean {
     const { vessel } = e.model;
@@ -1946,13 +2094,15 @@ export class Engine {
     return true;
   }
 
-  /** The lighter's flame is at `tip`: whatever it's held to heats up. */
-  private holdFlame(tip: { x: number; y: number }, dt: number): void {
+  /** The lighter's flame is at `tip`: whatever it's held to heats up. Or it's
+   * the end of a `joint`, which only does for drink, and other joints. */
+  private holdFlame(tip: { x: number; y: number }, dt: number, joint?: Prop): void {
     const { fires, stains } = useRealism.getState();
     let target: { id: string; need: number; go: () => void } | null = null;
     let near = Infinity;
     for (const e of this.entities.values()) {
       const { burns, hits, noun } = PROPS[e.rec.kind];
+      if (joint && (e === joint || (e.model.paperwork ? e.rec.fill < 0.5 : !PROPS[e.rec.kind].spirit))) continue;
       if ((!burns && !hits) || fires[e.rec.id] || (burns && e.model.vessel && e.rec.fill < 0.05)) continue;
       const at = this.against(hits ? this.spot(e, e.model.tip!) : e.shownP);
       const d = Math.hypot(at.x - tip.x, at.y - tip.y) - (hits ? 70 : e.model.radius * 75 + 30);
@@ -1972,7 +2122,7 @@ export class Engine {
       const { cards, pool } = useGame.getState();
       for (const g in cards) {
         const c = cards[g];
-        if (c.zone !== 'battlefield' || c.die || fires[g] || fireproof(stains[g]) || stains[g]?.burnt || (c.z ?? 0) < top) continue;
+        if (c.zone !== 'battlefield' || c.die || fires[g] || fireproof(stains[g]) || stains[g]?.burnt || (c.z ?? 0) < top || (joint && !stains[g]?.booze)) continue;
         const { w, h } = this.cardSize(g);
         if (Math.abs(c.x - tip.x) > w / 2 || Math.abs(c.y - tip.y) > h / 2) continue;
         top = c.z ?? 0;
@@ -2002,7 +2152,7 @@ export class Engine {
     this.heating.clear();
     if (!target) return;
     this.heating.set(target.id, was + dt);
-    if (was + dt >= target.need) {
+    if (was + dt >= target.need * (joint ? 2 : 1)) {
       this.heating.clear();
       target.go();
     }
@@ -2192,7 +2342,7 @@ export class Engine {
     return (e.model.vessel ? 1.1 : e.model.worm ? 1.5 : PROPS[e.rec.kind].shape === 'napkin' ? 0.12 : 1);
   }
 
-  private grab(e: Prop, point: THREE.Vector3, ev: PointerEvent, at: { x: number; y: number }): void {
+  private grab(e: Prop, point: THREE.Vector3, ev: PointerEvent, at: { x: number; y: number }, how?: Shot): void {
     this.claim(e);
     const hand = point;
     const grip = hand.clone().sub(e.shownP).applyQuaternion(e.shownQ.clone().invert());
@@ -2203,16 +2353,30 @@ export class Engine {
       v: new THREE.Vector3(), a: new THREE.Vector3(),
       tilt: 0, raise: e.model.worm ? 1.9 : 5, tipping: 0, moved: false, menuTimer: null,
     };
+    if (how) {
+      // Up where a hand would have it, or clear of whatever it's in.
+      const cup = this.glassAround(e.shownP, e);
+      const up = Math.max(e.model.ball ? 4.6 : 3.2, cup ? cup.shownP.z + cup.model.vessel!.zLip + e.model.radius + 0.5 : 0);
+      this.hold.sling = { how, loft: 0.92, hop: e.model.ball ? 8.5 : 5.5, at: e.shownP.clone().setZ(up) };
+    }
+    const die = dieOf(e.rec.id);
     if (ev.pointerType !== 'mouse') {
       this.hold.menuTimer = setTimeout(() => {
         if (!this.hold || this.hold.moved) return;
         this.letGo(true);
+        if (die) {
+          // It's the game's, and so is its menu.
+          const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: ev.clientX, clientY: ev.clientY });
+          (menu as unknown as { __synthetic?: boolean }).__synthetic = true;
+          this.host.ownerDocument.querySelector(`[data-die][data-guid="${CSS.escape(die)}"]`)?.dispatchEvent(menu);
+          return;
+        }
         this.openMenu(e, ev.clientX, ev.clientY);
       }, 500);
     }
     e.body.setGravityScale(0, true);
     // Held up by hand, these come out of a glass without taking it along.
-    if (e.model.ball || e.model.worm) for (let i = 0; i < e.body.numColliders(); i++) e.body.collider(i).setCollisionGroups(0);
+    if (how || e.model.ball || e.model.worm) for (let i = 0; i < e.body.numColliders(); i++) e.body.collider(i).setCollisionGroups(0);
     e.body.wakeUp();
     if (e.whim) play('meow', 1, this.pan(e.shownP.x, e.shownP.y), e.rec.id);
     const shape = PROPS[e.rec.kind].shape;
@@ -2229,6 +2393,7 @@ export class Engine {
    */
   private steerHeld(h: Hold, dt: number): void {
     const { body, model } = h.prop;
+    if (h.sling) return this.steerSling(h, h.sling, dt);
     if (PROPS[h.prop.rec.kind].shape === 'knife') return this.steerKnife(h, dt);
     if (model.ball || model.worm) return this.steerBall(h);
     h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
@@ -2271,7 +2436,9 @@ export class Engine {
     const inertia = arm.lengthSq() + (model.half * model.half) / 3 + 0.1;
     const out = arm.clone().negate();
     const swing = out.clone().cross(tmpV.set(-h.a.x, -h.a.y, -GRAVITY * 0.6)).divideScalar(inertia);
-    const trail = out.clone().cross(tmpV.copy(pull).multiplyScalar(-6).setZ(0)).z / inertia;
+    let trail = out.clone().cross(tmpV.copy(pull).multiplyScalar(-6).setZ(0)).z / inertia;
+    // A joint goes lit end first: that's the end you'd hold to something.
+    if (model.paperwork) trail = new THREE.Vector3(1, 0, 0).applyQuaternion(turn).cross(tmpV.copy(pull).setZ(0)).z * 12 - w.z * 6;
     const loose = free + held * 0.04;
     w.x += swing.x * loose * dt;
     w.y += swing.y * loose * dt;
@@ -2300,6 +2467,104 @@ export class Engine {
     const angle = 2 * Math.acos(Math.min(1, off.w));
     const spin = tmpV.set(off.x, off.y, off.z).normalize().multiplyScalar(Math.min(25, angle * 18));
     body.setAngvel(angle < 1e-3 ? { x: 0, y: 0, z: 0 } : { x: spin.x, y: spin.y, z: spin.z }, true);
+  }
+
+  /** Pulled back, it stays where it is, and the pull says where it'll go. */
+  private steerSling(h: Hold, s: Sling, dt: number): void {
+    const { body } = h.prop;
+    if (s.how === 'lob') s.loft = THREE.MathUtils.clamp(s.loft + h.tipping * dt * 0.7, 0.35, 1.4);
+    else s.hop = THREE.MathUtils.clamp(s.hop + h.tipping * dt * 6, 2, 18);
+    h.v.copy(s.at).sub(body.translation() as THREE.Vector3).multiplyScalar(16).clampLength(0, 90);
+    body.setLinvel(h.v, true);
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  }
+
+  /** How fast it would leave my hand; null if it's hardly been pulled. */
+  private shot(h: Hold, s: Sling): THREE.Vector3 | null {
+    const pull = this.onPlane(this.rayFrom(h.start), 0).sub(this.onPlane(this.rayFrom(h.at), 0)).setZ(0);
+    const far = Math.min(pull.length(), 14) * REACHES;
+    if (far < 1.5) return null;
+    pull.normalize();
+    if (s.how === 'lob') {
+      const v = Math.sqrt((GRAVITY * far) / Math.sin(2 * Math.min(s.loft, 1.2)));
+      return pull.multiplyScalar(v * Math.cos(s.loft)).setZ(v * Math.sin(s.loft));
+    }
+    // Down hard enough to come up as high as that, and along at whatever gets
+    // it there by the time it's down again.
+    const up = Math.sqrt(2 * GRAVITY * s.hop);
+    const hit = up / REBOUND;
+    const down = Math.sqrt(Math.max(0, hit * hit - 2 * GRAVITY * (h.prop.body.translation().z - h.prop.model.half)));
+    return pull.multiplyScalar(far / ((hit - down) / GRAVITY + (KEEP * 2 * up) / GRAVITY)).setZ(-down);
+  }
+
+  /** Off the table it comes, as cleanly as it was shown: the one thing about a
+   * shot that isn't left to the physics. */
+  private rebound(e: Prop, was: RAPIER.Vector): void {
+    const v = e.body.linvel();
+    if (v.z - was.z < 6) {
+      e.bank = v.z;
+      return;
+    }
+    const p = e.body.translation();
+    const hit = -e.bank!;
+    e.bank = undefined;
+    // Met something else first? Then it's on its own.
+    if (p.z > e.model.half + 0.8 || hit < 8 || this.glassAround(p, e)) return;
+    const [x, y] = [was.x * KEEP, was.y * KEEP];
+    e.body.setLinvel({ x, y, z: hit * REBOUND }, true);
+    const r = e.model.ball;
+    e.body.setAngvel(r ? { x: -y / r, y: x / r, z: 0 } : { x: 0, y: 0, z: 14 }, true);
+  }
+
+  /** Where it'll go if I let go now, as far as the table has a say in it.
+   * Whether there's a cup in the way is for me to judge. */
+  private showAim(): void {
+    const h = this.hold;
+    const v = h?.sling && this.shot(h, h.sling);
+    this.arc.visible = this.mark.visible = !!v;
+    if (!h?.sling || !v) return;
+    const { body, model } = h.prop;
+    const b = body.translation();
+    const p = new THREE.Vector3(b.x, b.y, b.z);
+    const at = this.arc.geometry.attributes.position as THREE.BufferAttribute;
+    const color = this.arc.geometry.attributes.color as THREE.BufferAttribute;
+    (this.arc.material as THREE.PointsMaterial).size = THREE.MathUtils.clamp(this.view.k * 34, 7, 16) * this.r.getPixelRatio();
+    const slow = 1 / (1 + STEP * body.linearDamping());
+    const banked = h.sling.how === 'bounce';
+    let n = 0;
+    let bounced = false;
+    for (let i = 1; i < 400 && n < ARC; i++) {
+      v.z -= GRAVITY * STEP;
+      v.multiplyScalar(slow);
+      p.addScaledVector(v, STEP);
+      if (p.z < model.half && v.z < 0) {
+        if (!bounced) this.mark.position.set(p.x, p.y, 0.04);
+        if (bounced || !banked || !this.overTable(p)) break;
+        bounced = true;
+        p.z = model.half;
+        v.set(v.x * KEEP, v.y * KEEP, -v.z * REBOUND);
+      }
+      if (i % 4) continue;
+      at.setXYZ(n, p.x, p.y, p.z);
+      color.setXYZW(n, 1, 0.93, 0.72, bounced ? 0.7 : 1);
+      n++;
+    }
+    this.arc.geometry.setDrawRange(0, n);
+    at.needsUpdate = color.needsUpdate = true;
+  }
+
+  private overTable(p: { x: number; y: number }): boolean {
+    return p.x > 0.6 && p.y < -0.6 && p.x < TABLE / 100 - 0.6 && p.y > -TABLE / 100 + 0.6;
+  }
+
+  /** A coin of the game's, under the pointer. */
+  private coinAt(at: { x: number; y: number }): { guid: string; die: Die } | null {
+    const ray = this.rayFrom(at);
+    let best: { guid: string; die: Die } | null = null;
+    for (const [guid, die] of this.dice) {
+      if (die.kind === 'coin' && ray.distanceToPoint(die.p) < 0.85 && (!best || die.p.z > best.die.p.z)) best = { guid, die };
+    }
+    return best;
   }
 
   /** A ball is for dropping and throwing: it's held up over the very spot the
@@ -2332,16 +2597,24 @@ export class Engine {
     body.setLinvel(h.v, true);
   }
 
-  private letGo(release: boolean): void {
+  private letGo(release: boolean, shoot = release): void {
     const h = this.hold;
     if (!h) return;
+    const shot = h.sling && shoot ? this.shot(h, h.sling) : null;
+    this.arc.visible = this.mark.visible = false;
     this.hold = null;
     if (h.menuTimer) clearTimeout(h.menuTimer);
     if (this.host.hasPointerCapture(h.pointerId)) this.host.releasePointerCapture(h.pointerId);
     const { body, model } = h.prop;
     body.setGravityScale(1, true);
-    if (model.ball || model.worm) for (let i = 0; i < body.numColliders(); i++) body.collider(i).setCollisionGroups(model.layer ?? 0xffffffff);
+    if (h.sling || model.ball || model.worm) for (let i = 0; i < body.numColliders(); i++) body.collider(i).setCollisionGroups(model.layer ?? 0xffffffff);
     if (!release) return;
+    if (h.sling) {
+      body.setLinvel(shot ?? { x: 0, y: 0, z: 0 }, true);
+      body.setAngvel({ x: 0, y: 0, z: shot && !model.ball ? 14 : 0 }, true);
+      h.prop.bank = shot && h.sling.how === 'bounce' ? shot.z : undefined;
+      return;
+    }
     const v = body.linvel();
     const speed = Math.hypot(v.x, v.y);
     if (model.worm) {
@@ -2400,6 +2673,7 @@ export class Engine {
     useUI.getState().openCtxMenu({
       x, y,
       items: [
+        ...(e.model.ball ? aimItems('pong') : []),
         ...(e.model.ball ? [{ label: 'Bounce it', keepOpen: true, action: change(() => e.body.setLinvel({ x: 0, y: 0, z: 48 }, true)) }] : []),
         ...(e.rec.kind === 'jelloshot' ? [{ label: 'Crush the cup', action: () => this.entities.has(id) && this.unwrap(e, true) }] : []),
         ...(e.model.bite ? [{ label: 'Take a bite', keepOpen: true, action: () => this.entities.has(id) && this.nibble(e) }] : []),
@@ -2466,14 +2740,20 @@ export class Engine {
       if (this.hold) return mine(e);
       if (inMenu(e) || e.button !== 0 || e.altKey || host.classList.contains('space-pan')) return;
       const at = local(e);
-      const hit = this.pick(at);
-      if (!hit) return;
+      const { aim } = useRealism.getState();
+      const coin = e.shiftKey || aim.coin ? this.coinAt(at) : null;
+      const hit = coin ? null : this.pick(at);
+      if (!hit && !coin) return;
       mine(e);
       closeCardMenus();
       useUI.getState().openCtxMenu(null);
       useUI.getState().setHover(null);
       host.setPointerCapture(e.pointerId);
-      this.grab(hit.prop, hit.point, e, at);
+      if (coin) {
+        this.setRolling(coin.guid);
+        const prop = [...this.entities.values()].find((o) => dieOf(o.rec.id) === coin.guid);
+        if (prop) this.grab(prop, prop.shownP.clone(), e, at, aim.coin ?? 'bounce');
+      } else if (hit) this.grab(hit.prop, hit.point, e, at, hit.prop.model.ball && (e.shiftKey || aim.pong) ? aim.pong ?? 'lob' : undefined);
     });
     on('pointermove', (e) => {
       const at = local(e);
@@ -2487,7 +2767,8 @@ export class Engine {
       }
     });
     const up = (e: PointerEvent) => {
-      if (this.hold?.pointerId === e.pointerId) this.letGo(true);
+      // Taken away from me isn't let fly.
+      if (this.hold?.pointerId === e.pointerId) this.letGo(true, e.type !== 'pointercancel');
     };
     on('pointerup', up);
     on('pointercancel', up);
@@ -2495,7 +2776,10 @@ export class Engine {
     on('wheel', (e) => {
       if (!this.hold) return;
       mine(e);
-      if (this.hold.prop.model.ball || this.hold.prop.model.worm) this.hold.raise = THREE.MathUtils.clamp(this.hold.raise - e.deltaY * 0.02, 1, 14);
+      const { sling } = this.hold;
+      if (sling?.how === 'lob') sling.loft = THREE.MathUtils.clamp(sling.loft - e.deltaY * 0.0012, 0.35, 1.4);
+      else if (sling) sling.hop = THREE.MathUtils.clamp(sling.hop - e.deltaY * 0.012, 2, 18);
+      else if (this.hold.prop.model.ball || this.hold.prop.model.worm) this.hold.raise = THREE.MathUtils.clamp(this.hold.raise - e.deltaY * 0.02, 1, 14);
       else this.hold.tilt = THREE.MathUtils.clamp(this.hold.tilt + e.deltaY * 0.004, -2.6, 2.6);
       this.wake();
     });

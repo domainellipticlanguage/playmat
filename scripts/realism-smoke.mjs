@@ -534,6 +534,130 @@ check('…until it has burned off, and the glass is still there', await until(as
   await ann.waitForTimeout(3500);
   const [b2, c2] = [(await propsOf(ann)).find((p) => p.kind === 'pong'), (await propsOf(ann)).find((p) => p.kind === 'solo')];
   check('a ping pong ball dropped over a cup goes in', b2 && Math.hypot(b2.p[0] - c2.p[0], b2.p[1] - c2.p[1]) < 1 && b2.p[2] < 4.5, [b2, c2]);
+
+  // --- beer pong and quarters: pull back and let go ---
+  const fires = () => ann.evaluate(async () => Object.keys((await import('/src/realism/sync.ts')).useRealism.getState().fires));
+  /** Pull until the dots come down through the rim, like anyone would. */
+  const shoot = async (from, target, shape) => {
+    let s = await toScreen(ann, from.x, from.y);
+    await ann.mouse.move(s.x, s.y);
+    await ann.mouse.down();
+    await ann.waitForTimeout(350);
+    const t = (await propsOf(ann)).find((p) => p.id === target).p;
+    const [dx, dy] = [t[0] - from.px, t[1] - from.py];
+    const far = Math.hypot(dx, dy);
+    const pull = async (f) => {
+      s = await toScreen(ann, from.x - (dx / far) * f * 100, from.y + (dy / far) * f * 100);
+      await ann.mouse.move(s.x, s.y);
+      await ann.waitForTimeout(45);
+      return ann.evaluate((id) => {
+        const e = window.__engine;
+        const c = e.entities.get(id);
+        const rim = c.shownP.z + c.model.vessel.zLip;
+        const p = e.arc.geometry.attributes.position;
+        let miss = Infinity;
+        for (let i = 1; e.arc.visible && i < e.arc.geometry.drawRange.count; i++) {
+          if (p.getZ(i - 1) >= rim && p.getZ(i) < rim) miss = Math.hypot((p.getX(i) + p.getX(i - 1)) / 2 - c.shownP.x, (p.getY(i) + p.getY(i - 1)) / 2 - c.shownP.y);
+        }
+        return miss;
+      }, target);
+    };
+    let best = [Infinity, 0];
+    for (let f = far / 5; f < far / 2.2; f += 0.07) best = [[await pull(f), f], best].sort((p, q) => p[0] - q[0])[0];
+    await pull(best[1]);
+    await shot(ann, shape);
+    await ann.mouse.up();
+    await ann.waitForTimeout(3000);
+  };
+  const ballAt = () => ann.evaluate(() => {
+    const e = window.__engine;
+    const o = [...e.entities.values()].find((p) => p.model.ball);
+    return { ...e.against(o.shownP), px: o.shownP.x, py: o.shownP.y };
+  });
+  const aim = (to) => R(ann, (s, _v, _g, a) => s.useRealism.setState({ aim: a }), to);
+  const sunk = async () => {
+    const ps = await propsOf(bob);
+    const ball = ps.find((p) => p.kind === 'pong');
+    return !!ball && ps.some((c) => c.kind === 'solo' && Math.hypot(ball.p[0] - c.p[0], ball.p[1] - c.p[1]) < 1.2 && ball.p[2] < 4.6);
+  };
+  await R(ann, (s) => s.clearTable());
+  await ann.getByRole('button', { name: /🍺/ }).click();
+  await ann.locator('.ctx-menu .item', { hasText: 'Miscellaneous' }).first().hover();
+  await ann.locator('.ctx-menu .item', { hasText: 'Rack of six' }).last().click();
+  await ann.waitForTimeout(2500);
+  const cups = (await propsOf(bob)).filter((p) => p.kind === 'solo');
+  check('a rack of cups stands up, on both screens', cups.length === 6 && cups.every((c) => c.state === 1 && 1 - 2 * (c.q[0] ** 2 + c.q[1] ** 2) > 0.99), cups.map((c) => [c.state, c.p]));
+  for (const how of ['lob', 'bounce']) {
+    await R(ann, (s) => { s.clearTable(); s.spawn('pong', { x: 1200, y: 1600 }); s.spawn('solo', { x: 1300, y: 700 }); });
+    await ann.waitForTimeout(2500);
+    await aim({ pong: how });
+    await shoot(await ballAt(), (await propsOf(ann)).find((p) => p.kind === 'solo').id, `aim-${how}`);
+    check(`a well-judged ${how} lands in the cup, on both screens`, await sunk(), (await propsOf(bob)).map((p) => [p.kind, p.p]));
+  }
+  await aim({});
+  await R(ann, (s) => { s.clearTable(); s.spawn('rum', { x: 1200, y: 1000 }); });
+  const [quarter] = await toss(ann, [[1200, 1600]], 0, 2);
+  await ann.waitForTimeout(4500);
+  const lies = await ann.evaluate((g) => {
+    const d = window.__engine.dice.get(g);
+    return d && { ...window.__engine.against(d.p), px: d.p.x, py: d.p.y };
+  }, quarter);
+  await ann.keyboard.down('Shift');
+  await shoot(lies, (await propsOf(ann)).find((p) => p.kind === 'rum').id, 'aim-quarter');
+  await ann.keyboard.up('Shift');
+  check('shift-drag bounces a quarter into a glass', await ann.evaluate((g) => !!window.__engine.dice.get(g)?.cup, quarter), await where([quarter]));
+  await wipe([quarter]);
+
+  // --- what becomes of a lit joint ---
+  const lay = (list) => R(ann, (s, _v, _g, l) => {
+    s.clearTable();
+    s.place(l.map(([kind, x, y, z, fill, back]) => ({ id: s.newId(), kind, fill, wear: fill ? 0 : 0.15, p: [x, y, z], q: back ? [0, 0, 1, 0] : [0, 0, 0, 1], v: [0, 0, 0] })));
+  }, list);
+  const joint = async () => (await propsOf(bob)).find((p) => p.kind === 'joint');
+  const pushTo = async (dx, ms) => {
+    const a = await ann.evaluate(() => {
+      const e = window.__engine;
+      return e.against([...e.entities.values()].find((o) => o.model.paperwork).shownP);
+    });
+    let s = await toScreen(ann, a.x, a.y);
+    await ann.mouse.move(s.x, s.y);
+    await ann.mouse.down();
+    s = await toScreen(ann, a.x + dx, a.y);
+    await ann.mouse.move(s.x, s.y, { steps: 25 });
+    await ann.waitForTimeout(ms);
+  };
+  await lay([['joint', 10, -12, 0.4, 0], ['pils', 15, -12, 2.8, 1]]);
+  await ann.waitForTimeout(1500);
+  await pushTo(120, 500);
+  check('a lit joint stays lit while it is carried', (await joint()).fill === 0);
+  await ann.mouse.up();
+  await ann.waitForTimeout(700);
+  await pushTo(210, 900);
+  await ann.mouse.up();
+  await ann.waitForTimeout(400);
+  check('…and goes out pressed against a glass, with most of it left', (await joint()).fill === 1 && (await joint()).wear < 0.3, await joint());
+  await lay([['joint', 9, -12, 0.4, 0], ['rum', 15, -12, 1.8, 1]]);
+  await ann.waitForTimeout(1500);
+  await pushTo(330, 1600);
+  await ann.mouse.up();
+  check('held to a glass of rum, it lights that', (await fires()).length === 1, await fires());
+  await lay([['joint', 12, -12, 0.4, 1], ['pizza', 13.8, -13.4, 0.5, 1]]);
+  await ann.waitForTimeout(1500);
+  await ann.evaluate(() => window.__engine.light([...window.__engine.entities.values()].filter((o) => o.rec.kind === 'pizza').map((o) => o.rec.id)));
+  check('an unlit one lights off a fire beside it', await until(async () => (await joint())?.fill === 0, 8000), await joint());
+  for (const [drink, then] of [['pils', 'beer spilled on it puts it out'], ['rum', 'rum spilled on it goes up']]) {
+    await R(ann, (s) => s.dryEverything());
+    await lay([['joint', 14.2, -12, 0.4, 0, true], [drink, drink === 'rum' ? 9.5 : 8.2, -12, 2.8, 1]]);
+    await ann.waitForTimeout(1800);
+    await ann.evaluate((k) => {
+      const o = [...window.__engine.entities.values()].find((p) => p.rec.kind === k);
+      o.body.setLinvel({ x: 3, y: 0, z: 12 }, true);
+      o.body.setAngvel({ x: 0, y: k === 'rum' ? 14 : 10, z: 0 }, true);
+      window.__engine.wake(500);
+    }, drink);
+    check(then, await until(async () => (drink === 'rum' ? (await fires()).some((f) => f.startsWith('spill')) : (await joint())?.fill === 1), 9000), [await joint(), await fires()]);
+  }
+  await R(ann, (s) => { s.clearTable(); s.dryEverything(); });
   await shot(ann, 'pong');
   await R(ann, (s) => s.clearTable());
   const heap = await toss(ann, Array.from({ length: 6 }, (_, i) => [2330, 1300 + i * 10]), 3000, 6);

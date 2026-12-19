@@ -5,7 +5,7 @@ import * as actions from '../actions';
 import { useGame } from '../store';
 import { TABLE, liveView, screenToWorld, viewRotation } from '../view';
 import { PROPS } from './catalog';
-import { clearTable, douse, dryEverything, engineHooks, flipTable, setMode, spawn, useRealism } from './sync';
+import { clearTable, douse, dryEverything, engineHooks, flipTable, newId, place, setMode, spawn, useRealism } from './sync';
 
 type Spot = { x: number; y: number };
 
@@ -50,6 +50,23 @@ const put = (group: string, at?: Spot, soft = false): CtxMenuItem[] =>
     .filter(([, p]) => p.group === group && !!p.soft === soft)
     .map(([kind, p]) => ({ label: p.label, keepOpen: true, action: () => spawn(kind, at ? inside(at) : nearMiddle()) }));
 
+/** Six cups in a triangle, pointing at the middle of the table, with a splash
+ * in each. */
+function rack(at?: Spot): void {
+  const spot = at ?? nearMiddle();
+  const c = TABLE / 2;
+  const a = Math.atan2(c - spot.y, c - spot.x);
+  const well = (v: number) => Math.min(TABLE - 600, Math.max(600, v));
+  const [gap, deep] = [335, 292];
+  place([0, 1, 2].flatMap((row) => Array.from({ length: row + 1 }, (_, i) => {
+    const [along, across] = [deep * (1 - row), gap * (i - row / 2)];
+    const x = well(spot.x) + Math.cos(a) * along - Math.sin(a) * across;
+    const y = well(spot.y) + Math.sin(a) * along + Math.cos(a) * across;
+    return { id: newId(), kind: 'solo', fill: 0.3, wear: 0, p: [x / 100, -y / 100, 2.7], q: [0, 0, 0, 1], v: [0, 0, 0] };
+  })));
+}
+const rackItem = (at?: Spot): CtxMenuItem => ({ label: '🔺 Rack of six Solo cups', action: () => rack(at) });
+
 const running = () => {
   const { mode, unavailable } = useRealism.getState();
   return mode !== 'off' && !unavailable && !useGame.getState().prefs.hideRealism;
@@ -63,7 +80,7 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
     { label: 'Put a soft drink here', children: put('drink', at, true) },
     { label: 'Put a smokeable here', children: put('smoke', at) },
     { label: 'Put a snack here', children: [...put('food', at), ...put('tool', at)] },
-    { label: 'Put something else here', children: [...put('pet', at), ...put('gear', at)] },
+    { label: 'Put something else here', children: [...put('pet', at), ...put('gear', at), rackItem(at)] },
   ];
 }
 
@@ -77,7 +94,7 @@ export function snackItems(): CtxMenuItem[] {
     { label: 'Soft drinks', children: put('drink', undefined, true) },
     { label: 'Snacks', children: [...put('food'), ...put('tool')] },
     { label: 'Smokeables', children: put('smoke') },
-    { label: 'Miscellaneous', children: [...put('pet'), ...put('gear')] },
+    { label: 'Miscellaneous', children: [...put('pet'), ...put('gear'), rackItem()] },
     { sep: true, label: '' },
     ...(Object.keys(fires).length ? [{ label: '🧯 Put out the fire', action: () => douse(Object.keys(useRealism.getState().fires)) }] : []),
     { label: 'Mop up, sand the table, fix the cards', action: dryEverything },
