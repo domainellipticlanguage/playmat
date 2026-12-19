@@ -26,6 +26,9 @@ interface Smash {
   born: number;
   flying: boolean;
   mats: THREE.Material[];
+  /** Lands on the table, if it's over it. */
+  high: boolean;
+  lie: number;
 }
 
 /** A flat, sharp, slightly thick splinter. */
@@ -78,11 +81,27 @@ export class Shards {
 
   /** Pieces in the air, or on their way out? */
   lively(now: number): boolean {
-    return this.smashes.some((s) => s.flying || now - s.born > LIE_MS);
+    return this.smashes.some((s) => s.flying || now - s.born > s.lie);
+  }
+
+  /** Bits of plastic, from something that went off on the table. */
+  scatter(at: THREE.Vector3, color: string): void {
+    const group = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.5, transparent: true, opacity: 1, side: THREE.DoubleSide, flatShading: true });
+    const pieces = Array.from({ length: 16 }, (): Piece => {
+      const mesh = new THREE.Mesh(splinter(0.1 + Math.random() * 0.22), mat);
+      mesh.position.copy(at);
+      mesh.quaternion.random();
+      mesh.renderOrder = 4;
+      group.add(mesh);
+      const a = Math.random() * Math.PI * 2;
+      const fast = 10 + Math.random() * 26;
+      return { mesh, axis: new THREE.Vector3().randomDirection(), spin: (Math.random() - 0.5) * 60, v: new THREE.Vector3(Math.cos(a) * fast, Math.sin(a) * fast, 10 + Math.random() * 26) };
+    });
+    this.add(group, pieces, [mat], true, 9000);
   }
 
   smash(at: THREE.Vector3, v: THREE.Vector3, glass: string, size: number, spilled: { color: string; amount: number } | null): void {
-    if (this.smashes.length >= MAX_SMASHES) this.clear(this.smashes[0]);
     const group = new THREE.Group();
     const mat = new THREE.MeshStandardMaterial({
       color: glass, roughness: 0.12, transparent: true, opacity: GLASS, envMapIntensity: 2.2, side: THREE.DoubleSide, flatShading: true,
@@ -111,11 +130,16 @@ export class Shards {
       group.add(pool);
       mats.push(pool.material);
     }
+    this.add(group, pieces, mats, false, LIE_MS);
+  }
+
+  private add(group: THREE.Group, pieces: Piece[], mats: THREE.Material[], high: boolean, lie: number): void {
+    if (this.smashes.length >= MAX_SMASHES) this.clear(this.smashes[0]);
     this.scene.add(group);
-    const smash: Smash = { group, pieces, born: performance.now(), flying: true, mats };
+    const smash: Smash = { group, pieces, born: performance.now(), flying: true, mats, high, lie };
     this.smashes.push(smash);
     // The table goes to sleep in the meantime.
-    setTimeout(() => this.smashes.includes(smash) && this.wake(), LIE_MS + 50);
+    setTimeout(() => this.smashes.includes(smash) && this.wake(), lie + 50);
     this.wake();
   }
 
@@ -130,8 +154,10 @@ export class Shards {
           v.z -= this.gravity * 0.6 * dt;
           mesh.position.addScaledVector(v, dt);
           mesh.rotateOnWorldAxis(p.axis, p.spin * dt);
-          if (mesh.position.z > GROUND + 0.03 || v.z > 0) continue;
-          mesh.position.z = GROUND + 0.03;
+          const { x, y, z } = mesh.position;
+          const floor = (s.high && z > -0.5 && x > 0 && x < 24 && y < 0 && y > -24 ? 0 : GROUND) + 0.03;
+          if (z > floor || v.z > 0) continue;
+          mesh.position.z = floor;
           v.set(v.x * 0.6, v.y * 0.6, -v.z * 0.35);
           p.spin *= 0.5;
           if (v.z > 2) continue;
@@ -140,9 +166,9 @@ export class Shards {
           mesh.rotation.set((Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.3, Math.random() * 7);
         }
       }
-      const age = now - s.born - LIE_MS;
+      const age = now - s.born - s.lie;
       if (age > FADE_MS) this.clear(s);
-      else if (age > 0) s.mats.forEach((m, i) => (m.opacity = (i ? WET : GLASS) * (1 - age / FADE_MS)));
+      else if (age > 0) s.mats.forEach((m, i) => (m.opacity = (i ? WET : s.high ? 1 : GLASS) * (1 - age / FADE_MS)));
     }
   }
 

@@ -456,14 +456,12 @@ check('…and from a lighter in someone else\'s hand', fled >= 4.8, fled);
 const loaded = (on) => ann.evaluate((on) => { window.__rand ??= Math.random; Math.random = on ? () => 0.1 : window.__rand; }, on);
 // Three cats and one fish, which only one of them can have.
 await R(ann, (s) => { s.clearTable(); for (const x of [700, 1200, 1700]) s.spawn('cat', { x, y: 900 }); s.spawn('fish', { x: 1200, y: 1700 }); });
-let crowd = 99;
+let crowd = 0;
 check('one cat goes for a fish, not all of them', await until(async () => {
-  const all = await propsOf(ann);
-  const fish = all.find((p) => p.kind === 'fish');
+  const fish = (await propsOf(ann)).find((p) => p.kind === 'fish');
   if (!fish) return true;
-  crowd = all.filter((p) => p.kind === 'cat' && Math.hypot(p.p[0] - fish.p[0], p.p[1] - fish.p[1]) < 3.6).length;
-  if (crowd > 1) throw new Error(`${crowd} cats on one fish`);
-}, 30_000).catch(() => false), crowd);
+  crowd = Math.max(crowd, await ann.evaluate((id) => [...window.__engine.entities.values()].filter((e) => e.whim?.prey === id).length, fish.id));
+}, 30_000) && crowd === 1, crowd);
 await R(ann, (s) => { s.clearTable(); s.spawn('cat', { x: 1200, y: 1000 }); s.spawn('cheeto', { x: 1700, y: 1000 }); });
 await loaded(true);
 check('a cat eats a Cheeto', await until(async () => (await kindsOf(bob)) === 'cat', 30_000), await kindsOf(bob));
@@ -873,6 +871,20 @@ await ann.waitForTimeout(1500);
   await ann.mouse.up();
   await R(ann, (s) => s.removeProps([...s.props.keys()]));
   check('…and burns itself out', await until(async () => !(await state(ann)).fires.length && !(await state(bob)).fires.length, 30_000), [(await state(ann)).fires, (await state(bob)).fires]);
+}
+// Lighters, and what heat does to them.
+{
+  const lighters = async (page) => (await propsOf(page)).filter((p) => p.kind === 'lighter');
+  await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.spawn('lighter', { x: 1200, y: 1200 }); s.spawn('lighter', { x: 1330, y: 1290 }); s.spawn('pizza', { x: 1200, y: 1200 }); s.spawn('cheeto', { x: 1200, y: 900 }); });
+  await ann.waitForTimeout(2000);
+  const board = await ann.evaluate(() => JSON.stringify(Object.values(window.__game.getState().cards).map((c) => [c.guid, c.zone, c.x, c.y])));
+  await R(ann, (s) => s.ignite([...s.props.values()].filter((p) => p.kind === 'pizza').map((p) => p.id)));
+  check('a lighter in a fire swells up, on both screens', await until(async () => (await lighters(bob)).some((p) => p.wear > 0.4)), (await lighters(bob)).map((p) => p.wear));
+  await heard(bob);
+  check('…and goes off', await until(async () => (await lighters(bob)).length < 2, 25_000) && (await until(async () => (await heard(bob)).includes('blast'))), (await lighters(ann)).map((p) => p.wear));
+  check('…and the other one after it', await until(async () => (await lighters(bob)).length === 0, 20_000), (await lighters(ann)).map((p) => [p.wear, ...p.p]));
+  check('…and the game is as it was', (await ann.evaluate(() => JSON.stringify(Object.values(window.__game.getState().cards).map((c) => [c.guid, c.zone, c.x, c.y])))) === board);
+  await R(ann, (s) => { s.clearTable(); s.dryEverything(); s.douse(Object.keys(s.useRealism.getState().fires)); });
 }
 const gameNow = (page) => page.evaluate(() => JSON.stringify(Object.values(window.__game.getState().cards).map((c) => [c.guid, c.zone, c.x, c.y, c.tapped])));
 const gameWas = await gameNow(ann);

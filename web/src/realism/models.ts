@@ -66,6 +66,8 @@ export interface Model {
   /** The squishy ones' soft parts (see soft.ts). */
   worm?: Worm;
   wobble?: Jiggle;
+  /** Lighter: what the heat has done to the plastic, 0 to 1. */
+  swell?(t: number): void;
   /** Jello: show this much of it left. */
   bite?(left: number): void;
   /** A jello shot: whether it's still in there, and how far it has slid out. */
@@ -1128,15 +1130,48 @@ function knife(): Model {
   };
 }
 
+const SCORCHED = new THREE.Color('#1d0d08');
+
 function lighter(): Model {
   const object = new THREE.Group();
   const part = (w: number, d: number, h: number, x: number, r: number, m: THREE.Material) =>
     object.add(mesh(new RoundedBoxGeometry(w, d, h, 3, r).translate(x, 0, 0), m));
-  part(2.1, 0.85, 0.46, -0.3, 0.2, solid('#d8262c', 0.18));
+  // Rounded by hand, in small enough pieces that it can swell.
+  const body = new THREE.BoxGeometry(2.1, 0.85, 0.46, 30, 12, 8);
+  const p = body.attributes.position as THREE.BufferAttribute;
+  const half = new THREE.Vector3(1.05, 0.425, 0.23);
+  const v = new THREE.Vector3();
+  const core = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    core.copy(v.fromBufferAttribute(p, i)).clamp(half.clone().negate().addScalar(0.2), half.clone().subScalar(0.2));
+    v.sub(core).setLength(0.2).add(core);
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  body.computeVertexNormals();
+  const rest = p.clone();
+  const red = solid('#d8262c', 0.18);
+  const was = red.color.clone();
+  object.add(mesh(body.translate(-0.3, 0, 0), red));
+  const swell = (t: number) => {
+    // Out in the middle, where it's weakest, and lumpy with it.
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(rest, i);
+      const belly = 1 - Math.min(1, Math.abs(v.x + 0.1) / 1.15) ** 2.5;
+      const lumps = 0.5 * Math.sin(v.x * 5.2 + 1) + 0.35 * Math.sin(v.x * 11 + v.y * 6);
+      const out = t * belly * (1 + 0.35 * lumps);
+      p.setXYZ(i, v.x * (1 + 0.06 * t) - 0.3, v.y * (1 + 0.62 * out) + 0.1 * t * belly * Math.sin(v.x * 3.1), v.z * (1 + 1.35 * out));
+    }
+    p.needsUpdate = true;
+    body.computeVertexNormals();
+    red.color.copy(was).lerp(SCORCHED, Math.min(1, Math.max(0, t - 0.15) * 1.25));
+    red.roughness = 0.18 + 0.6 * t;
+    red.emissive.set('#ff4a0a');
+    red.emissiveIntensity = Math.max(0, t - 0.6) * 0.9;
+  };
   part(0.56, 0.78, 0.44, 1.05, 0.08, solid('#c3c7cb', 0.25, { metalness: 0.95 }));
   object.add(mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.34, 18).rotateX(Math.PI / 2).translate(1.3, 0.2, 0), solid('#4b4e52', 0.5, { metalness: 0.8 })));
   part(0.2, 0.34, 0.4, 1.32, 0.05, solid('#1c1c1e', 0.5));
-  return { object, tip: new THREE.Vector3(1.5, 0, 0.05), half: 0.24, radius: 1.5, hulls: [boxHull(1.37, 0.41, 0.23)], density: 0.6, bounce: 0.2, friction: 0.5 };
+  return { object, swell, tip: new THREE.Vector3(1.5, 0, 0.05), half: 0.24, radius: 1.5, hulls: [boxHull(1.37, 0.41, 0.23)], density: 0.6, bounce: 0.2, friction: 0.5 };
 }
 
 function grinder(): Model {

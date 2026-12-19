@@ -7,7 +7,7 @@
  */
 import { useGame } from '../store';
 
-export type Noise = 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic' | 'scratch' | 'pong' | 'squish' | 'fizzle';
+export type Noise = 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic' | 'scratch' | 'pong' | 'squish' | 'fizzle' | 'hiss' | 'blast';
 
 interface Ring {
   /** Pitch of the lowest partial, and the rest as multiples of it. */
@@ -155,6 +155,15 @@ export function render(ctx: BaseAudioContext, to: AudioNode, what: Noise, power:
   } else if (what === 'fizzle') {
     burst(ctx, to, at, 'highpass', 3800, 0.6, 0.22 * power, 0.28, 0.01);
     burst(ctx, to, at + 0.05, 'bandpass', 6200, 1.5, 0.1 * power, 0.16, 0.02);
+  } else if (what === 'hiss') {
+    // Gas finding its way out.
+    burst(ctx, to, at, 'bandpass', 5200 * (0.8 + power * 0.5), 2.5, 0.16 * power, 0.3, 0.08);
+  } else if (what === 'blast') {
+    // A crack, the thump behind it, and the air settling down again.
+    burst(ctx, to, at, 'highpass', 1800, 0.6, 1.1 * power, 0.05);
+    tone(ctx, to, at, 130, 1.6 * power, 0.55, 30);
+    burst(ctx, to, at, 'lowpass', 900, 0.6, 1.6 * power, 0.22);
+    burst(ctx, to, at + 0.06, 'lowpass', 240, 0.7, 1.1 * power, 1.1, 0.04);
   } else if (what === 'hic') {
     const hz = 520 * vary(0.2);
     tone(ctx, to, at, hz, 0.22 * power, 0.07, hz * 2.1);

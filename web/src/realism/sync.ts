@@ -89,6 +89,7 @@ type Msg =
   | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[]; booze?: number[] }
   | { k: 'dry' }
   | { k: 'flip' }
+  | { k: 'blast'; at: number[][] }
   | { k: 'fling'; fling: Fling }
   | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; stains: Record<string, Stain>; fires: Record<string, number>; rings: Ring[] };
 
@@ -163,6 +164,7 @@ export const engineHooks: {
   puff?: (id: string) => void;
   dry?: () => void;
   flip?: (mine: boolean) => void;
+  blast?: (at: number[][], mine: boolean) => void;
   fling?: (f: Fling, mine: boolean) => void;
 } = {};
 
@@ -282,6 +284,15 @@ export function rollDieFor(guid: string, sides: number): void {
 export function sendPuff(id: string): void {
   engineHooks.puff?.(id);
   send({ k: 'puff', id });
+}
+
+/** Lighters went up, here and here. They're gone; everyone sees to their own
+ * things being blown about. */
+export function sendBlast(ids: string[], at: number[][]): void {
+  removeProps(ids);
+  const round = at.map((p) => p.map(r2));
+  engineHooks.blast?.(round, true);
+  send({ k: 'blast', at: round });
 }
 
 // --- table and cards --------------------------------------------------------
@@ -579,6 +590,9 @@ fxHooks.receive = (ev) => {
     case 'flip':
       useRealism.setState({ rings: [] });
       engineHooks.flip?.(false);
+      break;
+    case 'blast':
+      if (Array.isArray(m.at) && m.at.length && m.at.length <= MAX_PROPS && m.at.every((p) => Array.isArray(p) && p.length === 3 && p.every((n) => Number.isFinite(n) && Math.abs(n) < 1000))) engineHooks.blast?.(m.at, false);
       break;
     case 'fling':
       if (Array.isArray(m.fling?.guids)) engineHooks.fling?.(m.fling, false);

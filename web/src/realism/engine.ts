@@ -29,7 +29,7 @@ import { GONE_MS } from './flip';
 import { GROUND, Shards } from './shards';
 import { play, wakeSound, type Noise } from './sound';
 import {
-  HELD, MOVING, RESTING, TAB, addRing, aimItems, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, place, props, removeProps, sendProps, sendPuff, stain, useRealism, wipeRings,
+  HELD, MOVING, RESTING, TAB, addRing, aimItems, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, place, props, removeProps, sendProps, sendBlast, sendPuff, stain, useRealism, wipeRings,
   type Fling, type PropRec, type Shot,
   fireproof,
 } from './sync';
@@ -69,6 +69,12 @@ interface Prop {
   cutAt?: number;
   pressed?: number;
   outAt?: number;
+  /** Lighters: how much heat is on it just now, the last time that was worked
+   * out, how far gone it looks, and how far gone the others think it is. */
+  heat?: number;
+  heatAt?: number;
+  swollen?: number;
+  told?: number;
   /** Worms: the glass it's in. */
   inside?: Prop | null;
   /** Dice: in the middle of a roll worth announcing. */
@@ -286,6 +292,19 @@ const CHEWY = new Set(['jello', 'worm', 'fish']);
 /** Goes to pieces on the floor. */
 const BREAKS = new Set<Shape>(['bottle', 'gin', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl']);
 
+/** A lighter's plastic catches here, and from then on it's a fuse. */
+const ALIGHT = 0.6;
+/** Once it has gone soft it never quite goes back. */
+const WARPED = 0.35;
+/** Seconds in a good fire before it goes off; and alight, with no help. */
+const COOK_SECS = 10;
+const FUSE_SECS = 7;
+/** How far a blast reaches, for this many lighters. */
+const blastReach = (n: number): number => Math.min(13, 8 * n ** 0.3);
+/** What it does to a lighter this far off. Next to a fresh one, it's not quite
+ * enough: that gets blown away on fire, and goes off by itself. */
+const singe = (d: number, n: number): number => Math.max(0, 0.85 * (1 - d / blastReach(n)));
+
 /** A soft white blob, for smoke. */
 function softDot(core = 0): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -365,7 +384,8 @@ export class Engine {
   private lastWetCheck = 0;
   private lastMop = 0;
   private lastSoak = 0;
-  private puffs: { sprite: THREE.Sprite; born: number; life: number; v: THREE.Vector3; flame: boolean }[] = [];
+  private puffs: { sprite: THREE.Sprite; born: number; life: number; v: THREE.Vector3; flame: boolean; size?: number }[] = [];
+  private blasts: { x: number; y: number; t0: number; n: number }[] = [];
   private readonly haze = softDot();
   private readonly ground: RAPIER.Collider;
   private readonly tabletop: THREE.Object3D[];
@@ -483,10 +503,11 @@ export class Engine {
     };
     engineHooks.fling = (f, mine) => this.fling(f, mine);
     engineHooks.flip = (mine) => this.flip(mine);
+    engineHooks.blast = (at, mine) => this.blast(at.map((p) => new THREE.Vector3(...p)), mine);
     const cats = setInterval(this.checkCats, 1000);
     this.cleanup.push(() => clearInterval(cats));
     this.cleanup.push(() => {
-      engineHooks.props = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.dry = engineHooks.fling = engineHooks.flip = undefined;
+      engineHooks.props = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.dry = engineHooks.fling = engineHooks.flip = engineHooks.blast = undefined;
     });
     this.cleanup.push(useRealism.subscribe((s, was) => {
       if (s.cuts !== was.cuts) {
@@ -1818,7 +1839,7 @@ export class Engine {
       const at = this.against(this.spot(e, e.model.tip!));
       if (shape === 'lighter') {
         const lit = e.rec.state === HELD || now - e.hitAt < 1500;
-        if (lit) out.push({ ...at, r: 15, heat: 1, smoke: 0 });
+        if (lit) out.push({ ...at, r: 15, heat: 1, smoke: 0, of: e.rec.id });
         if (lit && !e.lit) play('flick', 1, this.pan(e.shownP.x, e.shownP.y));
         e.lit = lit;
         if (e.rec.state === HELD && this.hold?.prop === e) this.holdFlame(at, dt);
@@ -1896,20 +1917,266 @@ export class Engine {
       burnedOut(done, charred);
     }
     for (const e of this.entities.values()) if (e.model.paperwork) this.mindJoint(e, dt, now, out);
+    this.cook(dt, now, out);
     if (now - this.lastSpread > 600) {
       this.lastSpread = now;
       this.spread();
     }
 
+    const blast = this.fireballs(now, out);
     const light = flame ?? out.find((s) => s.heat > 0.5);
     this.firelight.intensity = light ? (flame ? 60 : 14) * (0.8 + Math.random() * 0.4) : 0;
     if (light) this.firelight.position.set(light.x / 100, -light.y / 100, 2.5);
+    if (blast) {
+      this.firelight.intensity = 900 * blast.much;
+      this.firelight.position.set(blast.x / 100, -blast.y / 100, 4);
+    }
     if (out.length) this.busyUntil = Math.max(this.busyUntil, now + 200);
     if (this.fire) this.fire.step(now, dt, out.slice(0, 32), this.away);
     else if (now - this.lastSprite > 60) {
       this.lastSprite = now;
       for (const s of out) if (Math.random() < 0.5) this.wisp(s);
     }
+  }
+
+  /**
+   * Lighters don't care for heat. `wear` is how far gone one is: it swells and
+   * browns, then the case catches, and then it's only a matter of time. Whoever
+   * had it last works that out; everyone sees it.
+   */
+  private cook(dt: number, now: number, out: Source[]): void {
+    const lighters = [...this.entities.values()].filter((e) => e.model.swell);
+    for (const e of lighters) {
+      const { wear } = e.rec;
+      e.swollen ??= wear;
+      if (Math.abs(wear - e.swollen) > 0.003 || (e.swollen !== wear && wear === 0)) {
+        e.swollen += (wear - e.swollen) * (1 - Math.exp(-dt * 6));
+        if (Math.abs(wear - e.swollen) <= 0.003) e.swollen = wear;
+        e.model.swell!(e.swollen);
+      }
+      if (wear < ALIGHT) continue;
+      const near = (wear - ALIGHT) / (1 - ALIGHT);
+      // It rattles.
+      const s = 0.07 * near ** 2;
+      e.model.object.position.x += (Math.random() - 0.5) * s;
+      e.model.object.position.y += (Math.random() - 0.5) * s;
+      const at = this.against(e.shownP);
+      for (let i = 0; i < 2; i++) {
+        out.push({ x: at.x + (Math.random() - 0.5) * 120, y: at.y + (Math.random() - 0.5) * 60, r: 18 + 16 * near, heat: 0.5 + 0.5 * near, smoke: 0.9, of: e.rec.id });
+      }
+      if (now - e.soundAt > 240 - 90 * near) {
+        e.soundAt = now;
+        play('hiss', 0.35 + 0.65 * near, this.pan(e.shownP.x, e.shownP.y));
+      }
+    }
+    for (const e of lighters) {
+      const { wear } = e.rec;
+      // Somebody's fuse, and they've left? I'll mind it.
+      if (!this.mine(e)) {
+        if (wear >= ALIGHT && now - e.heard > 4000 + (TAB.charCodeAt(0) % 9) * 400) this.claim(e);
+        e.heatAt = now;
+        continue;
+      }
+      const at = this.against(e.shownP);
+      let on = 0;
+      for (const s of out) {
+        if (s.of !== e.rec.id && s.heat > 0.3) on += s.heat * Math.max(0, 1 - Math.hypot(s.x - at.x, s.y - at.y) / (s.r * 1.5 + 130));
+      }
+      // Flames dance; what they heat doesn't.
+      e.heat = (e.heat ?? 0) + (Math.min(1.25, on) - (e.heat ?? 0)) * (1 - Math.exp(-dt * 3));
+      const passed = Math.min(60, (now - (e.heatAt ?? now)) / 1000);
+      e.heatAt = now;
+      let to = wear;
+      if (e.heat > 0.12) to += (e.heat * dt) / COOK_SECS;
+      else if (wear < ALIGHT) to = Math.max(Math.min(wear, WARPED), wear - passed / 25);
+      if (wear < WARPED && e.heat <= 0.12) to = Math.max(0, wear - passed / 25);
+      if (wear >= ALIGHT) {
+        to += ((1 - ALIGHT) * dt) / FUSE_SECS;
+        const glass = this.glassAround(e.shownP, e);
+        if (glass && glass.rec.fill > 0.05 && !PROPS[glass.rec.kind].spirit) {
+          this.quench(e);
+          continue;
+        }
+      }
+      if (to === wear) continue;
+      e.rec = { ...e.rec, wear: Math.min(1, to) };
+      props.set(e.rec.id, e.rec);
+      if (to >= 1) {
+        this.goOff(e);
+        return;
+      }
+      if (Math.abs(to - (e.told ?? 0)) < 0.04 && !(wear < ALIGHT && to >= ALIGHT) && !(to === 0 && e.told)) continue;
+      e.told = to;
+      this.publish(e, e.rec.state, now);
+    }
+  }
+
+  /** A drink over it, in time. */
+  private quench(e: Prop): void {
+    if (e.rec.wear <= WARPED) return;
+    this.claim(e);
+    if (e.rec.wear >= ALIGHT) play('fizzle', 1, this.pan(e.shownP.x, e.shownP.y));
+    e.heat = 0;
+    e.rec = { ...e.rec, wear: WARPED };
+    e.told = WARPED;
+    this.publish(e, e.rec.state, performance.now());
+    this.wake();
+  }
+
+  /** Bang. And with it any others that were nearly there themselves. */
+  private goOff(first: Prop): void {
+    const going = [first];
+    const rest = new Set([...this.entities.values()].filter((e) => e !== first && e.model.swell));
+    for (let more = true; more; ) {
+      more = false;
+      for (const e of rest) {
+        const d = Math.min(...going.map((o) => o.shownP.distanceTo(e.shownP)));
+        if (e.rec.wear + singe(d, going.length) < 1) continue;
+        rest.delete(e);
+        going.push(e);
+        more = true;
+      }
+    }
+    const reach = blastReach(going.length);
+    // One of us has to see to what nobody is touching.
+    for (const e of this.entities.values()) {
+      if (e.rec.state === RESTING && going.some((o) => o.shownP.distanceTo(e.shownP) < reach)) this.claim(e);
+    }
+    actions.logNote(going.length > 1 ? `blew up ${going.length} lighters` : 'blew up a lighter');
+    sendBlast(going.map((e) => e.rec.id), going.map((e) => e.shownP.toArray()));
+  }
+
+  private blast(at: THREE.Vector3[], mine: boolean): void {
+    const now = performance.now();
+    const n = at.length;
+    const reach = blastReach(n);
+    const mid = at.reduce((m, p) => m.add(p), new THREE.Vector3()).divideScalar(n);
+    play('blast', Math.min(1, 0.75 + n * 0.08), this.pan(mid.x, mid.y));
+    at.forEach((p, i) => {
+      // So close together it's all one bang, but not quite.
+      this.blasts.push({ x: p.x * 100, y: -p.y * 100, t0: now + Math.min(i * 45, 300), n });
+      if (i < 5) this.shards.scatter(p, i % 2 ? '#8d1a1d' : '#d8262c');
+      for (let k = 0; k < (i < 6 ? 5 : 1); k++) {
+        const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.haze, color: k ? '#ffb347' : '#fff3d0', transparent: true, depthWrite: false, depthTest: false, opacity: 0, blending: THREE.AdditiveBlending }));
+        sprite.position.copy(p).setZ(p.z + 0.6);
+        sprite.renderOrder = 11;
+        this.scene.add(sprite);
+        this.puffs.push({ sprite, born: now + Math.min(i * 45, 300), life: k ? 380 : 190, flame: true, size: k ? 3.5 : 9 + Math.min(6, n), v: new THREE.Vector3().randomDirection().multiplyScalar(k ? 9 : 0) });
+      }
+    });
+
+    const held = this.hold?.prop;
+    if (held && at.some((p) => p.distanceTo(held.shownP) < reach * 0.6)) this.letGo(false);
+    for (const e of this.entities.values()) {
+      const near = Math.min(...at.map((p) => p.distanceTo(e.shownP)));
+      if (e.whim && this.mine(e) && near < reach + 7) {
+        const p = at.reduce((a, b) => (b.distanceTo(e.shownP) < a.distanceTo(e.shownP) ? b : a));
+        e.whim.calmAt = 0;
+        this.bolt(e, e.whim, { x: p.x, y: p.y }, now);
+        e.whim.calmAt = now + 3500;
+      }
+      if (near >= reach || !this.mine(e) || e === this.hold?.prop) continue;
+      const push = new THREE.Vector3();
+      for (const p of at) {
+        const away = e.shownP.clone().sub(p).setZ(0);
+        const d = away.length();
+        if (d < 0.05) away.randomDirection().setZ(0).normalize();
+        else away.divideScalar(d);
+        push.addScaledVector(away, Math.max(0, 1 - d / reach));
+      }
+      // Together they're stronger, but not by as much as there are of them.
+      // A full glass takes more shifting than a Cheeto.
+      const f = 1 - near / reach;
+      const light = THREE.MathUtils.clamp((2.2 / e.body.mass()) ** 0.18, 0.55, 1.4);
+      // Lighters not so far that nobody sees them go off in their turn.
+      const hard = (e.model.swell ? 17 : 50) * f * n ** 0.25 * light;
+      push.setLength(push.length() > 1e-3 ? hard : 0);
+      const v = e.body.linvel();
+      e.body.wakeUp();
+      e.body.setLinvel({ x: v.x + push.x, y: v.y + push.y, z: Math.max(v.z, 0) + hard * 0.55 }, true);
+      const s = () => (Math.random() - 0.5) * hard * 0.45;
+      if (!e.whim) e.body.setAngvel({ x: -push.y * 0.16 + s(), y: push.x * 0.16 + s(), z: s() }, true);
+      e.stillFor = 0;
+      if (e.model.swell) {
+        e.rec = { ...e.rec, wear: Math.min(0.94, e.rec.wear + singe(near, n)) };
+        e.told = e.rec.wear;
+      }
+      this.publish(e, MOVING, now);
+    }
+    this.jolt(at, reach);
+    if (mine) this.setOff(at);
+    this.wake(1500);
+  }
+
+  /** Whatever is right there catches. */
+  private setOff(at: THREE.Vector3[]): void {
+    const { fires, stains } = useRealism.getState();
+    const caught: string[] = [];
+    const near = (x: number, y: number) => Math.min(...at.map((p) => Math.hypot(p.x - x, p.y - y)));
+    for (const e of this.entities.values()) {
+      const { burns } = PROPS[e.rec.kind];
+      if (!burns || fires[e.rec.id] || (e.model.vessel && e.rec.fill < 0.05)) continue;
+      if (near(e.shownP.x, e.shownP.y) < 3.2) caught.push(e.rec.id);
+    }
+    for (const c of Object.values(useGame.getState().cards)) {
+      if (c.zone !== 'battlefield' || c.die || fires[c.guid] || fireproof(stains[c.guid]) || stains[c.guid]?.burnt) continue;
+      if (near(c.x / 100, -c.y / 100) < 2) caught.push(c.guid);
+    }
+    for (const s of this.puddles) if (!s.fire && near(s.x / 100, -s.y / 100) < 3.5) this.touchOff(s.x, s.y);
+    if (caught.length) this.light(caught);
+  }
+
+  /** The cards jump, and come down where they were: it's still a game. */
+  private jolt(at: THREE.Vector3[], reach: number): void {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const { cards } = useGame.getState();
+    for (const el of this.host.querySelectorAll<HTMLElement>('.tcard[data-guid]')) {
+      const c = cards[el.dataset.guid!];
+      if (!c || c.zone !== 'battlefield') continue;
+      let [near, dx, dy] = [Infinity, 0, 0];
+      for (const p of at) {
+        const [x, y] = [c.x - p.x * 100, c.y + p.y * 100];
+        const d = Math.hypot(x, y);
+        if (d < near) [near, dx, dy] = [d, x / (d || 1), y / (d || 1)];
+      }
+      const f = Math.max(0, 1 - near / (reach * 130));
+      if (!f) continue;
+      const still = el.style.transform;
+      el.animate(
+        [
+          { transform: still, easing: 'cubic-bezier(0.1, 0.8, 0.4, 1)' },
+          { offset: 0.35, transform: `translate(${dx * f * 90}px, ${dy * f * 90}px) ${still} scale(${1 + f * 0.16}) rotate(${(Math.random() - 0.5) * 34 * f}deg)`, easing: 'cubic-bezier(0.5, 0, 0.8, 0.5)' },
+          { offset: 0.8, transform: still },
+          { offset: 0.88, transform: `${still} scale(${1 + f * 0.03})` },
+          { transform: still },
+        ],
+        { duration: 420 + f * 260 }
+      );
+    }
+    const k = 5 + at.length * 1.5;
+    this.host.animate(Array.from({ length: 9 }, (_, i) => {
+      const left = Math.min(14, k) * (1 - i / 8) ** 1.5;
+      return { transform: `translate(${(Math.random() - 0.5) * 2 * left}px, ${(Math.random() - 0.5) * 2 * left}px)` };
+    }), { duration: 380 });
+  }
+
+  /** What's still going up from the last bang. Its light, if there's any. */
+  private fireballs(now: number, out: Source[]): { x: number; y: number; much: number } | null {
+    this.blasts = this.blasts.filter((b) => now - b.t0 < 1300);
+    let light: { x: number; y: number; much: number } | null = null;
+    for (const b of this.blasts) {
+      const t = (now - b.t0) / 1000;
+      if (t < 0) continue;
+      const hot = Math.max(0, 1 - t / 0.6);
+      // In front of the rest: there's only room for so many.
+      for (let i = 0; i < (this.blasts.length > 5 ? 2 : 5); i++) {
+        const a = Math.random() * Math.PI * 2;
+        const r = (30 + 300 * Math.min(1, t * 4)) * Math.sqrt(Math.random());
+        out.unshift({ x: b.x + Math.cos(a) * r, y: b.y + Math.sin(a) * r, r: 80 + 70 * hot, heat: hot * 1.5, smoke: 0.5 + 0.5 * (1 - hot), push: 0.3 * hot });
+      }
+      if (hot > (light?.much ?? 0)) light = { x: b.x, y: b.y, much: hot };
+    }
+    return light;
   }
 
   /** A smokeable being smoked: t runs 0…1 over the hit. */
@@ -2204,6 +2471,7 @@ export class Engine {
     const { fires } = useRealism.getState();
     const { cards } = useGame.getState();
     const wet: string[] = [];
+    for (const e of this.entities.values()) if (e.model.swell && e.rec.wear > WARPED && p.distanceTo(e.shownP) < e.model.radius + 0.5) this.quench(e);
     for (const id in fires) {
       const e = this.entities.get(id);
       const c = e || !cards[id] ? null : this.cardAt(id);
@@ -2256,7 +2524,7 @@ export class Engine {
       }
       p.sprite.position.addScaledVector(p.v, dt);
       p.v.multiplyScalar(1 - dt * 0.5);
-      p.sprite.scale.setScalar(p.flame ? 0.75 * (1 - t * 0.7) : 0.6 + t * 4);
+      p.sprite.scale.setScalar(p.flame ? (p.size ?? 0.75) * (p.size ? 0.45 + 0.55 * Math.sqrt(t) : 1 - t * 0.7) : 0.6 + t * 4);
       mat.opacity = p.flame ? 0.9 * (1 - t) : 0.34 * Math.min(1, t * 8) * (1 - t) ** 1.3;
       return true;
     });
@@ -3098,6 +3366,7 @@ export class Engine {
     for (const s of this.puddles) if (s.fire) consider({ x: s.x / 100, y: -s.y / 100 });
     // A lighter counts for as long as it's lit, whoever is holding it.
     for (const o of this.entities.values()) {
+      if (o.model.swell && o.rec.wear >= ALIGHT) consider({ x: o.shownP.x, y: o.shownP.y });
       if (!o.lit) continue;
       const tip = this.spot(o, o.model.tip!);
       consider({ x: tip.x, y: tip.y });

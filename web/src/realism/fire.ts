@@ -21,6 +21,8 @@ export interface Source {
   blue?: number;
   /** Speed it's blown upward at, for a breath out. */
   push?: number;
+  /** What it's coming from, if that's a lighter: its own flame does it no harm. */
+  of?: string;
 }
 
 const MAX_SOURCES = 32;
