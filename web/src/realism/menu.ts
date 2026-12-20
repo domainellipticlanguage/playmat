@@ -57,7 +57,9 @@ function rack(at?: Spot): void {
   const spot = at ?? nearMiddle();
   const a = ((seatAngle(useGame.getState().session?.seat) + 90) * Math.PI) / 180;
   const well = (v: number) => Math.min(TABLE - 600, Math.max(600, v));
-  const [gap, deep] = [335, 292];
+  // The rolled rim is 354 units across. Leave clearance in every direction.
+  const gap = 360;
+  const deep = gap * Math.sqrt(3) / 2;
   place([0, 1, 2].flatMap((row) => Array.from({ length: row + 1 }, (_, i) => {
     const [along, across] = [deep * (1 - row), gap * (i - row / 2)];
     const x = well(spot.x) + Math.cos(a) * along - Math.sin(a) * across;

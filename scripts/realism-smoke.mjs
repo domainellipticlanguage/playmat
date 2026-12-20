@@ -9,6 +9,9 @@ import { chromium } from 'playwright';
 
 const BASE = process.env.PLAYMAT_URL ?? 'http://localhost:5173';
 const SHOT = process.env.SHOT;
+const roastOnly = process.argv.includes('--roast');
+const physicsOnly = process.argv.includes('--physics');
+const heatOnly = process.argv.includes('--heat');
 const results = [];
 const check = (name, ok, detail = '') => {
   results.push(ok);
@@ -21,6 +24,7 @@ async function player(name, code) {
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: Number(process.env.DPR ?? 1) });
   // Software rendering is slow; don't let the speed governor bow out.
   await ctx.addInitScript((q) => localStorage.setItem('playmat-realism-quality', q), process.env.QUALITY ?? '1');
+  await ctx.addInitScript(() => performance.setResourceTimingBufferSize(3000));
   const page = await ctx.newPage();
   page.fx = 0;
   page.on('pageerror', (e) => errors.push(`${name}: ${e}`));
@@ -34,7 +38,7 @@ async function player(name, code) {
   await page.locator('.battlefield-viewport').waitFor({ timeout: 15_000 });
   await page.waitForFunction(() => window.__game.getState().synced);
   await page.waitForTimeout(800);
-  if (!code) {
+  if (!code && !heatOnly && !physicsOnly && !roastOnly) {
     await page.locator('textarea').fill('12 Forest\n1 Ruin Crab');
     await page.getByRole('button', { name: 'Resolve decklist' }).click();
     const choose = page.getByRole('button', { name: /Choose this deck/ });
@@ -48,7 +52,8 @@ async function player(name, code) {
 }
 const R = (page, f, arg) =>
   page.evaluate(async ([src, a]) => {
-    const sync = await import('/src/realism/sync.ts');
+    const sync = await import(window.__syncUrl ??= performance.getEntriesByType('resource')
+      .findLast(r => r.name.includes('/src/realism/sync.ts'))?.name ?? '/src/realism/sync.ts');
     const view = await import('/src/view.ts');
     return new Function('sync', 'view', 'game', 'a', `return (${src})(sync, view, game, a)`)(sync, view, window.__game, a);
   }, [f.toString(), arg]);
@@ -74,6 +79,421 @@ const toScreen = (page, x, y) =>
 const ann = await player('Ann');
 const code = await ann.evaluate(() => window.__game.getState().session.roomCode);
 const bob = await player('Bob', code);
+
+const engineOf = (page) => page.evaluate(async () => {
+  // Match the loaded Vite revision after a hot update.
+  const module = performance.getEntriesByType('resource').findLast(r => r.name.includes('/src/realism/engine.ts'));
+  const { Engine } = await import(module?.name ?? '/src/realism/engine.ts');
+  if (Engine.prototype.seen) return;
+  const was = Engine.prototype.draw;
+  Engine.prototype.seen = true;
+  Engine.prototype.draw = function () { window.__engine = this; return was.call(this); };
+});
+// --heat runs without deck resolution. Supply repeatable knife contacts and
+// flame locations, then let the two real engines simulate and exchange state.
+if (heatOnly || physicsOnly || roastOnly) {
+  await R(ann, s => s.setMode('on'));
+  await until(() => R(bob, s => s.useRealism.getState().mode === 'on'));
+  await until(() => R(ann, s => s.useRealism.getState().drawing));
+  await engineOf(ann);
+  if (roastOnly) {
+    await R(ann, s => {
+      const item = (id, kind, x, y) => ({ id, kind, p: [x, -y, 0.8], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 });
+      s.place([item('blade', 'knife', 9, 16), item('one', 'marshmallow', 10, 10), item('two', 'marshmallow', 15, 10)]);
+    });
+    await until(async () => (await propsOf(ann)).filter(p => p.state === 1).length === 3);
+    const move = async (x, y, steps = 1) => {
+      const p = await toScreen(ann, x, y);
+      await ann.mouse.move(p.x, p.y, { steps });
+    };
+    const at = (id, tip = false) => ann.evaluate(([id, tip]) => {
+      const g = window.__engine;
+      const e = g.entities.get(id);
+      return g.against(tip ? g.spot(e, e.model.tip) : e.shownP);
+    }, [id, tip]);
+    const loaded = async page => (await propsOf(page)).filter(p => p.skewer?.[0] === 'blade');
+    const size = () => ann.evaluate(() => {
+      const mesh = window.__engine.entities.get('one').model.object.children[0];
+      mesh.geometry.computeBoundingBox();
+      return mesh.geometry.boundingBox.getSize(mesh.position.clone()).toArray();
+    });
+    const first = await at('one');
+    await move(first.x, first.y);
+    const before = await size();
+    await ann.mouse.down();
+    await ann.waitForTimeout(450);
+    check('holding a marshmallow preserves its size', await ann.evaluate(() => window.__engine.hold?.prop.rec.id === 'one')
+      && (await size()).every((value, i) => Math.abs(value - before[i]) < 0.02));
+    await ann.mouse.up();
+    await ann.waitForTimeout(650);
+    const handle = await at('blade');
+    await move(handle.x - 110, handle.y);
+    await ann.mouse.down();
+    let x = 850, y = 1450;
+    await move(x, y, 10);
+    await ann.waitForTimeout(450);
+    for (const [i, id] of ['one', 'two'].entries()) {
+      await ann.waitForTimeout(250);
+      const tip = await at('blade', true);
+      const target = await at(id);
+      x += target.x - tip.x;
+      y += target.y - tip.y;
+      await move(x, y, 24);
+      check('skewered ' + id, await until(async () => (await loaded(bob)).length === i + 1, 3000), await propsOf(ann));
+    }
+    await move(1100, 1500, 12);
+    await ann.waitForTimeout(500);
+    await ann.mouse.up();
+    await ann.waitForTimeout(1200);
+    await shot(ann, 'skewered');
+    await ann.evaluate(() => {
+      const g = window.__engine;
+      const a = g.entities.get('one').shownP.clone().lerp(g.entities.get('two').shownP, 0.5);
+      g.flares.push({ ...g.against(a), blue: 1, until: performance.now() + 16000 });
+      g.wake();
+    });
+    check('both brown before ignition', await until(async () => (await loaded(bob)).filter(p => p.wear > 0.1 && p.wear < 0.4).length === 2, 6000));
+    await shot(ann, 'roasting');
+    const sweet = await at('two');
+    await move(sweet.x, sweet.y);
+    await ann.mouse.down();
+    await move(1900, 1300, 25);
+    await ann.waitForTimeout(450);
+    await ann.mouse.up();
+    check('pulling one off leaves the other attached', await until(async () => (await loaded(bob)).length === 1, 3000));
+    check('left over heat it catches fire', await until(() => R(bob, s => !!s.useRealism.getState().fires.one), 13000));
+    const shakeOut = async (held, snack) => {
+      const lit = page => R(page, (s, v, g, id) => !!s.useRealism.getState().fires[id], snack);
+      const start = await ann.evaluate(id => {
+        const engine = window.__engine;
+        const e = engine.entities.get(id);
+        return engine.against(id === 'blade' ? engine.spot(e, e.shownP.clone().set(-1, 0, 0)) : e.shownP);
+      }, held);
+      await move(start.x, start.y);
+      await ann.mouse.down();
+      await move(1250, 1100, 10);
+      await ann.waitForTimeout(250);
+      check('carrying it leaves it burning', await lit(ann));
+      for (const x of [1420, 1080, 1420, 1080, 1420]) {
+        await move(x, 1100);
+        await ann.waitForTimeout(55);
+      }
+      await ann.waitForTimeout(250);
+      await ann.mouse.up();
+      check('shaking ' + held + ' puts the fire out on both screens', await until(async () =>
+        !(await lit(ann)) && !(await lit(bob)) && !!(await propsOf(bob)).find(p => p.id === snack), 2500));
+    };
+    await shakeOut('blade', 'one');
+    await R(ann, s => s.ignite(['two']));
+    check('loose marshmallow is burning', await until(() => R(bob, s => !!s.useRealism.getState().fires.two)));
+    await shakeOut('two', 'two');
+    await R(ann, s => s.removeProps(['blade']));
+    check('removing the knife releases its snack', await until(async () => !(await loaded(bob)).length));
+    check('no browser errors', !errors.length, errors);
+    await browser.close();
+    process.exit(results.every(Boolean) ? 0 : 1);
+  }
+  if (physicsOnly) {
+    await R(ann, s => {
+      const item = (id, kind, x, y, z, fill = 1) => ({ id, kind, p: [x, y, z], q: [0, 0, 0, 1], v: [0, 0, 0], fill, wear: 0 });
+      s.place([item('spray', 'clubsoda', 8, -12, 3.68), item('cup', 'solo', 13.5, -12, 2.55, 0),
+        item('ginger', 'rootbeer', 18, -12, 3.83)]);
+    });
+    await until(async () => (await propsOf(ann)).filter(p => p.state === 1).length === 3, 5000);
+    const bottle = await ann.evaluate(() => {
+      const g = window.__engine;
+      return g.against(g.entities.get('spray').shownP);
+    });
+    const grip = await toScreen(ann, bottle.x, bottle.y);
+    await ann.mouse.move(grip.x, grip.y);
+    await ann.mouse.down();
+    await ann.waitForTimeout(450);
+    await ann.keyboard.down('f');
+    const fillOf = async (page, id) => (await propsOf(page)).find(p => p.id === id)?.fill;
+    check('the spritzer fills an open cup on both screens', await until(async () =>
+      await fillOf(bob, 'cup') > 0.08 && await fillOf(ann, 'cup') > 0.08, 3500), await propsOf(ann));
+    check('an empty cup filled from the siphon contains soda', (await propsOf(bob)).some(p => p.id === 'cup' && p.wear > 0.99));
+    await shot(ann, 'spritzer');
+    await ann.keyboard.up('f');
+    const left = await fillOf(ann, 'spray');
+    await ann.mouse.wheel(0, 310);
+    await ann.waitForTimeout(450);
+    check('releasing F closes the valve and scrolling turns the nozzle', left < 1 && left === await fillOf(ann, 'spray')
+      && await ann.evaluate(() => Math.abs(window.__engine.entities.get('spray').shownQ.z) > 0.4));
+    await ann.mouse.up();
+    // Keep the soda in the cup and pour gin through the same opening.
+    await R(ann, s => {
+      s.removeProps(['spray', 'ginger']);
+      s.place([{ id: 'gin', kind: 'gin', p: [9, -12, 3.52], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 }]);
+    });
+    await until(async () => (await propsOf(ann)).some(p => p.id === 'gin' && p.state === 1), 3000);
+    const gin = await ann.evaluate(() => {
+      const g = window.__engine;
+      return g.against(g.entities.get('gin').shownP);
+    });
+    const neck = await toScreen(ann, gin.x, gin.y);
+    await ann.mouse.move(neck.x, neck.y);
+    await ann.mouse.down();
+    await ann.mouse.wheel(0, 420);
+    await ann.waitForTimeout(500);
+    const aim = await ann.evaluate(() => {
+      const g = window.__engine;
+      const b = g.entities.get('gin');
+      const cup = g.entities.get('cup');
+      const hand = g.hold.grip.clone().applyQuaternion(b.shownQ).add(b.shownP);
+      const lip = b.shownP.clone().set(0, 0, b.model.vessel.zLip).applyQuaternion(b.shownQ).add(b.shownP);
+      return g.against(hand.add(cup.shownP.clone().sub(lip).setZ(0)).addScaledVector(g.right, -0.6));
+    });
+    const target = await toScreen(ann, aim.x, aim.y);
+    await ann.mouse.move(target.x, target.y, { steps: 6 });
+    check('an ordinary gin pour tops up the same cup', await until(async () =>
+      (await propsOf(bob)).some(p => p.id === 'cup' && p.wear < 0.9 && p.fill > 0.2), 3000), await propsOf(ann));
+    await shot(ann, 'gin-pour');
+    await ann.mouse.up();
+    await R(ann, s => {
+      s.clearTable();
+      s.place([
+        { id: 'cube', kind: 'ice', p: [14, -12, 0.46], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 },
+        { id: 'cat', kind: 'cat', p: [10, -12, 1.5], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 0.5, wear: 0 },
+      ]);
+    });
+    await until(async () => (await propsOf(ann)).some(p => p.id === 'cube' && p.state === 1), 3000);
+    await ann.evaluate(() => {
+      const g = window.__engine;
+      Object.assign(g.entities.get('cat').whim, { mode: 'walk', prey: 'cube', until: performance.now() + 8000 });
+      g.wake();
+    });
+    check('a cat laps loose ice and melts it on both screens', await until(async () =>
+      (await propsOf(bob)).some(p => p.id === 'cube' && p.wear > 0.12), 5500), await propsOf(ann));
+    await shot(ann, 'cat-ice');
+    await R(ann, s => s.place([
+      { id: 'siphon', kind: 'clubsoda', p: [5, -12, 3.68], q: [0, 0, 1, 0], v: [0, 0, 0], fill: 1, wear: 0 },
+      { id: 'glass', kind: 'solo', p: [12, -17, 2.5], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 0, wear: 0 },
+    ]));
+    await until(async () => (await propsOf(ann)).some(p => p.id === 'siphon' && p.state === 1), 2500);
+    const pointAt = async (id, ring = false) => {
+      const p = await ann.evaluate(([id, ring]) => {
+        const g = window.__engine;
+        const prop = g.entities.get(id);
+        const at = prop.shownP.clone();
+        if (ring) {
+          at.copy(g.ringSpot({ prop }));
+          at.y -= g.ringBand({ prop }).reduce((a, b) => a + b) / 2;
+        } else if (prop.model.vessel?.cup) at.z += prop.model.vessel.zLip;
+        return g.against(at);
+      }, [id, ring]);
+      const screen = await toScreen(ann, p.x, p.y);
+      await ann.mouse.move(screen.x, screen.y);
+      return p;
+    };
+    await pointAt('siphon');
+    const start = await pointAt('siphon', true);
+    const pullToward = async id => {
+      const p = await ann.evaluate(id => {
+        const g = window.__engine;
+        return g.entities.get(id).shownP.clone().sub(g.entities.get('siphon').shownP).toArray();
+      }, id);
+      const at = await toScreen(ann, start.x - p[0] * 100 / 3.5, start.y + p[1] * 100 / 3.5);
+      await ann.mouse.move(at.x, at.y);
+    };
+    check('the spritzer has a compact aiming ring at its foot', await until(() => ann.evaluate(() => {
+      const g = window.__engine;
+      return g.ring.visible && g.onRing && g.ringed?.prop?.rec.id === 'siphon' && g.ring.position.z < 0.4 && g.ring.scale.x < 1.9;
+    }), 1000));
+    await shot(ann, 'spray-ring');
+    await ann.mouse.down();
+    await pullToward('glass');
+    check('pulling back the ring fills a distant cup without startling a nearby cat', await until(async () =>
+      await fillOf(bob, 'glass') > 0.03 && await ann.evaluate(() => window.__engine.entities.get('cat').whim.mode === 'lap'), 2200), await propsOf(ann));
+    await pullToward('cat');
+    check('a direct spray interrupts lapping and sends the cat running on both screens', await until(async () =>
+      await ann.evaluate(() => {
+        const cat = window.__engine.entities.get('cat');
+        return cat.whim.calmAt > performance.now() && !cat.whim.prey && cat.shownP.x > 14;
+      }) && (await propsOf(bob)).some(p => p.id === 'cat' && p.p[0] > 14), 2500), await propsOf(ann));
+    await ann.mouse.up();
+    const remaining = await fillOf(ann, 'siphon');
+    await ann.waitForTimeout(400);
+    check('the valve closes on release and the bottle stays put', (await propsOf(ann)).some(p =>
+      p.id === 'siphon' && p.fill === remaining && Math.hypot(p.p[0] - 5, p.p[1] + 12) < 0.2));
+    await R(ann, s => s.clearTable());
+    await R(ann, s => s.spawn('pong', { x: 1200, y: 1300 }));
+    await until(async () => (await propsOf(ann)).some(p => p.kind === 'pong' && p.state === 1));
+    const center = await ann.evaluate(() => {
+      const g = window.__engine;
+      return g.against([...g.entities.values()].find(e => e.model.ball).shownP);
+    });
+    const cursor = await toScreen(ann, center.x, center.y);
+    await ann.mouse.move(cursor.x, cursor.y);
+    check('hovering the ball shows its ring', await until(() => ann.evaluate(() => window.__engine.ring.visible)));
+    await ann.evaluate(() => {
+      const g = window.__engine;
+      const ball = [...g.entities.values()].find(e => e.model.ball);
+      ball.body.setLinvel({ x: 14, y: 0, z: 32 }, true);
+      g.wake(700);
+    });
+    await ann.waitForFunction(() => {
+      const g = window.__engine;
+      const p = [...g.entities.values()].find(e => e.model.ball).shownP;
+      return p.x > 15 && p.z > 2;
+    }, null, { timeout: 3000 });
+    check('the ring disappears when the ball flies away from a stationary pointer',
+      await ann.evaluate(() => !window.__engine.ring.visible));
+    await R(ann, s => s.clearTable());
+    await R(ann, s => s.spawn('water', { x: 1200, y: 1200 }));
+    const ice = async page => (await propsOf(page)).filter(p => p.kind === 'ice');
+    check('three cubes float inside the glass', await until(async () => {
+      const cubes = await ice(ann);
+      return cubes.length === 3 && cubes.every(c => c.p[2] > 4.5 && c.p[2] < 5.3 && c.state === 1);
+    }, 6000), await ice(ann));
+    await shot(ann, 'floating');
+    const [id, x, y] = await ann.evaluate(() => {
+      const engine = window.__engine;
+      const e = [...engine.entities.values()].find(e => e.model.ice);
+      const at = engine.against(e.shownP);
+      return [e.rec.id, at.x, at.y];
+    });
+    const mouse = async (x, y, steps = 1) => {
+      const p = await toScreen(ann, x, y);
+      await ann.mouse.move(p.x, p.y, { steps });
+    };
+    await mouse(x, y);
+    await ann.mouse.down();
+    await ann.waitForTimeout(300);
+    await mouse(1800, 1200, 16);
+    await ann.waitForTimeout(500);
+    await ann.mouse.up();
+    check('a mouse can pluck just one cube out on both screens', await until(async () => {
+      const cubes = await ice(bob);
+      return cubes.some(p => p.id === id && p.p[0] > 16 && p.p[2] < 0.6) && cubes.filter(p => p.p[2] > 4).length === 2;
+    }, 6000), await ice(bob));
+    await shot(ann, 'plucked');
+    await ann.evaluate(() => {
+      const engine = window.__engine;
+      const glass = [...engine.entities.values()].find(e => e.rec.kind === 'water');
+      glass.body.setAngvel({x: 0, y: -10, z: 0}, true);
+      engine.wake();
+    });
+    check('ice can tumble out of a tipped glass', await until(async () => {
+      const cubes = await ice(bob);
+      return cubes.length === 3 && cubes.some(p => p.id !== id && p.p[2] < 0.65);
+    }, 6000), await ice(bob));
+    await shot(ann, 'tipped');
+    await R(ann, s => s.clearTable());
+    await R(ann, s => s.spawn('water', { x: 1200, y: 1200 }));
+    await until(async () => (await ice(ann)).every(p => p.state === 1), 5000);
+    // Turn the entire assembly upside down in the air. Release the cubes
+    // in the same relative positions without pushing them through a wall.
+    const ids = await ann.evaluate(() => {
+      const engine = window.__engine;
+      const all = [...engine.entities.values()];
+      const glass = all.find(e => e.rec.kind === 'water');
+      const cubes = all.filter(e => e.model.ice);
+      const flip = glass.shownQ.clone().set(1, 0, 0, 0);
+      const center = glass.shownP.clone();
+      glass.body.setGravityScale(0, true);
+      for (const e of [glass, ...cubes]) {
+        const p = e.shownP.clone().sub(center).applyQuaternion(flip).add(center.clone().setZ(8));
+        e.body.setTranslation(p, true);
+        e.body.setRotation(flip.clone().multiply(e.shownQ), true);
+        e.stillFor = 0;
+      }
+      engine.wake();
+      return cubes.map(e => e.rec.id);
+    });
+    check('all three cubes fall clear of an inverted glass', ids.length === 3 && await until(async () => {
+      const cubes = await ice(bob);
+      return ids.every(id => cubes.some(p => p.id === id && p.p[2] < 1.6));
+    }, 7000), await ice(bob));
+    await R(ann, s => s.clearTable());
+    const { physicsCheck } = await import('./physics-check.mjs');
+    await physicsCheck(ann, check);
+    check('no browser errors', !errors.length, errors);
+    await browser.close();
+    process.exit(results.every(Boolean) ? 0 : 1);
+  }
+  await R(ann, s => {
+    s.spawn('water', { x: 700, y: 1200 });
+    s.place([
+      { id: 'case', kind: 'lighter', fill: 1, wear: 0, p: [15, -12, 0.35], q: [0, 0, 0, 1], v: [0, 0, 0] },
+    ]);
+  });
+  await until(async () => (await propsOf(ann)).filter(p => p.state === 1).length === 5);
+  await shot(ann, 'ice');
+  const mallow = await ann.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').findLast(r => r.name.includes('/src/realism/menu.ts'))?.name;
+    const { putHereItems } = await import(url ?? '/src/realism/menu.ts');
+    const snacks = putHereItems({ x: 1200, y: 750 }).find(item => item.label === 'Put a snack here');
+    snacks.children.find(item => item.label.includes('Marshmallow')).action();
+    const s = await import(window.__syncUrl);
+    return [...s.props.values()].find(p => p.kind === 'marshmallow').id;
+  });
+  check('a marshmallow lands on both tables', await until(async () =>
+    (await propsOf(bob)).some(p => p.id === mallow && p.state === 1)));
+  await R(ann, (s, v, g, id) => s.ignite([id]), mallow);
+  check('the marshmallow catches fire on the other screen', await until(() =>
+    R(bob, (s, v, g, id) => !!s.useRealism.getState().fires[id], mallow)));
+
+  check('ice melts slowly at rest', (await propsOf(ann)).some(p => p.kind === 'ice' && p.wear > 0 && p.wear < 0.1));
+  const findProp = async (id) => (await propsOf(bob)).find(p => p.id === id);
+  const cutCase = y => ann.evaluate(y => {
+    const engine = window.__engine;
+    const e = engine.entities.get('case');
+    const point = e.shownP.clone();
+    point.y += y;
+    engine.score(point, performance.now());
+  }, y);
+  await cutCase(0.4);
+  check('a glancing cut scores the case', await until(async () => (await findProp('case'))?.damage === 1, 3000));
+  await cutCase(0);
+  check('a deeper cut pierces it and it moves', await until(async () => {
+    const p = await findProp('case');
+    return p?.damage === 2 && p.fill < 1 && p.p[0] > 15.05;
+  }, 4000));
+  await ann.evaluate(() => {
+    const engine = window.__engine;
+    const e = engine.entities.get('case');
+    const at = engine.against(engine.spot(e, e.shownP.clone().set(-3, 0, 0)));
+    engine.flares.push({ ...at, blue: 1, until: performance.now() + 900 });
+  });
+  check('a flame halfway along the stream ignites it', await until(async () => (await findProp('case'))?.damage === 3, 3000));
+  await shot(ann, 'jet');
+  check('the marshmallow toasts', await until(() => ann.evaluate(id => {
+    const prop = window.__engine.entities.get(id);
+    return prop?.model.object.children[0].geometry.attributes.color.getZ(200) < 0.5;
+  }, mallow)));
+  await shot(ann, 'toasted');
+  check('a hot marshmallow spreads at its base', await until(() => ann.evaluate(id => {
+    const prop = window.__engine.entities.get(id);
+    if (!prop) return false;
+    const p = prop.model.object.children[0].geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) if (Math.hypot(p.getX(i), p.getY(i)) > 0.95) return true;
+    return false;
+  }, mallow), 7000));
+  await shot(ann, 'gooey');
+  check('an unheated case survives running dry', await until(async () => (await findProp('case'))?.fill === 0));
+  await ann.evaluate(() => {
+    const engine = window.__engine;
+    const e = [...engine.entities.values()].find(e => e.rec.kind === 'water');
+    engine.flares.push({ ...engine.against(e.shownP), blue: 1, until: performance.now() + 18000 });
+    engine.wake();
+  });
+  check('heat melts the ice on both screens', await until(async () => !(await propsOf(bob)).some(p => p.kind === 'ice') && !(await propsOf(ann)).some(p => p.kind === 'ice'), 22000));
+  await R(ann, s => {
+    s.place([{ id: 'hot', kind: 'lighter', fill: 1, wear: 0.74, p: [8, -5, 0.3], q: [0, 0, 0, 1], v: [0, 0, 0] }]);
+  });
+  check('the marshmallow burns away', await until(async () =>
+    !(await findProp(mallow)) && !(await propsOf(ann)).some(p => p.id === mallow)));
+  check('hot case arrives', !!(await until(() => findProp('hot'))));
+  await ann.evaluate(() => {
+    const engine = window.__engine;
+    engine.score(engine.entities.get('hot').shownP, performance.now());
+  });
+  check('cutting a hot case sets it off immediately', await until(async () => !(await findProp('hot')), 1200));
+  check('no browser errors', !errors.length, errors);
+  await browser.close();
+  process.exit(results.every(Boolean) ? 0 : 1);
+}
 
 // Something to spill on: two tokens, through the real action.
 const guids = await ann.evaluate(async () => {
@@ -333,13 +753,6 @@ await cat.evaluate(() => window.__game.getState().setPrefs({ hideRealism: true }
 check('one player can hide it', await until(async () => (await cat.locator('.realism-canvas').count()) === 0 && (await cat.locator('.soaked').count()) === 0));
 check('…without taking it from the rest', (await ann.locator('.realism-canvas').count()) === 1);
 
-const engineOf = (page) => page.evaluate(async () => {
-  const { Engine } = await import('/src/realism/engine.ts');
-  if (Engine.prototype.seen) return;
-  const was = Engine.prototype.draw;
-  Engine.prototype.seen = true;
-  Engine.prototype.draw = function () { window.__engine = this; return was.call(this); };
-});
 // --- fire
 const state = (page) => R(page, (s) => {
   const r = s.useRealism.getState();

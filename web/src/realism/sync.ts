@@ -45,8 +45,12 @@ export interface PropRec {
   by: string;
   state: number;
   fill: number;
-  /** Smokeables: how used up (a bong: how dirty), 0…1. */
+  /** Smokeables: how used up. Open cups: mixer fraction. Spritzers: jet elevation. All 0…1. */
   wear: number;
+  /** Lighter case. Absent when intact, 1 scored, 2 pierced, 3 jet alight. */
+  damage?: number;
+  /** Marshmallow on a knife, [prop id, blade slot]. */
+  skewer?: [string, number];
   p: [number, number, number];
   q: [number, number, number, number];
   v: [number, number, number];
@@ -177,6 +181,7 @@ let gone = new Set<string>();
 /** The engine, when it's running, listens here. */
 export const engineHooks: {
   props?: (ids: string[]) => void;
+  ice?: (id: string) => void;
   gone?: (ids: string[]) => void;
   /** Throw a die of the game's, at a velocity in table units/s. */
   throwDie?: (guid: string, vx: number, vy: number, sides?: number) => void;
@@ -278,15 +283,22 @@ const r2 = (x: number) => Math.round(x * 100) / 100;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
 function pack(r: PropRec): unknown[] {
-  return [r.id, r.kind, r.by, r.claim, r.n, r.state, r3(r.fill), ...r.p.map(r2), ...r.q.map(r3), ...r.v.map(r2), r3(r.wear)];
+  return [r.id, r.kind, r.by, r.claim, r.n, r.state, r3(r.fill), ...r.p.map(r2), ...r.q.map(r3), ...r.v.map(r2), r3(r.wear), ...(r.skewer ?? (r.damage ? [r.damage] : []))];
 }
 
 function unpack(a: unknown): PropRec | null {
-  if (!Array.isArray(a) || a.length !== 18) return null;
+  if (!Array.isArray(a) || (a.length < 18 || a.length > 20)) return null;
   const [id, kind, by, ...n] = a;
   if (typeof id !== 'string' || typeof by !== 'string' || typeof kind !== 'string' || !Object.hasOwn(PROPS, kind)) return null;
+  let skewer: PropRec['skewer'];
+  if (a.length === 20) {
+    const [knife, slot] = n.splice(15);
+    if (kind !== 'marshmallow' || typeof knife !== 'string' || !knife || (slot !== 0 && slot !== 1)) return null;
+    skewer = [knife, slot];
+  }
   // One NaN would take down the whole physics world.
   if (!n.every((x) => Number.isFinite(x) && Math.abs(x) < 1e9)) return null;
+  if (a.length === 19 && (kind !== 'lighter' || ![1, 2, 3].includes(n[15]))) return null;
   const len = Math.hypot(n[7], n[8], n[9], n[10]);
   if (len < 0.1) return null;
   return {
@@ -295,6 +307,7 @@ function unpack(a: unknown): PropRec | null {
     q: [n[7] / len, n[8] / len, n[9] / len, n[10] / len],
     v: [n[11], n[12], n[13]],
     wear: Math.min(1, Math.max(0, n[14])),
+    damage: n[15], skewer,
   };
 }
 
@@ -334,13 +347,14 @@ export function spawn(kind: string, at: { x: number; y: number }, throwing = { x
   props.set(rec.id, rec);
   engineHooks.props?.([rec.id]);
   sendProps([rec]);
+  if (kind === 'water') engineHooks.ice?.(rec.id);
 }
 
 /** Put down what something else has turned into, right where that is. */
-export function place(made: Pick<PropRec, 'id' | 'kind' | 'fill' | 'wear' | 'p' | 'q' | 'v'>[]): void {
+export function place(made: Pick<PropRec, 'id' | 'kind' | 'fill' | 'wear' | 'p' | 'q' | 'v'>[], keep?: string): void {
   if (!seated()) return;
   const over = props.size + made.length - MAX_PROPS;
-  if (over > 0) removeProps([...props.keys()].slice(0, over));
+  if (over > 0) removeProps([...props.keys()].filter(id => id !== keep).slice(0, over));
   const recs = made.map((m): PropRec => ({ ...m, claim: 1, n: 2, by: TAB, state: MOVING }));
   for (const r of recs) props.set(r.id, r);
   engineHooks.props?.(recs.map((r) => r.id));

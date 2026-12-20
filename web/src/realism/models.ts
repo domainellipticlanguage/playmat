@@ -4,8 +4,9 @@
  * at mid-height.
  */
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { napkin, type Cloth } from './cloth';
-import { fish, jello, jelloshot, papercup, worm, type Jiggle, type Worm } from './soft';
+import { Marshmallow, fish, jello, jelloshot, papercup, worm, type Jiggle, type Worm } from './soft';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildCat, type CatRig } from './cat';
 import { LIQUIDS, PROPS, type Shape } from './catalog';
@@ -52,7 +53,10 @@ export interface Model {
   bounce: number;
   friction: number;
   vessel?: Vessel;
+  nozzle?: THREE.Vector3;
   liquid?: THREE.ShaderMaterial;
+  ice?: boolean;
+  leak?: (damage: number, length: number) => void;
   /** Where it's lit, and where its flame or smoke comes from. */
   tip?: THREE.Vector3;
   /** The bit that glows when somebody takes a hit. */
@@ -67,6 +71,7 @@ export interface Model {
   /** The squishy ones' soft parts (see soft.ts). */
   worm?: Worm;
   wobble?: Jiggle;
+  mallow?: Marshmallow;
   /** Lighter: what the heat has done to the plastic, 0 to 1. */
   swell?(t: number): void;
   /** Show this much of it left. What's left may be another shape to bump into. */
@@ -274,7 +279,7 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
   });
 }
 
-const PROFILES: Record<'bottle' | 'gin' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
+const PROFILES: Record<'bottle' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
   bottle: {
     out: [[0, 0.12], [1.05, 0], [1.12, 0.06], [1.15, 0.25], [1.15, 4.3], [1.05, 4.9], [0.72, 5.5], [0.5, 6.1], [0.44, 7.2], [0.52, 7.24], [0.52, 7.5], [0.46, 7.6], [0.38, 7.6]],
     hulls: [[0, 6], [5, 13]],
@@ -285,6 +290,11 @@ const PROFILES: Record<'bottle' | 'gin' | 'soda' | 'shot' | 'can' | 'pint' | 'st
     out: [[0, 0.14], [1.3, 0], [1.42, 0.08], [1.46, 0.3], [1.46, 4.5], [1.38, 4.85], [1.1, 5.1], [0.62, 5.3], [0.5, 5.55], [0.48, 6.5], [0.6, 6.55], [0.6, 6.9], [0.52, 6.98], [0.4, 6.98]],
     hulls: [[0, 8], [7, 14]],
     inner: [[0, 0.45], [1.24, 0.45], [1.34, 0.62], [1.34, 4.45], [1.26, 4.75], [1.0, 4.98], [0.52, 5.2], [0.4, 5.55], [0.38, 6.9], [0, 6.9]],
+  },
+  spritzer: {
+    out: [[0, 0.16], [1.16, 0], [1.32, 0.12], [1.38, 0.38], [1.38, 4.46], [1.32, 4.86], [1.15, 5.19], [0.85, 5.46], [0.55, 5.6], [0.48, 5.8], [0.48, 6.15], [0.37, 6.15]],
+    hulls: [[0, 9], [8, 12]],
+    inner: [[0, 0.36], [1.15, 0.36], [1.25, 0.5], [1.25, 4.46], [1.18, 4.8], [1.0, 5.12], [0.4, 5.5], [0.34, 6], [0, 6]],
   },
   // Plastic: ribbed at the foot, pinched in for the label, threads at the top.
   soda: {
@@ -336,23 +346,127 @@ const PROFILES: Record<'bottle' | 'gin' | 'soda' | 'shot' | 'can' | 'pint' | 'st
 };
 
 function label(brand: [string, string], paper: string, ink: string): THREE.CanvasTexture {
-  return canvasTexture(1024, 384, (g) => {
+  const electric = brand[1] === 'ENERGY';
+  const soda = ['COLA', 'ORANGE', 'LEMON-LIME'].includes(brand[1]);
+  // Print once, wrap twice. Centre a panel over the cylinder seam.
+  const art = canvasTexture(512, 384, (g) => {
     g.fillStyle = paper;
-    g.fillRect(0, 0, 1024, 384);
-    g.strokeStyle = ink;
-    g.lineWidth = 10;
-    g.strokeRect(-20, 18, 1064, 348);
-    g.fillStyle = ink;
+    g.fillRect(0, 0, 512, 384);
+    g.translate(256, 192);
     g.textAlign = 'center';
-    // Printed twice, so a name faces you whichever way it lands.
-    for (const x of [256, 768]) {
-      g.font = 'italic 700 92px Georgia, serif';
-      g.fillText(brand[0], x, 170, 440);
-      g.font = '700 76px Georgia, serif';
-      g.fillText(brand[1], x, 278, 400);
-      g.font = '400 30px Georgia, serif';
-      g.fillText('— drink responsibly, block poorly —', x, 332, 420);
+    g.fillStyle = ink;
+    if (electric) {
+      g.transform(1, -0.09, -0.17, 1, 0, 0);
+      for (let i = -1; i <= 1; i++) {
+        g.save();
+        g.translate(i * 78, 0);
+        g.fill(new Path2D('M-24 -205 L33 -210 L-3 -101 L24 -109 L-38 175 L-20 -60 L-46 -51 Z'));
+        g.restore();
+      }
+      g.font = 'italic 1000 104px Impact, sans-serif';
+      g.lineWidth = 16;
+      g.strokeStyle = paper;
+      for (const [i, word] of brand[0].split(' ').entries()) {
+        g.strokeText(word.toUpperCase(), 0, -13 + i * 91, 425);
+        g.fillStyle = i ? ink : '#faf8ed';
+        g.fillText(word.toUpperCase(), 0, -13 + i * 91, 425);
+      }
+    } else if (brand[0] === 'Syr Ginger’s') {
+      const gold = '#c08a26';
+      for (const y of [-187, 167]) {
+        g.fillStyle = gold;
+        g.fillRect(-256, y, 512, 20);
+      }
+      g.fill(new Path2D('M-69 -126 L-30 -96 L0 -144 L30 -96 L69 -126 L51 -67 L-51 -67 Z'));
+      g.fillStyle = '#a02228';
+      g.fill(new Path2D('M0 -117 L10 -96 L0 -78 L-10 -96 Z'));
+      g.font = 'italic 900 100px Georgia, serif';
+      g.fillText(brand[0], 0, 34, 460);
+      g.fillStyle = ink;
+      g.font = '900 76px Georgia, serif';
+      g.fillText('A L E', 0, 123);
+    } else if (soda) {
+      g.globalAlpha = 0.26;
+      for (let i = 0; i < 24; i++) {
+        g.rotate(Math.PI / 12);
+        g.fill(new Path2D('M0 0 L-8 -340 L25 -340 Z'));
+      }
+      g.globalAlpha = 1;
+      g.rotate(-0.12);
+      g.beginPath();
+      g.ellipse(0, -15, 224, 112, 0, 0, 7);
+      g.fill();
+      g.fillStyle = paper;
+      g.font = 'italic 900 166px Georgia, serif';
+      g.fillText(brand[0], 0, 30, 390);
+      g.rotate(0.12);
+    } else {
+      const gold = '#ba8536';
+      for (const y of [-182, 166]) {
+        g.fillStyle = ink;
+        g.fillRect(-256, y, 512, 16);
+        g.fillStyle = gold;
+        g.fillRect(-256, y < 0 ? y + 20 : y - 8, 512, 4);
+      }
+      // A woodcut mountain seal above the name.
+      g.fillStyle = gold;
+      g.beginPath();
+      g.arc(0, -96, 52, 0, 7);
+      g.fill();
+      g.fillStyle = ink;
+      g.fill(new Path2D('M-128 -47 L-61 -103 L-42 -87 L-4 -134 L35 -87 L53 -108 L127 -47 Z'));
+      g.fillStyle = paper;
+      g.fill(new Path2D('M-30 -95 L-4 -127 L18 -98 L2 -106 L-6 -91 L-12 -105 Z'));
+      g.font = 'italic 900 112px Georgia, serif';
+      g.fillStyle = ink;
+      g.fillText(brand[0], 0, 44, 452);
+      g.font = '700 54px Georgia, serif';
+      g.fillText(brand[1], 0, 103, 380);
+      g.font = 'bold 23px Georgia, serif';
+      g.fillText('DRINK RESPONSIBLY  •  BLOCK POORLY', 0, 143, 419);
+      return;
     }
+    g.fillStyle = ink;
+    g.font = '900 38px sans-serif';
+    g.fillText(brand[1].split('').join(' '), 0, 150, 394);
+  });
+  art.wrapS = THREE.RepeatWrapping;
+  art.repeat.x = 2;
+  art.offset.x = 0.5;
+  return art;
+}
+
+// Stamp the groove, opening, rivet and pull tab into one small lid texture.
+function canLid() {
+  return canvasTexture(256, 256, (g) => {
+    const metal = g.createLinearGradient(0, 40, 256, 200);
+    ['#777d82', '#f1efea', '#a6a8aa', '#d3d4d6', '#737982'].forEach((c, i) => metal.addColorStop(i / 4, c));
+    g.fillStyle = metal;
+    g.fillRect(0, 0, 256, 256);
+    const oval = (y: number, w: number, h: number, fill: string | CanvasGradient, edge: string) => {
+      g.beginPath();
+      g.ellipse(128, y, w, h, 0, 0, 7);
+      g.fillStyle = fill;
+      g.fill();
+      g.strokeStyle = edge;
+      g.lineWidth = 4;
+      g.stroke();
+    };
+    oval(128, 120, 120, metal, '#646669');
+    oval(128, 115, 115, metal, '#eeeeeb');
+    oval(69, 50, 41, '#111114', '#e3e4e5');
+    g.shadowColor = '#22252a';
+    g.shadowBlur = 6;
+    g.shadowOffsetY = 5;
+    g.beginPath();
+    g.roundRect(92, 90, 72, 129, 32);
+    g.fillStyle = metal;
+    g.fill();
+    g.shadowColor = 'transparent';
+    g.strokeStyle = '#f5f6f7';
+    g.stroke();
+    oval(178, 24, 26, '#777b80', '#55565a');
+    oval(124, 15, 15, metal, '#696a6f');
   });
 }
 
@@ -392,14 +506,60 @@ function hollow(out: Profile, cup: Profile, half: number): Float32Array[] {
   return hulls;
 }
 
+function iceCube(): Model {
+  const object = new THREE.Group();
+  const cube = new RoundedBoxGeometry(0.86, 0.86, 0.86, 2, 0.13);
+  const colors = [];
+  const n = cube.attributes.normal;
+  for (let i = 0; i < n.count; i++) {
+    const edge = Math.max(Math.abs(n.getX(i)), Math.abs(n.getY(i)), Math.abs(n.getZ(i))) < 0.99;
+    // Let the drink show through each face, retaining a glint at the bevel.
+    if (edge) colors.push(0.86, 0.97, 1, 0.54);
+    else colors.push(0.72, 0.93, 1, 0.14);
+  }
+  cube.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+  const ice = mesh(cube, solid('#ffffff', 0.14, {
+    vertexColors: true, transparent: true, depthWrite: false, envMapIntensity: 1.5,
+  }), false);
+  ice.renderOrder = 2;
+  object.add(ice);
+  return { object, ice: true, half: 0.43, radius: 0.75, hulls: [], density: 0.5, bounce: 0.14, friction: 0.16 };
+}
+
+// Pressurized soda siphon. The spout ends on the same downward slope as the jet.
+function siphon(object: THREE.Group, half: number): THREE.Vector3 {
+  const metal = solid('#cde3e7', 0.22, { metalness: 0.78 });
+  const enamel = solid('#075560', 0.28, { metalness: 0.35 });
+  const brass = solid('#eab960', 0.3, { metalness: 0.62 });
+  const tip = new THREE.Vector3(1.96, 0, 6.4 - half);
+  const spout = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.28, 0, 6.65 - half), new THREE.Vector3(1.17, 0, 6.74 - half),
+    new THREE.Vector3(1.61, 0, 6.6 - half), tip,
+  ]);
+  object.add(
+    mesh(lathe([[0, 5.68], [0.57, 5.68], [0.57, 5.94], [0.45, 6.04], [0.45, 6.89], [0.33, 7.04], [0, 7.04]], half, 24), metal),
+    mesh(lathe([[0.455, 6.14], [0.49, 6.19], [0.49, 6.8], [0.455, 6.87]], half, 24), enamel),
+    mesh(new THREE.TubeGeometry(spout, 12, 0.15, 10, false), metal),
+    mesh(new THREE.CircleGeometry(0.145, 12).rotateY(2.09).translate(tip.x, 0, tip.z), enamel),
+    mesh(new RoundedBoxGeometry(1.88, 0.36, 0.19, 2, 0.08).rotateY(-0.18).translate(-0.76, 0, 7.12 - half), brass),
+    mesh(new THREE.CylinderGeometry(0.066, 0.066, 5.36, 10).rotateX(Math.PI / 2).translate(0, 0, 3.22 - half), metal),
+  );
+  const wrap = mesh(new THREE.CylinderGeometry(1.393, 1.393, 1.75, 40, 1, true)
+    .rotateX(Math.PI / 2).translate(0, 0, 2.46 - half), solid('#ffffff', 0.42, { map: label(['Cascade', 'CLUB SODA'], '#fff4cf', '#00676f') }));
+  wrap.renderOrder = 4;
+  object.add(wrap);
+  return tip;
+}
+
 function vessel(shape: keyof typeof PROFILES, kind: string): Model {
   const spec = PROPS[kind];
   const { out, hulls, inner } = PROFILES[shape];
-  const h = Math.max(...out.map((p) => p[1]));
+  const h = shape === 'spritzer' ? 7.3 : Math.max(...out.map((p) => p[1]));
   const half = h / 2;
   const object = new THREE.Group();
   const liquid = LIQUIDS[spec.liquid!];
 
+  let nozzle: THREE.Vector3 | undefined;
   let liquidMat: THREE.ShaderMaterial | undefined;
   if (shape !== 'can') {
     // Through colored glass, beer is mostly the color of the glass.
@@ -425,13 +585,14 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     const art = label(spec.brand!, ...(spec.paint ?? (['#a3201c', '#f3dfb4'] as const)));
     object.add(mesh(lathe(out, half), solid('#8d9195', 0.55, { metalness: 0.75, envMapIntensity: 0.45 })));
     object.add(mesh(new THREE.CylinderGeometry(1.262, 1.262, 3.9, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.33 - half), solid('#ffffff', 0.35, { map: art, metalness: 0.35 })));
-    object.add(mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.03, 20).rotateX(Math.PI / 2).scale(1, 1.35, 1).translate(0, 0.48, 4.63 - half), solid('#0b0b0b', 1)));
+    object.add(mesh(new THREE.CircleGeometry(0.948, 40).translate(0, 0, 4.615 - half), solid('#ffffff', 0.37, { map: canLid(), metalness: 0.42 }), false));
   } else if (shape === 'solo') {
     const inside: Profile = [[0, 0.17], ...inner.slice(1, -1).map(([r, z]): [number, number] => [r + 0.03, z])];
+    object.add(mesh(lathe([[1.59, 4.8], [1.63, 4.9], [1.74, 4.91], [1.77, 4.84]], half, 48), solid('#fffbf0', 0.28, { side: THREE.DoubleSide })));
     object.add(mesh(lathe(out, half, 48), solid('#b3111a', 0.38, { side: THREE.DoubleSide })));
     object.add(mesh(lathe(inside, half, 48), solid('#efede8', 0.5, { side: THREE.DoubleSide })));
   } else {
-    const glass = glassMaterial(spec.glass ?? '#e8f2f5', shape === 'gin' ? 0.3 : spec.glass ? 0.62 : shape === 'tumbler' ? 0.08 : 0.2);
+    const glass = glassMaterial(spec.glass ?? '#e8f2f5', shape === 'spritzer' ? 0.28 : shape === 'gin' ? 0.3 : spec.glass ? 0.62 : shape === 'tumbler' ? 0.08 : 0.2);
     const body = mesh(lathe(out, half, 48), glass);
     body.renderOrder = 3;
     body.receiveShadow = false;
@@ -441,10 +602,14 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       const paper = mesh(new THREE.CylinderGeometry(1.165, 1.165, 2.5, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.75, { map: art }));
       paper.renderOrder = 4;
       object.add(paper);
+      const foil = solid('#c89847', 0.34, { metalness: 0.52, side: THREE.DoubleSide });
+      object.add(mesh(lathe([[0.516, 6.05], [0.504, 6.21], [0.467, 6.94], [0.459, 7.08]], half, 32), foil));
     } else if (shape === 'gin') {
       const paper = mesh(new THREE.CylinderGeometry(1.475, 1.475, 2.6, 48, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.7, { map: label(spec.brand!, '#f1efe4', '#1d4d4f') }));
       paper.renderOrder = 4;
       object.add(paper);
+    } else if (shape === 'spritzer') {
+      nozzle = siphon(object, half);
     } else if (shape === 'soda') {
       const wrap = mesh(new THREE.CylinderGeometry(1.135, 1.135, 2.1, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.8 - half), solid('#ffffff', 0.35, { map: label(spec.brand!, ...spec.paint!) }));
       wrap.renderOrder = 4;
@@ -488,9 +653,10 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
 
   const [lipR, lipZ] = shape === 'can' ? [0.75, 4.6] : out[out.length - 1];
   const cup = CUPS[shape];
-  const zTop = { bottle: 6.2, gin: 5.0, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, solo: 3.1, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
+  const zTop = { bottle: 6.2, gin: 5.0, spritzer: 5.14, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, solo: 3.1, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
   return {
     ...extra,
+    nozzle,
     object, half, radius: Math.hypot(half, out.reduce((m, p) => Math.max(m, p[0]), 0)),
     ...(cup && { mass: Math.PI * 1.1 * h * Math.max(...cup.map(([r]) => r)) ** 2 }),
     hulls: [
@@ -499,6 +665,10 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
             ...(shape === 'wine' ? [ringHull(out.slice(0, 3), half), ringHull([...out.slice(3, 7), [0.4, 3.06]], half)] : [ringHull([...out.filter(([, z]) => z < cup[0][1] - 0.02), [cup[0][0] + 0.08, cup[0][1]]], half)]),
             ...hollow(out, cup, half),
           ]),
+      ...(shape === 'spritzer' ? [
+        shifted(boxHull(0.45, 0.44, 0.66), 0, 0, 6.58 - half),
+        shifted(boxHull(1.78, 0.16, 0.2), 0.12, 0, 6.7 - half),
+      ] : []),
       ...(shape === 'stein' ? [boxHull(0.5, 0.2, 1.5).map((v, i) => (i % 3 === 0 ? v + 2.4 : i % 3 === 2 ? v + 2.6 - half : v)) as Float32Array] : []),
       ...(shape === 'bong' ? [shifted(boxHull(0.5, 0.45, 0.4), 2.1, 0, 3.85 - half)] : []),
     ],
@@ -509,11 +679,42 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       base: out.find(([, z]) => z === 0)![0], zBase: -half, zLip: lipZ - half, lipR,
       r: shape === 'wine' ? 1.2 : inner[inner.length >> 1][0],
       zEmpty: inner[0][1] - half, zFull: zTop - half,
-      volume: { bottle: 330_000, gin: 600_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, solo: 330_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
-      flow: { bottle: 0.28, gin: 0.34, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, solo: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
+      volume: { bottle: 330_000, gin: 600_000, spritzer: 650_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, solo: 330_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
+      flow: { bottle: 0.28, gin: 0.34, spritzer: 0.16, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, solo: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
       foot: shape === 'bong' ? 1.55 : undefined,
       cup: cup && { z: cup[0][1] - half, wall: cup.map(([r, z]) => [r, z - half]), r: Math.max(...cup.map(([r]) => r)) },
     },
+  };
+}
+
+function marshmallow(): Model {
+  const object = new THREE.Group();
+  const half = 0.64;
+  // A pillow of sugar with rounded shoulders and slightly sunken cut ends.
+  const profile: Profile = [
+    [0, 0.035], [0.32, 0.02], [0.51, 0], [0.6, 0.035], [0.65, 0.12],
+    [0.67, 0.34], [0.68, 0.65], [0.67, 0.94], [0.65, 1.16],
+    [0.6, 1.245], [0.51, 1.28], [0.35, 1.27], [0.18, 1.25], [0, 1.24],
+  ];
+  // LatheGeometry splits the UV seam. This mesh uses vertex colors, so weld
+  // the rings and poles before computing normals for each deformation.
+  const shell = lathe(profile, half, 40).deleteAttribute('uv').deleteAttribute('normal');
+  const geometry = mergeVertices(shell);
+  // The collapsed rings at the two ends leave zero-area triangles.
+  const index = geometry.index!.array;
+  const faces = [];
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i], b = index[i + 1], c = index[i + 2];
+    if (a !== b && b !== c && c !== a) faces.push(a, b, c);
+  }
+  geometry.setIndex(faces);
+  geometry.computeVertexNormals();
+  roughen(geometry, 0.018, 7);
+  const mallow = new Marshmallow(geometry);
+  object.add(mesh(geometry, solid('#ffffff', 0.96, { vertexColors: true })));
+  return {
+    object, half, radius: 1.12, mallow, layer: 0x0004fff7, density: 0.16, bounce: 0.07, friction: 0.7,
+    hulls: [ringHull([[0.53, 0], [0.66, 0.14], [0.66, 1.14], [0.53, 1.28]], half)],
   };
 }
 
@@ -544,7 +745,7 @@ function pretzel(): Model {
     g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     return mesh(g, crust);
   };
-  object.add(bake(new THREE.TubeGeometry(curve, 220, 0.27, 22)));
+  object.add(bake(new THREE.TubeGeometry(curve, 136, 0.27, 14)));
   const tip = new THREE.SphereGeometry(0.28, 20, 14);
   for (const e of [pts[0], pts[pts.length - 1]]) object.add(bake(tip.clone().translate(...e)));
   const salt = new THREE.InstancedMesh(new THREE.BoxGeometry(0.085, 0.085, 0.085), solid('#f4f0e6', 0.85), 90);
@@ -1218,10 +1419,52 @@ function lighter(): Model {
     red.emissive.set('#ff4a0a');
     red.emissiveIntensity = Math.max(0, t - 0.6) * 0.9;
   };
-  part(0.56, 0.78, 0.44, 1.05, 0.08, solid('#c3c7cb', 0.25, { metalness: 0.95 }));
+  // Pressed metal guard, with a row of dark vents on both faces.
+  const steel = canvasTexture(128, 128, (g) => {
+    const shine = g.createLinearGradient(0, 0, 120, 45);
+    ['#666972', '#fdfaf2', '#a6a9b1', '#eeeeed'].forEach((c, i) => shine.addColorStop(i / 3, c));
+    g.fillStyle = shine;
+    g.fillRect(0, 0, 128, 128);
+    for (const y of [38, 64, 90]) {
+      g.beginPath();
+      g.roundRect(49, y - 7, 37, 14, 7);
+      g.fillStyle = '#24232b';
+      g.fill();
+      g.strokeStyle = '#fcf8e8';
+      g.stroke();
+    }
+  });
+  part(0.56, 0.78, 0.44, 1.05, 0.08, solid('#ffffff', 0.31, { map: steel, metalness: 0.68 }));
   object.add(mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.34, 18).rotateX(Math.PI / 2).translate(1.3, 0.2, 0), solid('#4b4e52', 0.5, { metalness: 0.8 })));
   part(0.2, 0.34, 0.4, 1.32, 0.05, solid('#1c1c1e', 0.5));
-  return { object, swell, tip: new THREE.Vector3(1.5, 0, 0.05), half: 0.24, radius: 1.5, hulls: [boxHull(1.37, 0.41, 0.23)], density: 0.6, bounce: 0.2, friction: 0.5 };
+  // Scoring shows on either face. A tapered plume stays attached as it spins.
+  const cut = mesh(new THREE.BoxGeometry(0.66, 0.055, 0.47).rotateZ(-0.65).translate(-0.53, 0, 0), solid('#ffc59c'), false);
+  const mist = canvasTexture(64, 128, (g) => {
+    const fade = g.createLinearGradient(0, 0, 0, 128);
+    fade.addColorStop(0, 'rgba(255,255,255,0)');
+    fade.addColorStop(0.65, 'rgba(255,255,255,0.65)');
+    fade.addColorStop(1, 'white');
+    g.fillStyle = fade;
+    g.fillRect(0, 0, 64, 128);
+    for (let i = 0; i < 12; i++) g.fillRect((i * 19) % 64, 15, 2, 112);
+  });
+  const plume = mesh(new THREE.CylinderGeometry(0.39, 0.065, 1, 10, 1, true).translate(0, 0.5, 0).rotateZ(Math.PI / 2),
+    new THREE.MeshBasicMaterial({ map: mist, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }), false);
+  plume.position.x = -1.32;
+  plume.renderOrder = 7;
+  cut.visible = plume.visible = false;
+  object.add(cut, plume);
+  const leak = (damage: number, length: number) => {
+    cut.visible = damage > 0;
+    cut.scale.y = damage > 1 ? 1.45 : 1;
+    plume.visible = length > 0;
+    if (!plume.visible) return;
+    plume.scale.set(length, 1, 1);
+    const mat = plume.material as THREE.MeshBasicMaterial;
+    mat.color.set(damage === 3 ? '#429bff' : '#cee8ff');
+    mat.opacity = damage === 3 ? 0.88 : 0.46;
+  };
+  return { object, swell, leak, tip: new THREE.Vector3(1.5, 0, 0.05), half: 0.24, radius: 1.5, hulls: [boxHull(1.37, 0.41, 0.23)], density: 0.6, bounce: 0.2, friction: 0.5 };
 }
 
 function grinder(): Model {
@@ -1240,10 +1483,20 @@ function grinder(): Model {
   }
   object.add(ridge);
   const leaf = canvasTexture(256, 256, (g) => {
-    g.fillStyle = '#aab1b7';
+    const enamel = g.createRadialGradient(100, 74, 10, 128, 128, 128);
+    enamel.addColorStop(0, '#426157');
+    enamel.addColorStop(1, '#0c211e');
+    g.fillStyle = enamel;
     g.fillRect(0, 0, 256, 256);
+    g.strokeStyle = '#edc07b';
+    for (const radius of [105, 119]) {
+      g.beginPath();
+      g.arc(128, 128, radius, 0, 7);
+      g.lineWidth = radius === 105 ? 3 : 7;
+      g.stroke();
+    }
     g.translate(128, 158);
-    g.fillStyle = '#2f5f33';
+    g.fillStyle = '#ffe1a0';
     for (const [deg, len] of [[0, 110], [-38, 92], [38, 92], [-76, 64], [76, 64], [-112, 36], [112, 36]]) {
       g.save();
       g.rotate((deg * Math.PI) / 180);
@@ -1256,7 +1509,7 @@ function grinder(): Model {
     }
     g.fillRect(-3, 0, 6, 40);
   });
-  object.add(mesh(new THREE.CircleGeometry(0.84, 40).translate(0, 0, 0.456), solid('#ffffff', 0.4, { map: leaf, metalness: 0.5 })));
+  object.add(mesh(new THREE.CircleGeometry(0.84, 40).translate(0, 0, 0.456), solid('#ffffff', 0.52, { map: leaf, metalness: 0.18 })));
   return { object, half: 0.46, radius: 1.1, hulls: [ringHull([[0.97, 0], [0.97, 0.92]], 0.46)], density: 1.6, bounce: 0.15, friction: 0.5 };
 }
 
@@ -1281,11 +1534,12 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, bud };
+const FOOD: Partial<Record<Shape, () => Model>> = { marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, bud };
 
 /** `id`: which cat. */
 export function buildModel(kind: string, id = '', wear = 0): Model {
   const { shape } = PROPS[kind];
+  if (shape === 'ice') return iceCube();
   if (shape === 'napkin') return napkin(id);
   if (shape === 'worm') return worm(id, wear);
   if (shape === 'jello') return jello(id, wear);
@@ -1298,6 +1552,7 @@ export function buildModel(kind: string, id = '', wear = 0): Model {
 export function disposeModel(m: Model): void {
   m.object.traverse((o) => {
     const x = o as THREE.Mesh;
+    if (x instanceof THREE.InstancedMesh) x.dispose();
     x.geometry?.dispose();
     for (const mat of [x.material ?? []].flat()) {
       (mat as THREE.MeshStandardMaterial).map?.dispose();

@@ -167,3 +167,37 @@ It lives in `web/src/realism/`. Nothing is stored server-side, and the protocol
 knows only an opaque `fx` event on the ephemeral channel. Three.js and Rapier
 load the first time it's switched on. `node scripts/realism-smoke.mjs` checks it
 with two browsers.
+
+Under Soft drinks, hover over an upright Club soda spritzer. Pull back the
+blue ring around its base, like a ping-pong shot. Pull farther for more range
+and release to stop spraying. Drag the bottle
+itself to move it. While carrying it, hold **F** to spray and scroll or use
+**Q/E** to turn the spout. Right-click to refill. Aim into an open cup with
+room in it. Ordinary pours work too, and excess spills onto the table.
+
+Ice water comes with three floating cubes. Drag a cube to pluck it out, or
+grab the rim and tip the glass to pour them out. They melt in about three
+minutes, or in seconds near a flame. Refilling replaces the ice still inside.
+Cats sometimes lap at loose cubes, melting them faster. Hit a cat with the
+spritzer and it meows and bolts.
+
+Pick Marshmallow from Snacks and Pocket knife from Miscellaneous. Drag the
+knife tip through one or two marshmallows. Set the knife down and hold a
+lighter near the marshmallows, or carry them over a fire. They puff up,
+brown, then catch and ooze if left too long. Shake a burning marshmallow
+or its knife quickly back and forth to put it out. Drag a marshmallow off
+by hand or right-click the knife to slide both off.
+
+A glancing knife stroke can scratch a lighter. A deeper cut or another pass can send it
+skittering across the table. The escaping jet can catch fire independently of
+the case. Cutting a hot lighter can set it off early.
+
+With the dev servers running, `node scripts/realism-smoke.mjs --heat` checks
+the heat interactions in two browsers. Run `node scripts/realism-smoke.mjs --physics`
+to check cube dragging, tipping, placement, drift and stacking. Use
+`node scripts/realism-smoke.mjs --roast` for skewering and roasting.
+
+`SHOT=/tmp/props.png node scripts/props-bench.mjs`
+renders an eight-prop sample and reports draw calls, triangles and median
+frame time including a synchronous pixel readback. Compare runs on the same
+machine. This measures the models alone, without game physics or UI.

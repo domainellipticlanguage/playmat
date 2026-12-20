@@ -472,3 +472,81 @@ export function fish(): Model {
   }
   return { object, half: 0.18, radius: 1.15, hulls: [boxHull(0.95, 0.4, 0.17)], density: 0.4, bounce: 0.3, friction: 0.9 };
 }
+
+// --- marshmallow ------------------------------------------------------------
+
+/** Pressure relaxes directly to equilibrium without the overshoot of jelly.
+ * Deform in gravity's frame, so it still pools on the low side if rolled. */
+export class Marshmallow {
+  private readonly rest: THREE.BufferAttribute;
+  private readonly colors: THREE.BufferAttribute;
+  private readonly spots: Float32Array;
+  private readonly up = new THREE.Vector3();
+  private readonly lastUp = new THREE.Vector3();
+  private readonly inverse = new THREE.Quaternion();
+  private readonly point = new THREE.Vector3();
+  private readonly color = new THREE.Color();
+  private pressure = 0;
+  private stage = -1;
+  private lastPressure = -1;
+
+  constructor(private readonly geometry: THREE.BufferGeometry) {
+    this.rest = (geometry.attributes.position as THREE.BufferAttribute).clone();
+    this.colors = new THREE.BufferAttribute(new Float32Array(this.rest.count * 3), 3);
+    geometry.setAttribute('color', this.colors);
+    this.spots = Float32Array.from({ length: this.rest.count }, (_, i) => {
+      const { x, y, z } = this.point.fromBufferAttribute(this.rest, i);
+      return Math.sin(6 * x + 2 * z) * Math.sin(5 * y - z) + 0.45 * Math.cos(15 * x + 11 * y + 17 * z);
+    });
+    this.step(0, this.inverse, 0);
+  }
+
+  press(speed: number): void {
+    this.pressure = Math.max(this.pressure, Math.min(0.35, speed / 55));
+  }
+
+  step(dt: number, q: THREE.Quaternion, cooked: number): boolean {
+    this.pressure *= Math.exp(-dt * 9);
+    const lively = this.pressure > 0.002;
+    const next = Math.floor(cooked * 64);
+    const up = this.up.set(0, 0, 1).applyQuaternion(this.inverse.copy(q).invert());
+    if (next === this.stage && Math.abs(this.pressure - this.lastPressure) < 0.002
+      && up.distanceToSquared(this.lastUp) < 0.0001) return lively;
+    this.lastUp.copy(up);
+    this.lastPressure = this.pressure;
+    this.stage = next;
+    const heat = next / 64;
+    // Steam inflates the centre before the sugar shell gives way.
+    const puff = THREE.MathUtils.smoothstep(heat, 0, 0.17) * (1 - THREE.MathUtils.smoothstep(heat, 0.18, 0.46));
+    const melt = THREE.MathUtils.smoothstep(heat, 0.23, 0.6);
+    const ash = THREE.MathUtils.smoothstep(heat, 0.6, 1);
+    const p = this.geometry.attributes.position;
+    const v = this.point;
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(this.rest, i);
+      const h = up.dot(v);
+      const low = 1 - THREE.MathUtils.smoothstep(h, -0.62, 0.4);
+      const spot = this.spots[i];
+      const spread = melt * low * (0.67 + 0.21 * spot);
+      const width = (1 + 0.18 * puff + spread + 0.42 * this.pressure) * (1 - 0.36 * ash);
+      const squash = this.pressure - 0.24 * puff + melt * 0.48 + ash * 0.24;
+      const height = h - (h + 0.64) * squash;
+      v.multiplyScalar(width).addScaledVector(up, height - h * width);
+      p.setXYZ(i, v.x, v.y, v.z);
+
+      // The crust browns first. Pale sugar squeezes out underneath.
+      const t = heat * (1 + 0.33 * spot) - spread * 0.38 * (1 - ash);
+      this.color.copy(CREAM).lerp(GOLD, THREE.MathUtils.smoothstep(t, 0, 0.28))
+        .lerp(CARAMEL, THREE.MathUtils.smoothstep(t, 0.22, 0.48))
+        .lerp(BURNT, THREE.MathUtils.smoothstep(t, 0.42, 0.76));
+      this.colors.setXYZ(i, this.color.r, this.color.g, this.color.b);
+    }
+    p.needsUpdate = this.colors.needsUpdate = true;
+    this.geometry.computeVertexNormals();
+    this.geometry.computeBoundingSphere();
+    return lively;
+  }
+}
+
+const CREAM = new THREE.Color('#fff7ed'), GOLD = new THREE.Color('#df8a38');
+const CARAMEL = new THREE.Color('#803412'), BURNT = new THREE.Color('#211919');

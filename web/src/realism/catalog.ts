@@ -1,7 +1,7 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
-export type Shape = 'bottle' | 'gin' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
-  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'bud' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup';
+export type Shape = 'bottle' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'marshmallow' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'bud' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -24,7 +24,7 @@ export const LIQUIDS = {
   everclear: { absorb: [0.06, 0.04, 0.03], body: '#d5e2e8', foam: null },
   gin: { absorb: [0.07, 0.04, 0.03], body: '#cfe0e8', foam: null },
   cola: { absorb: [1.1, 1.9, 2.6], body: '#2a0f06', foam: null, fizz: true },
-  rootbeer: { absorb: [0.9, 1.7, 2.5], body: '#35170a', foam: '#d8b78c', fizz: true },
+  ginger: { absorb: [0.06, 0.2, 0.53], body: '#efca75', foam: '#fff5cf', fizz: true },
   orange: { absorb: [0.04, 0.62, 2.4], body: '#f07a12', foam: null, fizz: true },
   lime: { absorb: [0.1, 0.05, 0.3], body: '#d8ecc0', foam: null, fizz: true },
   energy: { absorb: [0.5, 0.08, 1.2], body: '#a6d62a', foam: null, fizz: true },
@@ -85,9 +85,11 @@ export const PROPS: Record<string, PropKind> = {
   orange: { label: '🍊 Bottle of orange soda', noun: 'an orange soda', shape: 'soda', liquid: 'orange', brand: ['Fireball', 'ORANGE'], paint: ['#ee7410', '#fff6d8'], group: 'drink', soft: true },
   lime: { label: '🍋 Can of lemon-lime', noun: 'a lemon-lime', shape: 'can', liquid: 'lime', brand: ['Giant', 'LEMON-LIME'], paint: ['#1f8a3c', '#f4f06a'], group: 'drink', soft: true },
   energy: { label: '⚡ Can of energy drink', noun: 'an energy drink', shape: 'can', liquid: 'energy', brand: ['Amped Raptor', 'ENERGY'], paint: ['#131015', '#a8e02e'], group: 'drink', soft: true, proof: -0.8 },
-  rootbeer: { label: '🍾 Bottle of root beer', noun: 'a root beer', shape: 'bottle', liquid: 'rootbeer', brand: ['Wirewood', 'ROOT BEER'], glass: '#4a1f0c', group: 'drink', soft: true },
-  clubsoda: { label: '🫧 Glass of club soda', noun: 'a club soda', shape: 'pint', liquid: 'clubsoda', group: 'drink', soft: true },
-  water: { label: '💧 Glass of water', noun: 'a glass of water', shape: 'pint', liquid: 'water', group: 'drink', soft: true },
+  rootbeer: { label: '🍾 Syr Ginger’s Ale', noun: 'a bottle of Syr Ginger’s Ale', shape: 'bottle', liquid: 'ginger', brand: ['Syr Ginger’s', 'ALE'], glass: '#178344', group: 'drink', soft: true },
+  clubsoda: { label: '🫧 Club soda spritzer', noun: 'a club soda spritzer', shape: 'spritzer', liquid: 'clubsoda', glass: '#74dada', group: 'drink', soft: true },
+  ice: { label: 'Ice cube', noun: 'an ice cube', shape: 'ice', group: 'scrap' },
+  water: { label: '💧 Glass of ice water', noun: 'a glass of ice water', shape: 'pint', liquid: 'water', group: 'drink', soft: true },
+  marshmallow: { label: '☁️ Marshmallow', noun: 'a marshmallow', shape: 'marshmallow', group: 'food', burns: 9 },
   pretzel: { label: '🥨 Pretzel', noun: 'a pretzel', shape: 'pretzel', group: 'food', burns: 14 },
   cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food', burns: 11 },
   chip: { label: '🥔 Potato chip', noun: 'a chip', shape: 'chip', group: 'food', burns: 7 },
