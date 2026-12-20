@@ -391,6 +391,8 @@ export class Engine {
   /** Unbroken for a lob; a bounce comes down along the way. */
   private readonly hoops = { lob: this.ring.geometry, bounce: hoop(true) };
   private ringed: Ringed | null = null;
+  /** Cats that ought to have moved by now, and since when. */
+  private readonly ignoring = new Map<Prop, number>();
   /** What shot each takes, until I switch it. */
   private readonly style: { pong: Shot; coin: Shot } = { pong: 'lob', coin: 'bounce' };
   /** Down on a ring, and not yet a pull or a click. */
@@ -2147,6 +2149,18 @@ export class Engine {
         e.whim.calmAt = 0;
         this.bolt(e, e.whim, { x: p.x, y: p.y }, now);
         e.whim.calmAt = now + 3500;
+      } else if (e.whim && e.rec.state === RESTING && near < reach + 7) {
+        // Not so much as a twitch? Nobody's minding it.
+        const from = at.reduce((a, b) => (b.distanceTo(e.shownP) < a.distanceTo(e.shownP) ? b : a));
+        setTimeout(() => {
+          const t = performance.now();
+          if (this.dead || document.hidden || this.mine(e) || this.entities.get(e.rec.id) !== e || e.rec.state !== RESTING || t - e.heard < 1200) return;
+          this.claim(e);
+          e.whim!.calmAt = 0;
+          this.bolt(e, e.whim!, { x: from.x, y: from.y }, t);
+          e.whim!.calmAt = t + 3500;
+          this.wake();
+        }, 1200);
       }
       if (near >= reach || !this.mine(e) || e === this.hold?.prop) continue;
       const push = new THREE.Vector3();
@@ -4304,6 +4318,30 @@ export class Engine {
     body.setLinvel({ x: Math.cos(w.yaw) * speed + shove.x, y: Math.sin(w.yaw) * speed + shove.y, z: v.z }, true);
   }
 
+  /** Somebody else's cat, sitting by a fire or a fish as if it weren't there?
+   * Then their window's covered up, and nobody is home. (Two looks at it: it
+   * takes a moment to hear that it's off.) */
+  private unminded(e: Prop, now: number): boolean {
+    const p = e.shownP;
+    const odd = e.rec.state === RESTING && (!!this.fireNear(p.x, p.y) || this.snubbed(e));
+    if (!odd) this.ignoring.delete(e);
+    else if (!this.ignoring.has(e)) this.ignoring.set(e, now);
+    if (!odd || now - this.ignoring.get(e)! < 1500) return false;
+    this.ignoring.delete(e);
+    return true;
+  }
+
+  /** A fish going begging, and this the nearest cat. If any cat is up and
+   * about, it may be on its way there. */
+  private snubbed(e: Prop): boolean {
+    const all = [...this.entities.values()];
+    const cats = all.filter((c) => c.whim);
+    if (cats.some((c) => c.rec.state !== RESTING)) return false;
+    const far = (c: Prop, o: Prop) => c.shownP.distanceTo(o.shownP);
+    return all.some((o) => o.rec.kind === 'fish' && o.rec.state === RESTING && o.shownP.z > 0 && !this.hot(o.shownP.x, o.shownP.y)
+      && !useRealism.getState().fires[o.rec.id] && cats.every((c) => far(e, o) <= far(c, o)));
+  }
+
   /** The engine sleeps when nothing moves; a sitting cat needs looking in on. */
   private checkCats = (): void => {
     const now = performance.now();
@@ -4311,8 +4349,8 @@ export class Engine {
       if (!e.whim || document.hidden) continue;
       if (this.mine(e)) {
         if (now > e.whim.until) this.wake();
-      } else if (e.rec.state === RESTING && now - e.heard > 45_000 + Math.random() * 20_000) {
-        // Whoever was minding it has gone.
+      } else if (this.unminded(e, now) || (e.rec.state === RESTING && now - e.heard > 45_000 + Math.random() * 20_000)) {
+        // Whoever was minding it has gone, or isn't looking.
         this.claim(e);
         this.wake();
       }

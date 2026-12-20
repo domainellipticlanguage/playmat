@@ -223,6 +223,43 @@ await without();
 await bob.evaluate(() => window.__cover(false));
 await agree('uncovering a window that was behind another', 25_000);
 
+// --- a cat whose window is covered up still knows a fish, a flame or a bang ---
+for (const what of ['fish', 'flame', 'bang']) {
+  await clean();
+  await R(bob, (s) => s.spawn('cat', { x: 1200, y: 1200 }));
+  const cat = () => R(ann, (s) => {
+    const o = [...window.__engine.entities.values()].find((o) => o.whim);
+    return o && { x: o.shownP.x, y: o.shownP.y, state: o.rec.state, by: o.rec.by, mine: window.__engine.mine(o) };
+  });
+  let sat;
+  for (let i = 0; i < 100 && !((sat = await cat())?.state === 1); i++) await ann.waitForTimeout(150);
+  await bob.evaluate(() => window.__cover(true));
+  await ann.waitForTimeout(600);
+  sat = await cat();
+  const theirs = !sat.mine && sat.state === 1;
+  await R(ann, async (s, [what, at]) => {
+    if (what === 'fish') s.spawn('fish', { x: at.x * 100 + 450, y: -at.y * 100 });
+    if (what === 'flame') {
+      s.spawn('joint', { x: at.x * 100 + 250, y: -at.y * 100 });
+      s.ignite([[...s.props.values()].find((p) => p.kind === 'joint').id]);
+    }
+    if (what === 'bang') s.sendBlast([], [[at.x + 3, at.y, 0.3]]);
+  }, [what, sat]);
+  let went = false;
+  for (let i = 0; i < (what === 'fish' ? 160 : 60) && !went; i++) {
+    await ann.waitForTimeout(150);
+    const now = await cat();
+    went = what === 'fish'
+      ? i > 10 && !(await R(ann, (s) => [...s.props.values()].some((p) => p.kind === 'fish')))
+      : !now || Math.hypot(now.x - sat.x, now.y - sat.y) > 1.5;
+  }
+  check(`a cat minded by a covered window still minds a ${what}`, theirs && went, [sat, await cat()]);
+  await bob.evaluate(() => window.__cover(false));
+  await ann.waitForTimeout(2500);
+  const both = await Promise.all([ann, bob].map((p) => R(p, () => [...window.__engine.entities.values()].filter((o) => o.whim).map((o) => [o.rec.by, ...o.shownP.toArray()]))));
+  check('…and once uncovered, it is in one place and has one minder', both[0].length === both[1].length && both[0].every((c, i) => c[0] === both[1][i][0] && Math.hypot(c[1] - both[1][i][1], c[2] - both[1][i][2]) < 1.5), both);
+}
+
 // --- messages go missing ---
 await before();
 bob.net.lose = 0.5;
