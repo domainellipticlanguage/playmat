@@ -10,10 +10,14 @@
  * What's synced, and why it's cheap:
  * - Props: whoever touched one last simulates it and sends its pose ~10×/s
  *   while it moves. At rest it costs nothing. Everyone else just follows.
- * - Spills: nothing. Pouring follows from a glass's tilt and fill level, so
+ * - Spills: nothing. Each glass pours what its owner says has gone from it, so
  *   each client runs its own fluid and sees much the same puddle.
  * - Wet cards: one flag per card, sent once, by whoever spilled — puddles
  *   differ slightly between screens, and "your card is soaked" shouldn't.
+ * - Whoever was cut off, or had the window covered up, asks what they missed
+ *   and is told, spills included. And now and then, once it's quiet, someone
+ *   says what they make of it all in one number, so that a lost message is
+ *   noticed (see `sumOf`).
  */
 import { create } from 'zustand';
 import { useGame } from '../store';
@@ -56,6 +60,8 @@ export interface Cut {
   side?: string;
   id: string;
   pts: number[];
+  /** When it was made, by the table's clock (see `tick`). */
+  n: number;
 }
 
 /** When each mishap befell a card (0/absent = it hasn't). */
@@ -78,20 +84,33 @@ export interface Ring {
 }
 
 type Msg =
-  | { k: 'hello' }
+  /** What have I missed? (`spills`: those too.) */
+  | { k: 'hello'; spills?: boolean }
+  /** What I make of it all, boiled down to one number. */
+  | { k: 'sum'; sum: number }
   | { k: 'mode'; mode: Mode; ts: number }
   | { k: 'props'; p: unknown[][] }
   | { k: 'gone'; ids: string[] }
   | { k: 'puff'; id: string }
-  | { k: 'fire'; ids: string[] }
-  | { k: 'out'; ids: string[] }
+  | { k: 'fire'; ids: string[]; n: number }
+  | { k: 'out'; ids: string[]; n: number }
   | { k: 'cut'; cut: Cut }
-  | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[]; booze?: number[] }
-  | { k: 'dry' }
+  | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[]; booze?: number[]; n: number }
+  | { k: 'dry'; n: number }
   | { k: 'flip' }
   | { k: 'blast'; at: number[][] }
   | { k: 'fling'; fling: Fling }
-  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; stains: Record<string, Stain>; fires: Record<string, number>; rings: Ring[] };
+  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; dried: number; facts: [string, number, number, number][]; rings: Ring[];
+      /** Who asked, if they also wanted to know what's been spilled. */
+      to?: string; spills?: Spills };
+
+/** What's lying on the table, for someone who wasn't there to see it spill. */
+export interface Spills {
+  /** Every wet spot, packed (see fluid.ts). */
+  wet: string;
+  /** Where it was spilled: x, y, proof, how much, spirit. */
+  from: number[][];
+}
 
 export interface Fling {
   guids: string[];
@@ -163,6 +182,9 @@ export const engineHooks: {
   throwDie?: (guid: string, vx: number, vy: number, sides?: number) => void;
   puff?: (id: string) => void;
   dry?: () => void;
+  /** What's been spilled, as I see it; null if I can't say. */
+  spills?: () => Promise<Spills | null>;
+  spilled?: (s: Spills) => void;
   flip?: (mine: boolean) => void;
   blast?: (at: number[][], mine: boolean) => void;
   /** There's a new picture of it all, for as long as this takes. */
@@ -178,7 +200,76 @@ function send(m: Msg): void {
   // Spectators may ask what's on the table, and nothing else.
   if (!seated() && m.k !== 'hello') return;
   sendEphemeral({ t: 'fx', by: myId(), m: { ...m, tab: TAB }, ts: Date.now() });
+  if (m.k !== 'hello' && m.k !== 'sum' && m.k !== 'puff' && (m.k !== 'props' || m.p.some(settles))) stirred = Date.now();
   save();
+}
+
+// --- what's become of things ------------------------------------------------
+//
+// Cards get wet and are wiped, things catch fire and go out, and not everybody
+// is there to see it. So each such fact is kept with when it came about, good
+// riddance included, and whoever's is newer is right. "When" is a clock of the
+// table's own: never earlier than anything it has heard of, and no two tabs'
+// alike.
+
+let clock = 0;
+const tabNo = [...TAB].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 997, 0);
+const tick = (): number => (clock = Math.max(clock + 1, Math.floor(Date.now() / 100))) * 1000 + tabNo;
+const heard = (n: unknown): number => {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > 1e15) return tick();
+  clock = Math.max(clock, Math.floor(n / 1000));
+  return n;
+};
+
+/** By `wet:`, `dust:`, `burnt:` or `fire:` and whose it is: when, and what (0:
+ * not any more; wet counts up from 1 by how well it would burn). */
+const facts = new Map<string, [n: number, what: number]>();
+/** When it was all last mopped up: nothing from before that counts. */
+let dried = 0;
+
+/** Take these as read, where they're news. */
+function learn(news: [key: string, n: number, what: number, ago?: number][]): void {
+  const fresh = news.filter(([key, n, what]) => {
+    if (n <= dried || n <= (facts.get(key)?.[0] ?? -1)) return false;
+    facts.set(key, [n, what]);
+    return true;
+  });
+  if (!fresh.length) return;
+  useRealism.setState((s) => {
+    const stains = { ...s.stains };
+    const fires = { ...s.fires };
+    for (const [key, , what, ago = 0] of fresh) {
+      const i = key.indexOf(':');
+      const [kind, id] = [key.slice(0, i), key.slice(i + 1)];
+      const since = Date.now() - ago;
+      if (kind === 'fire') {
+        if (what) fires[id] ??= since;
+        else delete fires[id];
+        continue;
+      }
+      const { [kind as 'wet' | 'dust' | 'burnt']: _, ...rest } = stains[id] ?? {};
+      if (kind === 'wet') delete rest.booze;
+      const now: Stain = !what ? rest : { ...rest, [kind]: since, ...(kind === 'wet' && { booze: Math.min(1, what - 1) }) };
+      if (Object.keys(now).length) stains[id] = now;
+      else delete stains[id];
+    }
+    return { stains, fires };
+  });
+}
+
+/** All mopped up, as of `n`. */
+function dry(n: number): void {
+  if (n <= dried) return;
+  dried = n;
+  const gone = (key: string, id: string) => (facts.get(`${key}:${id}`)?.[0] ?? 0) <= n;
+  useRealism.setState((s) => ({
+    rings: [],
+    cuts: s.cuts.filter((c) => c.n > n),
+    fires: Object.fromEntries(Object.entries(s.fires).filter(([id]) => !gone('fire', id))),
+    stains: Object.fromEntries(Object.entries(s.stains).filter(([g]) => !['wet', 'dust', 'burnt'].every((k) => gone(k, g)))),
+  }));
+  for (const [key, [at]] of facts) if (at <= n) facts.delete(key);
+  engineHooks.dry?.();
 }
 
 // --- props ----------------------------------------------------------------
@@ -317,9 +408,11 @@ export function setMode(mode: Mode): void {
 const MAX_CUT_POINTS = 12_000;
 
 function addCut(cut: Cut): void {
+  if (cut.n <= dried) return;
   useRealism.setState((s) => {
     if (s.cuts.some((c) => c.id === cut.id)) return s;
-    const cuts = [...s.cuts, cut];
+    // In order, so that everyone gives up the same ones.
+    const cuts = [...s.cuts, cut].sort((a, b) => a.n - b.n);
     let total = cuts.reduce((n, c) => n + c.pts.length, 0);
     while (total > MAX_CUT_POINTS) total -= cuts.shift()!.pts.length;
     return { cuts };
@@ -327,14 +420,14 @@ function addCut(cut: Cut): void {
 }
 
 const validCut = (c: Cut | undefined): c is Cut =>
-  !!c && typeof c.id === 'string' && Array.isArray(c.pts) && c.pts.length <= 1000 && c.pts.every((n) => Number.isFinite(n)) &&
+  !!c && typeof c.id === 'string' && Number.isFinite(c.n) && Array.isArray(c.pts) && c.pts.length <= 1000 && c.pts.every((n) => Number.isFinite(n)) &&
   [c.on, c.side].every((s) => s === undefined || typeof s === 'string');
 
 export function carve(pts: number[], on?: { guid: string; side: string }): void {
   if (pts.length < 4) return;
   // Cards are small, and looked at closely.
   const k = on ? 4 : 1;
-  const cut: Cut = { id: newId(), pts: pts.map((n) => Math.round(n * k) / k), ...(on && { on: on.guid, side: on.side }) };
+  const cut: Cut = { id: newId(), n: tick(), pts: pts.map((n) => Math.round(n * k) / k), ...(on && { on: on.guid, side: on.side }) };
   addCut(cut);
   send({ k: 'cut', cut });
 }
@@ -355,23 +448,13 @@ export function dryingSince(guid: string): number {
   return 0;
 }
 
-function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[], booze: unknown[] = []): void {
-  useRealism.setState((s) => {
-    const stains = { ...s.stains };
-    for (const g of guids) {
-      // A napkin gets the wet off. It can't unburn a card.
-      if (what === 'clean') {
-        if (stains[g]?.burnt) stains[g] = { burnt: stains[g].burnt };
-        else delete stains[g];
-      }
-      else {
-        stains[g] = { ...stains[g], [what]: Date.now() };
-        const proof = booze[guids.indexOf(g)];
-        if (what === 'wet') stains[g].booze = typeof proof === 'number' && proof > 0 ? Math.min(1, proof) : 0;
-      }
-    }
-    return { stains };
-  });
+function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[], n: number, booze: unknown[] = []): void {
+  learn(guids.flatMap((g, i): [string, number, number][] => {
+    // A napkin gets the wet off. It can't unburn a card.
+    if (what === 'clean') return [[`wet:${g}`, n, 0], [`dust:${g}`, n, 0]];
+    const proof = booze[i];
+    return [[`${what}:${g}`, n, what === 'wet' && typeof proof === 'number' && proof > 0 ? 1 + Math.min(1, proof) : 1]];
+  }));
 }
 
 /** Too wet to catch, and not with booze. */
@@ -386,38 +469,36 @@ export function stain(what: 'wet' | 'dust' | 'clean', guids: string[], booze?: n
       : !stains[g]?.[what] || (what === 'wet' && booze && !!stains[g].booze !== booze[i] > 0));
   if (!fresh.length) return;
   const proofs = booze && fresh.map((g) => booze[guids.indexOf(g)]);
-  applyStain(what, fresh, proofs);
-  send({ k: 'stain', what, guids: fresh, ...(proofs?.some(Boolean) && { booze: proofs }) });
+  const n = tick();
+  applyStain(what, fresh, n, proofs);
+  send({ k: 'stain', what, guids: fresh, n, ...(proofs?.some(Boolean) && { booze: proofs }) });
 }
-
-const setFires = (f: (fires: Record<string, number>) => void): void =>
-  useRealism.setState((s) => {
-    const fires = { ...s.fires };
-    f(fires);
-    return { fires };
-  });
 
 /** Set things alight. */
 export function ignite(ids: string[]): void {
   const { fires, mode } = useRealism.getState();
   const fresh = ids.filter((id) => !fires[id]);
   if (mode === 'off' || !fresh.length) return;
-  setFires((f) => fresh.forEach((id) => (f[id] = Date.now())));
-  send({ k: 'fire', ids: fresh });
+  const n = tick();
+  learn(fresh.map((id) => [`fire:${id}`, n, 1]));
+  send({ k: 'fire', ids: fresh, n });
 }
 
 /** Put them out. */
 export function douse(ids: string[]): void {
   const lit = ids.filter((id) => useRealism.getState().fires[id]);
   if (!lit.length) return;
-  setFires((f) => lit.forEach((id) => delete f[id]));
-  send({ k: 'out', ids: lit });
+  const n = tick();
+  learn(lit.map((id) => [`fire:${id}`, n, 0]));
+  send({ k: 'out', ids: lit, n });
 }
 
 /** Burned right down: everyone sees that for themselves. */
 export function burnedOut(ids: string[], cards: string[]): void {
-  setFires((f) => ids.forEach((id) => delete f[id]));
-  if (cards.length) useRealism.setState((s) => ({ stains: { ...s.stains, ...Object.fromEntries(cards.map((g) => [g, { burnt: Date.now() }])) } }));
+  // Dated from when it was lit, so that they all come to the same.
+  const at = (id: string) => (facts.get(`fire:${id}`)?.[0] ?? tick()) + 0.5;
+  const burnt = cards.map((g): [string, number, number] => [`burnt:${g}`, at(g), 1]);
+  learn([...ids.map((id): [string, number, number] => [`fire:${id}`, at(id), 0]), ...burnt]);
   save();
 }
 
@@ -440,9 +521,9 @@ export function wipeRings(x: number, y: number, reach: number): void {
 
 /** Mop up every puddle, put out every fire, and make every card good as new. */
 export function dryEverything(): void {
-  useRealism.setState({ stains: {}, fires: {}, rings: [], cuts: [] });
-  engineHooks.dry?.();
-  send({ k: 'dry' });
+  const n = tick();
+  dry(n);
+  send({ k: 'dry', n });
 }
 
 /** (╯°□°)╯︵ ┻━┻ Props go flying; the game itself stays as it was. */
@@ -470,28 +551,103 @@ function everything(): Extract<Msg, { k: 'full' }> {
   const s = useRealism.getState();
   return {
     k: 'full', mode: s.mode, ts: s.modeTs, p: [...props.values()].map(pack),
-    gone: [...gone].slice(-200), cuts: s.cuts, stains: s.stains, rings: s.rings,
+    gone: [...gone].slice(-200), cuts: s.cuts, rings: s.rings, dried,
     // Clocks differ; how long it's been burning doesn't.
-    fires: Object.fromEntries(Object.entries(s.fires).map(([id, t]) => [id, Date.now() - t])),
+    facts: [...facts].map(([key, [n, what]]) => [key, n, what, key.startsWith('fire:') && what ? Date.now() - (s.fires[key.slice(5)] ?? Date.now()) : 0]),
   };
 }
 
+const FACT = /^(wet|dust|burnt|fire):./;
+
 function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
+  if (Number.isFinite(m.dried) && m.dried > 0) dry(heard(m.dried));
   if (Array.isArray(m.gone)) {
     const dead = m.gone.filter((id) => typeof id === 'string' && !gone.has(id));
     if (dead.length) dropProps(dead);
   }
   takeProps(m.p);
   for (const c of Array.isArray(m.cuts) ? m.cuts : []) if (validCut(c)) addCut(c);
-  for (const o of Array.isArray(m.rings) ? m.rings.slice(0, MAX_RINGS) : []) if (o) addRing({ x: o.x, y: o.y, r: o.r, wet: o.wet });
-  if (m.stains && typeof m.stains === 'object') useRealism.setState((s) => ({ stains: { ...m.stains, ...s.stains } }));
-  if (m.fires && typeof m.fires === 'object') {
-    setFires((f) => {
-      for (const [id, ago] of Object.entries(m.fires).slice(0, 200)) if (!f[id] && ago >= 0 && ago < 60_000) f[id] = Date.now() - ago;
-    });
+  if (Array.isArray(m.facts)) {
+    learn(m.facts.slice(0, 2000).filter((f) => Array.isArray(f) && typeof f[0] === 'string' && FACT.test(f[0]) && f.slice(1).every((x) => Number.isFinite(x)))
+      .map(([key, n, what, ago]) => [key, heard(n), what, Math.max(0, ago)]));
   }
+  // Those wear off and get wiped without anyone saying so.
+  if (m.to === TAB) useRealism.setState({ rings: [] });
+  for (const o of Array.isArray(m.rings) ? m.rings.slice(0, MAX_RINGS) : []) if (o) addRing({ x: o.x, y: o.y, r: o.r, wet: o.wet });
   takeMode(m.mode, m.ts);
 }
+
+// --- are we looking at the same table? --------------------------------------
+//
+// Nothing here is guaranteed to arrive. So once things have gone quiet, someone
+// says what they make of it, as one number; anyone who makes it something else
+// asks. A table that's quiet and agreed costs one tiny message every so often.
+
+const SUM_MS = 25_000;
+/** When something other than a cat last moved, or anything else happened. */
+let stirred = 0;
+let summed = { at: 0, sum: 0 };
+let doubt: ReturnType<typeof setTimeout> | null = null;
+
+/** Cats are never still, and dice are the game's own. */
+const settles = (a: unknown[]): boolean => {
+  const [id, kind] = a as [string, string];
+  return !dieOf(id) && PROPS[kind]?.group !== 'pet';
+};
+
+function sumOf(m: Extract<Msg, { k: 'full' }>): number {
+  const all = [
+    ...m.p.map((a) => (settles(a) ? `${a[0]}/${a[2]}/${a[3]}/${a[4]}` : `${a[0]}`)),
+    ...m.facts.map(([key, n]) => `${key}/${n}`),
+    ...m.cuts.map((c) => c.id),
+    `${m.mode}/${m.ts}/${m.dried}`,
+  ].filter(Boolean).sort().join('|');
+  let h = 2166136261;
+  for (let i = 0; i < all.length; i++) h = Math.imul(h ^ all.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+const quiet = (ms: number): boolean => Date.now() - stirred > ms && ![...props.values()].some((r) => r.state !== RESTING && PROPS[r.kind].group !== 'pet' && !dieOf(r.id));
+
+setInterval(() => {
+  if (!room || !seated() || !useRealism.getState().modeTs || !quiet(2500)) return;
+  const sum = sumOf(everything());
+  // Not all at once, and not again if somebody has just said the same.
+  if (Date.now() - summed.at < (sum === summed.sum ? SUM_MS + Math.random() * 10_000 : 2000) || Math.random() < 0.4) return;
+  summed = { at: Date.now(), sum };
+  send({ k: 'sum', sum });
+}, 2000);
+
+function compare(sum: number): void {
+  const mine = sumOf(everything());
+  if (sum === mine) summed = { at: Date.now(), sum };
+  if (sum === mine || doubt) return;
+  const was = stirred;
+  doubt = setTimeout(() => {
+    doubt = null;
+    if (stirred === was && quiet(500) && sumOf(everything()) !== sum) send({ k: 'hello' });
+  }, 800 + Math.random() * 1200);
+}
+
+/** Back, or here for the first time: what have I missed? */
+let asked = 0;
+function ask(): void {
+  asked = Date.now();
+  send({ k: 'hello', spills: true });
+}
+
+async function answer(to: string | null): Promise<void> {
+  // Out of sight, the table isn't kept up: I couldn't say what's been spilled.
+  const spills = to && !document.hidden ? await engineHooks.spills?.().catch(() => null) : null;
+  send({ ...everything(), ...(spills && to && { to, spills }) });
+}
+
+// A window that's covered up draws nothing, and so misses what's spilled.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (room && hiddenAt && Date.now() - hiddenAt > 700 && useRealism.getState().mode === 'on') ask();
+});
 
 function takeMode(mode: Mode, ts: number): void {
   if (!['off', 'on'].includes(mode) || !(ts > useRealism.getState().modeTs)) return;
@@ -502,6 +658,13 @@ let room = '';
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let replyTimer: ReturnType<typeof setTimeout> | null = null;
 let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+/** Spills I've been told of, with nothing up yet to show them. */
+let waiting: Spills | null = null;
+export function takeWaiting(): Spills | null {
+  const s = waiting;
+  waiting = null;
+  return s;
+}
 
 const cacheKey = () => `playmat-realism:${room}`;
 
@@ -526,9 +689,12 @@ fxHooks.ready = (roomCode) => {
     props.clear();
     gone = new Set();
     room = roomCode;
+    facts.clear();
+    dried = 0;
+    waiting = null;
     useRealism.setState({ mode: 'off', modeTs: 0, cuts: [], rings: [], stains: {}, fires: {} });
   }
-  send({ k: 'hello' });
+  ask();
   // Nobody answered: I'm alone here, so my own copy is the table.
   if (restoreTimer) clearTimeout(restoreTimer);
   restoreTimer = setTimeout(() => {
@@ -545,21 +711,42 @@ fxHooks.ready = (roomCode) => {
 fxHooks.receive = (ev) => {
   const m = ev.m as (Msg & { tab?: string }) | null;
   if (!m || m.tab === TAB) return;
+  if (m.k !== 'hello' && m.k !== 'sum' && m.k !== 'puff' && (m.k !== 'props' || (Array.isArray(m.p) && m.p.some((a) => Array.isArray(a) && settles(a))))) stirred = Date.now();
   switch (m.k) {
-    case 'hello':
+    case 'hello': {
+      // Both just back? Then one of us has to be the one who was here.
+      if (m.spills && Date.now() - asked < 2500 && TAB < (m.tab ?? '')) asked = 0;
       // One answer is enough: wait a moment and stand down if a peer is faster.
       if (!useRealism.getState().modeTs || replyTimer) return;
+      const to = m.spills && m.tab ? m.tab : null;
       replyTimer = setTimeout(() => {
         replyTimer = null;
-        send(everything());
-      }, 50 + Math.random() * 500);
+        void answer(to);
+      }, 50 + Math.random() * 500 + (document.hidden ? 800 : 0));
       return;
-    case 'full':
+    }
+    case 'sum':
+      compare(m.sum);
+      return;
+    case 'full': {
       if (replyTimer) clearTimeout(replyTimer);
       if (restoreTimer) clearTimeout(restoreTimer);
       replyTimer = restoreTimer = null;
       takeEverything(m);
+      if (m.to === TAB && asked && m.spills && typeof m.spills.wet === 'string' && Array.isArray(m.spills.from)) {
+        asked = 0;
+        if (engineHooks.spilled) engineHooks.spilled(m.spills);
+        else waiting = m.spills;
+      }
+      // I know something they don't?
+      if (seated() && Array.isArray(m.facts) && Array.isArray(m.cuts) && Array.isArray(m.p) && sumOf(everything()) !== sumOf(m)) {
+        replyTimer = setTimeout(() => {
+          replyTimer = null;
+          void answer(null);
+        }, 200 + Math.random() * 600);
+      }
       break;
+    }
     case 'mode':
       takeMode(m.mode, m.ts);
       break;
@@ -576,18 +763,17 @@ fxHooks.receive = (ev) => {
       if (validCut(m.cut)) addCut(m.cut);
       break;
     case 'stain':
-      if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids, Array.isArray(m.booze) ? m.booze : []);
+      if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids, heard(m.n), Array.isArray(m.booze) ? m.booze : []);
       break;
     case 'fire':
     case 'out': {
       const ids = Array.isArray(m.ids) ? m.ids.filter((id) => typeof id === 'string').slice(0, 200) : [];
-      const lit = m.k === 'fire';
-      setFires((f) => ids.forEach((id) => (lit ? (f[id] ??= Date.now()) : delete f[id])));
+      const n = heard(m.n);
+      learn(ids.map((id) => [`fire:${id}`, n, m.k === 'fire' ? 1 : 0]));
       break;
     }
     case 'dry':
-      useRealism.setState({ stains: {}, fires: {}, rings: [], cuts: [] });
-      engineHooks.dry?.();
+      dry(heard(m.n));
       break;
     case 'flip':
       useRealism.setState({ rings: [] });

@@ -13,7 +13,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { CARD_H, CARD_W, DIE, TABLE, screenToWorld, seatAngle, type ViewTransform } from '../view';
+import { CARD_H, CARD_W, DIE, TABLE, screenToWorld, type ViewTransform } from '../view';
 import { cardName, useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
@@ -31,8 +31,8 @@ import { GONE_MS } from './flip';
 import { GROUND, Shards } from './shards';
 import { play, wakeSound, type Noise } from './sound';
 import {
-  HELD, MOVING, RESTING, TAB, addRing, aimItems, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, place, props, removeProps, sendProps, sendBlast, sendPuff, stain, useRealism, wipeRings,
-  type Fling, type PropRec, type Shot,
+  HELD, MOVING, RESTING, TAB, addRing, aimItems, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, place, props, removeProps, sendProps, sendBlast, sendPuff, stain, takeWaiting, useRealism, wipeRings,
+  type Fling, type PropRec, type Shot, type Spills,
   fireproof,
 } from './sync';
 
@@ -89,6 +89,8 @@ interface Prop {
   nudges: number;
   slosh: { x: number; y: number; vx: number; vy: number; lastV: THREE.Vector3 };
   pourDebt: number;
+  /** Not mine: how full it was when I last let any out of it here. */
+  seenFill: number;
   /** When somebody last took a hit from it (or flicked it). */
   hitAt: number;
   /** When its drink was last stirred up, if it's a fizzy one. */
@@ -205,6 +207,13 @@ const REBOUND = 0.8;
 const KEEP = 0.85;
 /** How much further it goes than it's pulled. */
 const REACHES = 3.5;
+
+function hoop(dashed: boolean): THREE.BufferGeometry {
+  const g = new THREE.RingGeometry(0.93, 1.07, 80);
+  // Six corners to each of the eighty bits of it: leave out some of every eight.
+  if (dashed) g.setIndex([...g.index!.array].filter((_, i) => Math.floor(i / 6) % 8 < 5));
+  return g;
+}
 
 /** A ball or coin with its ring showing: pull the ring back to shoot it. */
 interface Ringed {
@@ -378,12 +387,12 @@ export class Engine {
     new THREE.PointsMaterial({ sizeAttenuation: false, transparent: true, vertexColors: true, depthWrite: false })
   );
   private readonly mark = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.56, 36), new THREE.MeshBasicMaterial({ color: '#ffe9ad', transparent: true, opacity: 0.9, depthWrite: false }));
-  private readonly ring = new THREE.Mesh(new THREE.RingGeometry(0.93, 1.07, 64), new THREE.MeshBasicMaterial({ color: '#ffe9ad', transparent: true, depthWrite: false, depthTest: false }));
+  private readonly ring = new THREE.Mesh(hoop(false), new THREE.MeshBasicMaterial({ color: '#ffe9ad', transparent: true, depthWrite: false, depthTest: false }));
+  /** Unbroken for a lob; a bounce comes down along the way. */
+  private readonly hoops = { lob: this.ring.geometry, bounce: hoop(true) };
   private ringed: Ringed | null = null;
   /** What shot each takes, until I switch it. */
   private readonly style: { pong: Shot; coin: Shot } = { pong: 'lob', coin: 'bounce' };
-  private readonly caption = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, depthWrite: false }));
-  private readonly captions = new Map<string, THREE.Texture>();
   /** Down on a ring, and not yet a pull or a click. */
   private press: { ringed: Ringed; ev: PointerEvent; at: { x: number; y: number } } | null = null;
   /** My pointer is on the ring itself. */
@@ -476,13 +485,16 @@ export class Engine {
 
     (this.arc.material as THREE.PointsMaterial).map = softDot(0.7);
     this.arc.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ARC * 3), 3));
+    this.arc.geometry.setAttribute('size', new THREE.BufferAttribute(new Float32Array(ARC), 1));
+    // Each dot as big as it says, rather than all the same.
+    (this.arc.material as THREE.PointsMaterial).onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('uniform float size;', 'attribute float size;');
+    };
     this.arc.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(ARC * 4), 4));
     this.arc.frustumCulled = false;
-    this.arc.visible = this.mark.visible = this.ring.visible = this.caption.visible = false;
-    this.caption.center.set(0, 0.5);
-    this.caption.renderOrder = 10;
+    this.arc.visible = this.mark.visible = this.ring.visible = false;
     this.arc.renderOrder = this.mark.renderOrder = this.ring.renderOrder = 9;
-    this.scene.add(this.arc, this.mark, this.ring, this.caption);
+    this.scene.add(this.arc, this.mark, this.ring);
 
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_DROPS * 3), 3));
@@ -524,6 +536,14 @@ export class Engine {
       const e = this.entities.get(id);
       if (e && PROPS[e.rec.kind].puff) this.puff(e);
     };
+    engineHooks.spills = async () => {
+      if (!this.fluid) return null;
+      const from = this.puddles.map((s) => [s.x, s.y, s.proof, s.much, s.spirit].map((v) => Math.round(v * 100) / 100));
+      return { wet: await this.fluid.pack(), from };
+    };
+    engineHooks.spilled = (s) => this.spilled(s);
+    const waiting = takeWaiting();
+    if (waiting) this.spilled(waiting);
     engineHooks.dry = () => {
       this.fluid?.clear();
       this.shards.clear();
@@ -537,7 +557,7 @@ export class Engine {
     const cats = setInterval(this.checkCats, 1000);
     this.cleanup.push(() => clearInterval(cats));
     this.cleanup.push(() => {
-      engineHooks.props = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.dry = engineHooks.fling = engineHooks.flip = engineHooks.blast = undefined;
+      engineHooks.props = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.dry = engineHooks.fling = engineHooks.flip = engineHooks.blast = engineHooks.spills = engineHooks.spilled = undefined;
     });
     this.cleanup.push(useRealism.subscribe((s, was) => {
       if (s.cuts !== was.cuts) {
@@ -686,7 +706,7 @@ export class Engine {
         post: { p: new THREE.Vector3(...rec.p), for: 0 },
         rolling: false, nudges: 0, spun: Math.hypot(...rec.v) > 5,
         slosh: { x: 0, y: 0, vx: 0, vy: 0, lastV: new THREE.Vector3() },
-        pourDebt: 0, hitAt: -Infinity, fizzAt: performance.now(), lit: false, soundAt: 0, stood: null, battedAt: -Infinity,
+        pourDebt: 0, seenFill: rec.fill, hitAt: -Infinity, fizzAt: performance.now(), lit: false, soundAt: 0, stood: null, battedAt: -Infinity,
         whim: model.cat ? { mode: 'idle', until: performance.now() + 1500, since: performance.now(), yaw: 0, x: 0, y: 0, then: SIT, prey: null, bats: 0, batAt: 0, calmAt: 0, puddle: null, soberAt: performance.now() } : null,
         shownP: new THREE.Vector3(...rec.p), shownQ: new THREE.Quaternion(...rec.q),
       };
@@ -1400,7 +1420,6 @@ export class Engine {
     this.landDrops(now);
     this.showAim();
     this.showRing();
-    this.showCaption();
   }
 
   private velocity(e: Prop): [number, number, number] {
@@ -1500,21 +1519,31 @@ export class Engine {
       if (left) this.busyUntil = Math.max(this.busyUntil, now + 100);
     }
 
-    if (fill <= 0) return;
+    // Somebody else's goes by their count: what's gone from it since I last
+    // looked came out, if it's tipped (and was drunk, if it isn't).
+    const mine = this.mine(e);
+    const owed = mine ? 0 : Math.max(0, e.seenFill - fill);
+    if (mine || up > 0.97 || owed < 0.004) e.seenFill = mine || up > 0.97 || fill > e.seenFill ? fill : e.seenFill;
+    if (mine ? fill <= 0 : owed < 0.004 || up > 0.97) return;
     // The lowest point of the rim. Liquid above it has nowhere to stay.
     const down = new THREE.Vector3(0, 0, -1).addScaledVector(axis, up);
     if (down.lengthSq() < 1e-6) return;
     down.normalize();
     const lip = new THREE.Vector3().copy(e.shownP).addScaledVector(axis, vessel.zLip).addScaledVector(down, vessel.lipR);
     const over = level(UP) + Math.hypot(s.x, s.y) * vessel.lipR * 0.6 - lip.z;
-    if (over <= 0.02 || up > 0.97) return;
-
-    const rate = Math.min(1, over * 1.4) * vessel.flow;
-    const out = Math.min(fill, rate * dt);
-    e.rec = { ...e.rec, fill: fill - out < 0.004 ? 0 : fill - out };
-    props.set(e.rec.id, e.rec);
+    let out: number;
+    if (mine) {
+      if (over <= 0.02 || up > 0.97) return;
+      out = Math.min(fill, Math.min(1, over * 1.4) * vessel.flow * dt);
+      e.rec = { ...e.rec, fill: fill - out < 0.004 ? 0 : fill - out };
+      props.set(e.rec.id, e.rec);
+    } else {
+      // Evenly, over the time until I hear more.
+      out = Math.min(owed, Math.max(owed * dt * 9, 0.1 * vessel.flow * dt));
+      e.seenFill -= out;
+    }
     this.busyUntil = now + 400;
-    if (this.mine(e)) this.spilledUntil = now + 8000;
+    if (mine) this.spilledUntil = now + 8000;
 
     e.pourDebt += out * vessel.volume;
     const each = 520;
@@ -1525,12 +1554,23 @@ export class Engine {
       const j = () => (Math.random() - 0.5) * 0.34;
       this.drops.push({
         p: lip.clone().add(tmpV.set(j(), j(), j())),
-        v: v.clone().multiplyScalar(0.8).addScaledVector(axis, 2 + over * 2.5 * Math.max(0.2, lying)).add(tmpV.set(j() * 5, j() * 5, j() * 3)),
+        v: v.clone().multiplyScalar(0.8).addScaledVector(axis, 2 + Math.max(0, over) * 2.5 * Math.max(0.2, lying)).add(tmpV.set(j() * 5, j() * 5, j() * 3)),
         amount: each, absorb, mine: this.mine(e), proof: PROPS[e.rec.kind].proof ?? 0,
         spirit: PROPS[e.rec.kind].spirit ?? 0, lit: !!useRealism.getState().fires[e.rec.id],
         fizz: !!(LIQUIDS[PROPS[e.rec.kind].liquid!] as Liquid).fizz,
       });
     }
+  }
+
+  /** I wasn't looking: this is what's on the table, says someone who was. */
+  private spilled({ wet, from }: Spills): void {
+    this.drops = [];
+    for (const e of this.entities.values()) e.seenFill = e.rec.fill;
+    if (!this.fluid) return;
+    this.fluid.unpack(wet);
+    this.puddles = from.slice(0, 60).filter((s) => Array.isArray(s) && s.length === 5 && s.every((v) => Number.isFinite(v)))
+      .map(([x, y, proof, much, spirit]) => ({ x, y, proof, much, spirit, lit: 0, spots: [], fizzAt: -Infinity }));
+    this.wake();
   }
 
   private landDrops(now: number): void {
@@ -2858,41 +2898,65 @@ export class Engine {
     this.spinOff(e.body, out, edge ? 25 : 5 + Math.random() * 11);
   }
 
-  /** Where it'll go if I let go now, as far as the table has a say in it.
-   * Whether there's a cup in the way is for me to judge. */
-  private showAim(): void {
-    const h = this.hold;
-    const v = h?.sling && this.shot(h, h.sling);
-    this.arc.visible = this.mark.visible = !!v;
-    if (!h?.sling || !v) return;
+  /** Where it'll go if I let go now, as far as the table has a say in it: a
+   * point for every so often, and which of them comes after the bounce. */
+  private path(h: Hold, s: Sling): { pts: THREE.Vector3[]; bounce: number; down: THREE.Vector3 | null } | null {
+    const v = this.shot(h, s);
+    if (!v) return null;
     const { body, model } = h.prop;
-    const b = body.translation();
-    const p = new THREE.Vector3(b.x, b.y, b.z);
-    const at = this.arc.geometry.attributes.position as THREE.BufferAttribute;
-    const color = this.arc.geometry.attributes.color as THREE.BufferAttribute;
-    (this.arc.material as THREE.PointsMaterial).size = THREE.MathUtils.clamp(this.view.k * 34, 7, 16) * this.r.getPixelRatio();
+    const p = new THREE.Vector3().copy(body.translation() as THREE.Vector3);
     const slow = 1 / (1 + STEP * body.linearDamping());
-    const banked = h.sling.how === 'bounce';
-    let n = 0;
-    let bounced = false;
-    for (let i = 1; i < 400 && n < ARC; i++) {
+    const pts: THREE.Vector3[] = [];
+    let bounce = Infinity;
+    let down: THREE.Vector3 | null = null;
+    for (let i = 1; i < 400 && pts.length < ARC; i++) {
       v.z -= GRAVITY * STEP;
       v.multiplyScalar(slow);
       p.addScaledVector(v, STEP);
       if (p.z < model.half && v.z < 0) {
-        if (!bounced) this.mark.position.set(p.x, p.y, 0.04);
-        if (bounced || !banked || !this.overTable(p)) break;
-        bounced = true;
+        down ??= p.clone();
+        if (bounce < Infinity || s.how === 'lob' || !this.overTable(p)) break;
+        bounce = pts.length;
         p.z = model.half;
         v.set(v.x * KEEP, v.y * KEEP, -v.z * REBOUND);
       }
-      if (i % 4) continue;
-      at.setXYZ(n, p.x, p.y, p.z);
-      color.setXYZW(n, 1, 0.93, 0.72, bounced ? 0.7 : 1);
-      n++;
+      if (i % 4 === 0) pts.push(p.clone());
     }
-    this.arc.geometry.setDrawRange(0, n);
-    at.needsUpdate = color.needsUpdate = true;
+    return { pts, bounce, down };
+  }
+
+  /** Whether there's a cup in the way is for me to judge. So, with a ball, is
+   * most of where it comes down: that always does just as it's shown, and
+   * there'd be nothing to it. A coin has luck to reckon with as it is. */
+  private showAim(): void {
+    const h = this.hold;
+    const path = h?.sling && this.path(h, h.sling);
+    this.arc.visible = this.mark.visible = !!path;
+    if (!h?.sling || !path) return;
+    const { pts, bounce, down } = path;
+    const ball = !!h.prop.model.ball;
+    const banked = h.sling.how === 'bounce';
+    let end = pts.length;
+    if (ball) {
+      let top = 0;
+      while (top < pts.length - 1 && pts[top + 1].z > pts[top].z) top++;
+      end = Math.min(end, banked ? bounce + 5 : top + 4);
+    }
+    this.mark.visible = !!down && (banked || !ball);
+    if (down) this.mark.position.set(down.x, down.y, 0.04);
+    const at = this.arc.geometry.attributes.position as THREE.BufferAttribute;
+    const color = this.arc.geometry.attributes.color as THREE.BufferAttribute;
+    const size = this.arc.geometry.attributes.size as THREE.BufferAttribute;
+    const dot = THREE.MathUtils.clamp(this.view.k * 34, 7, 16) * this.r.getPixelRatio();
+    for (let i = 0; i < end; i++) {
+      const p = pts[i];
+      at.setXYZ(i, p.x, p.y, p.z);
+      color.setXYZW(i, 1, 0.93, 0.72, (ball ? Math.min(1, (end - i) / 4) : 1) * (i >= bounce ? 0.8 : 1));
+      // Nearer my eye the higher it is, and rather more so than it would be.
+      size.setX(i, dot * THREE.MathUtils.clamp(0.45 + p.z / 8, 0.45, 2.6));
+    }
+    this.arc.geometry.setDrawRange(0, end);
+    at.needsUpdate = color.needsUpdate = size.needsUpdate = true;
   }
 
   /** From where to where the ring around a ball or coin can be taken hold of:
@@ -2950,6 +3014,7 @@ export class Engine {
     this.ring.visible = !!p;
     if (!p) return;
     const [from, to] = this.ringBand();
+    this.ring.geometry = this.hoops[this.styleOf(this.ringed!.ball ? 'pong' : 'coin')];
     this.ring.position.copy(p);
     this.ring.scale.setScalar((from + to) / 2);
     (this.ring.material as THREE.MeshBasicMaterial).opacity = this.onRing ? 0.95 : 0.5;
@@ -2964,41 +3029,6 @@ export class Engine {
     this.style[kind] = how;
     useRealism.setState((s) => (s.aim[kind] ? { aim: { ...s.aim, [kind]: how } } : s));
     this.wake();
-  }
-
-  /** Which it is, in so many words, beside the ring or what's being pulled. */
-  private showCaption(): void {
-    const sling = this.hold?.sling;
-    const on = sling ? this.hold!.prop.shownP : this.ring.visible ? this.ring.position : null;
-    this.caption.visible = !!on;
-    if (!on) return;
-    const text = sling ? sling.how : `⇄ ${this.styleOf(this.ringed!.ball ? 'pong' : 'coin')}`;
-    let map = this.captions.get(text);
-    if (!map) {
-      const c = document.createElement('canvas');
-      [c.width, c.height] = [320, 80];
-      const g = c.getContext('2d')!;
-      g.font = '600 46px Georgia, serif';
-      g.textBaseline = 'middle';
-      g.lineJoin = 'round';
-      g.lineWidth = 12;
-      g.strokeStyle = 'rgba(0, 0, 0, 0.75)';
-      g.strokeText(text, 10, 42);
-      g.fillStyle = '#ffe9ad';
-      g.fillText(text, 10, 42);
-      map = new THREE.CanvasTexture(c);
-      map.colorSpace = THREE.SRGBColorSpace;
-      this.captions.set(text, map);
-    }
-    if (this.caption.material.map !== map) {
-      this.caption.material.map = map;
-      this.caption.material.needsUpdate = true;
-    }
-    const px = 1 / (this.view.k * 100);
-    const a = (seatAngle(useGame.getState().session?.seat) * Math.PI) / 180;
-    const off = this.ringBand()[1] + 4 * px;
-    this.caption.position.set(on.x + Math.cos(a) * off, on.y - Math.sin(a) * off, on.z);
-    this.caption.scale.set(104 * px, 26 * px, 1);
   }
 
   private overTable(p: { x: number; y: number }): boolean {
@@ -3287,7 +3317,8 @@ export class Engine {
     on('pointerup', up);
     on('pointercancel', up);
     on('lostpointercapture', up);
-    on('wheel', (e) => {
+    // Wherever the pointer has got to: pulling back may take it over my hand.
+    const wheel = (e: WheelEvent) => {
       if (!this.hold) return;
       mine(e);
       const { sling } = this.hold;
@@ -3295,7 +3326,9 @@ export class Engine {
       else if (this.hold.prop.model.ball || this.hold.prop.model.worm) this.hold.raise = THREE.MathUtils.clamp(this.hold.raise - e.deltaY * 0.02, 1, 14);
       else this.hold.tilt = THREE.MathUtils.clamp(this.hold.tilt + e.deltaY * 0.004, -2.6, 2.6);
       this.wake();
-    });
+    };
+    window.addEventListener('wheel', wheel, { capture: true, passive: false });
+    this.cleanup.push(() => window.removeEventListener('wheel', wheel, { capture: true }));
     on('contextmenu', (e) => {
       if (inMenu(e)) return;
       if (this.hold) return mine(e);

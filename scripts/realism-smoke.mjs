@@ -577,10 +577,12 @@ check('…until it has burned off, and the glass is still there', await until(as
         const e = window.__engine;
         const c = e.entities.get(id);
         const rim = c.shownP.z + c.model.vessel.zLip;
-        const p = e.arc.geometry.attributes.position;
+        // All of it: what's drawn stops short, so as to leave me something to judge.
+        const { pts } = (e.hold?.sling && e.path(e.hold, e.hold.sling)) ?? { pts: [] };
         let miss = Infinity;
-        for (let i = 1; e.arc.visible && i < e.arc.geometry.drawRange.count; i++) {
-          if (p.getZ(i - 1) >= rim && p.getZ(i) < rim) miss = Math.hypot((p.getX(i) + p.getX(i - 1)) / 2 - c.shownP.x, (p.getY(i) + p.getY(i - 1)) / 2 - c.shownP.y);
+        for (let i = 1; i < pts.length; i++) {
+          const [a, b] = [pts[i - 1], pts[i]];
+          if (a.z >= rim && b.z < rim) miss = Math.hypot((a.x + b.x) / 2 - c.shownP.x, (a.y + b.y) / 2 - c.shownP.y);
         }
         return miss;
       }, target);

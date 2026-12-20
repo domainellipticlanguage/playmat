@@ -475,6 +475,46 @@ export class Fluid {
   }
 
   /** Told when there's none left. */
+  /** All of it, for somebody else's screen: six bytes for each wet spot, being
+   * where, how deep, and its color. */
+  async pack(): Promise<string> {
+    if (!this.mesh.visible) return '';
+    const n = this.probe.width;
+    const before = this.r.getRenderTarget();
+    this.shared.depth.value = this.depth[0].texture;
+    this.pass(this.probeMat, this.probe);
+    this.r.setRenderTarget(before);
+    const px = new Uint8Array(n * n * 4);
+    await this.r.readRenderTargetPixelsAsync(this.probe, 0, 0, n, n, px);
+    let out = '';
+    for (let i = 0; i < n * n; i++) {
+      if (px[i * 4] > 8) out += String.fromCharCode(i >> 8, i & 255, px[i * 4], px[i * 4 + 1], px[i * 4 + 2], px[i * 4 + 3]);
+    }
+    return btoa(out);
+  }
+
+  /** In place of whatever's here. */
+  unpack(packed: string): void {
+    this.clear();
+    const n = this.probe.width;
+    const cell = TABLE / n;
+    let raw = '';
+    try {
+      raw = atob(packed);
+    } catch {
+      return;
+    }
+    for (let i = 0; i + 5 < raw.length && i < n * n * 6; i += 6) {
+      const b = [0, 1, 2, 3, 4, 5].map((k) => raw.charCodeAt(i + k));
+      const at = b[0] * 256 + b[1];
+      if (at >= n * n) continue;
+      this.queue.push({
+        x: ((at % n) + 0.5) * cell, y: (Math.floor(at / n) + 0.5) * cell, vx: 0, vy: 0, amount: ((b[2] / 255) * 2) * cell * cell,
+        absorb: [b[3], b[4], b[5]].map((c) => -Math.log(Math.max(1, c) / 255)) as [number, number, number],
+      });
+    }
+  }
+
   onClear?: () => void;
 
   clear(): void {
