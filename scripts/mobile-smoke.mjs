@@ -124,7 +124,7 @@ try {
   };
   const menuFits = async (sel) => {
     const b = await page.locator(sel).boundingBox();
-    const row = await page.locator(`${sel} > div:not(.sep)`).first().boundingBox();
+    const row = await page.locator(`${sel} > div:not(.sep, .head)`).first().boundingBox();
     return !!b && b.x >= 0 && b.y >= 0 && b.x + b.width <= vp.width && b.y + b.height <= vp.height + 1 && row.height >= 44;
   };
   const away = async () => {
@@ -172,13 +172,23 @@ try {
   await page.getByRole('button', { name: /More/ }).tap();
   await page.locator('.ctx-menu .item', { hasText: 'Realistic mode' }).tap();
   await page.getByRole('button', { name: /🍺/ }).tap({ timeout: 15_000 });
-  await page.locator('.ctx-menu .item', { hasText: /^Drinks/ }).tap();
-  const drinks = page.locator('.ctx-menu .item:not(.back)');
-  await drinks.nth(0).tap();
-  await drinks.last().tap();
-  check('the drinks menu scrolls, and stays for another', (await page.locator('.ctx-menu .back').count()) === 1 && (await menuFits('.ctx-menu')));
+  const things = page.locator('.ctx-menu .cell');
+  check('everything is on one page, under headings', (await things.count()) > 25 && (await page.locator('.ctx-menu .has-sub').count()) === 0 && (await page.locator('.ctx-menu .head').count()) === 6);
+  check('…two abreast, with nothing cut off', await page.evaluate(() => {
+    const cells = [...document.querySelectorAll('.ctx-menu .cell')];
+    const menu = document.querySelector('.ctx-menu');
+    return new Set(cells.map((c) => Math.round(c.getBoundingClientRect().x))).size === 2 && menu.scrollWidth <= menu.clientWidth && cells.every((c) => c.scrollWidth <= c.clientWidth);
+  }));
+  await shot('menu-realism');
+  await things.nth(0).tap();
+  await page.locator('.ctx-menu .cell', { hasText: 'Napkin' }).tap();
+  check('it scrolls, and stays for another', (await things.count()) > 25 && (await menuFits('.ctx-menu')));
+  check('…under the heading it belongs to', await page.evaluate(() => {
+    const top = document.querySelector('.ctx-menu').getBoundingClientRect().top;
+    return [...document.querySelectorAll('.ctx-menu .head')].some((h) => Math.abs(h.getBoundingClientRect().top - top) < 12);
+  }));
   await page.waitForTimeout(1500);
-  await shot('menu-drinks');
+  await shot('menu-realism-scrolled');
   await away();
 
   // ---- Beer pong by finger: hold the ball for its menu, then pull back ----

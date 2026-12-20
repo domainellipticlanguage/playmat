@@ -44,6 +44,10 @@ export interface CtxMenuItem {
   label: string;
   action?: () => void;
   sep?: boolean;
+  /** A heading over the ones that follow. A menu with any is laid out flat, in columns. */
+  head?: boolean;
+  /** In such a menu: one of several side by side, not a row to itself. */
+  cell?: boolean;
   /** Stay open after a click, for things you'd do several times running. */
   keepOpen?: boolean;
   /** Submenu (one level deep): a flyout, Archidekt-style, or on a phone the next page of the sheet. */

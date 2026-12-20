@@ -1041,6 +1041,28 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
    pointer can cross the seam without the submenu closing. */
 .ctx-menu .sub { display: none; position: absolute; left: calc(100% - 6px); top: -5px; }
 .ctx-menu .item.has-sub:hover > .sub { display: block; }
+/* Everything on one page: things in columns, under headings that stay put. */
+.ctx-menu.flat {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  box-sizing: border-box;
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ctx-menu.flat > :not(.cell) { grid-column: 1 / -1; }
+.ctx-menu .head {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  padding: 8px 12px 3px;
+  background: var(--panel);
+  color: var(--ink-dim);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: default;
+}
 
 /* Under a finger (SHEET in touchMenus.ts is the same query), every menu is a
    sheet along the bottom. Crucible styles its card menu inline, hence the
@@ -1085,6 +1107,9 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
   .ctx-menu .item:hover, .mtg-card-menu > div { background: transparent !important; }
   .ctx-menu .item:active, .mtg-card-menu > div:active { background: #333 !important; }
   .ctx-menu .sub-arrow { font-size: 15px; }
+  .ctx-menu.flat { grid-template-columns: 1fr 1fr; align-content: start; max-width: 520px; max-height: 75vh; max-height: 75dvh; }
+  .ctx-menu.flat .item { padding: 6px 8px !important; line-height: 1.2; }
+  .ctx-menu .head { top: -8px; padding: 10px 8px 5px; background: #1b1b1b; font-size: 13px; }
   .ctx-menu .back {
     position: sticky;
     top: -8px;

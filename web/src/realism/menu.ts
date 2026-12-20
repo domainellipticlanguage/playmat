@@ -86,20 +86,24 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
   ];
 }
 
+/** All on one page, under a heading, rather than a submenu each. */
+const section = (label: string, items: CtxMenuItem[]): CtxMenuItem[] => [{ head: true, label }, ...items.map((i) => ({ ...i, cell: true }))];
+
 /** The topbar's snack menu. */
 export function snackItems(): CtxMenuItem[] {
   if (!running()) return [];
   const { fires } = useRealism.getState();
   const muted = useGame.getState().prefs.muteRealism;
   return [
-    { label: 'Drinks', children: put('drink') },
-    { label: 'Soft drinks', children: put('drink', undefined, true) },
-    { label: 'Snacks', children: put('food') },
-    { label: 'Smokeables', children: put('smoke') },
-    { label: 'Miscellaneous', children: [...put('pet'), ...put('gear'), ...put('tool'), rackItem()] },
-    { sep: true, label: '' },
+    // Can't wait for anyone to scroll.
     ...(Object.keys(fires).length ? [{ label: '🧯 Put out the fire', action: () => douse(Object.keys(useRealism.getState().fires)) }] : []),
     ...(buzzed() ? [{ label: '☕ Sober up (me)', action: soberUp }] : []),
+    ...section('Drinks', put('drink')),
+    ...section('Soft drinks', put('drink', undefined, true)),
+    ...section('Snacks', put('food')),
+    ...section('Smokeables', put('smoke')),
+    ...section('Miscellaneous', [...put('pet'), ...put('gear'), ...put('tool'), rackItem()]),
+    { head: true, label: 'The table' },
     { label: 'Mop up, sand the table, fix the cards', action: () => {
       dryEverything();
       actions.retrieveStrays(onFloor);

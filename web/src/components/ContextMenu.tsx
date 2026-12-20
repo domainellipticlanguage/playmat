@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { installTouchMenus, isSheet } from '../touchMenus';
 import { useUI, type CtxMenuItem } from '../uiStore';
 
@@ -10,6 +10,16 @@ export function ContextMenuHost() {
   const [inside, setInside] = useState<{ menu: typeof menu; item: CtxMenuItem } | null>(null);
 
   useEffect(installTouchMenus, []);
+
+  // Menus with headings are too big to guess at: measure, and keep it on screen.
+  const box = useRef<HTMLDivElement>(null);
+  const flat = !!menu?.items.some((i) => i.head);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || !menu || !flat) return;
+    el.style.left = `${Math.max(4, Math.min(menu.x, window.innerWidth - el.offsetWidth - 8))}px`;
+    el.style.top = `${Math.max(4, Math.min(menu.y, window.innerHeight - el.offsetHeight - 8))}px`;
+  }, [menu, flat]);
 
   useEffect(() => {
     if (!menu) return;
@@ -38,7 +48,7 @@ export function ContextMenuHost() {
       <>
         <div className="ctx-backdrop" onClick={close} />
         {/* Keyed, so that each page starts at its top. */}
-        <div key={sub?.label ?? ''} className={`ctx-menu${sub ? '' : ' sheet-in'}`}>
+        <div key={sub?.label ?? ''} className={`ctx-menu${sub ? '' : ' sheet-in'}${flat && !sub ? ' flat' : ''}`}>
           {sub && (
             <div className="item back" onClick={() => setInside(null)}>
               <span className="sub-arrow">◂</span>
@@ -48,10 +58,12 @@ export function ContextMenuHost() {
           {(sub?.children ?? menu.items).map((item, i) =>
             item.sep ? (
               <div key={i} className="sep" />
+            ) : item.head ? (
+              <div key={i} className="head">{item.label}</div>
             ) : (
               <div
                 key={i}
-                className={`item${item.children ? ' has-sub' : ''}`}
+                className={`item${item.children ? ' has-sub' : ''}${item.cell ? ' cell' : ''}`}
                 onClick={item.children ? () => setInside({ menu, item }) : pick(item)}
               >
                 {item.label}
@@ -73,11 +85,13 @@ export function ContextMenuHost() {
     ...(x > window.innerWidth - 480 && { left: 'auto', right: 'calc(100% - 6px)' }),
   };
   return (
-    <div className="ctx-menu fade-pop" style={{ left: x, top: y }}>
+    <div ref={box} className={`ctx-menu fade-pop${flat ? ' flat' : ''}`} style={{ left: x, top: y }}>
       {menu.items.map((item, i) => (
         <Fragment key={i}>
           {item.sep ? (
             <div className="sep" />
+          ) : item.head ? (
+            <div className="head">{item.label}</div>
           ) : item.children ? (
             // Flyout submenu, opened by CSS :hover on the parent row.
             <div className="item has-sub">
@@ -92,7 +106,7 @@ export function ContextMenuHost() {
               </div>
             </div>
           ) : (
-            <div className="item" onClick={pick(item)}>
+            <div className={`item${item.cell ? ' cell' : ''}`} onClick={pick(item)}>
               {item.label}
             </div>
           )}
