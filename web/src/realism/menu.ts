@@ -48,7 +48,7 @@ export function tableCoin(): void {
 
 const put = (group: string, at?: Spot, soft = false): CtxMenuItem[] =>
   Object.entries(PROPS)
-    .filter(([, p]) => p.group === group && !!p.soft === soft)
+    .filter(([, p]) => p.group === group && !!p.soft === soft && !p.shelved)
     .map(([kind, p]) => ({ label: p.label, keepOpen: true, action: () => spawn(kind, at ? inside(at) : nearMiddle()) }));
 
 /** Six cups in a triangle, pointing at whoever put them there, with a splash in
