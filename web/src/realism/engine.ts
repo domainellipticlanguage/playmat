@@ -13,7 +13,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { CARD_H, CARD_W, DIE, TABLE, screenToWorld, type ViewTransform } from '../view';
+import { CARD_H, CARD_W, DIE, TABLE, screenToWorld, seatAngle, type ViewTransform } from '../view';
 import { cardName, useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
@@ -380,6 +380,12 @@ export class Engine {
   private readonly mark = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.56, 36), new THREE.MeshBasicMaterial({ color: '#ffe9ad', transparent: true, opacity: 0.9, depthWrite: false }));
   private readonly ring = new THREE.Mesh(new THREE.RingGeometry(0.93, 1.07, 64), new THREE.MeshBasicMaterial({ color: '#ffe9ad', transparent: true, depthWrite: false, depthTest: false }));
   private ringed: Ringed | null = null;
+  /** What shot each takes, until I switch it. */
+  private readonly style: { pong: Shot; coin: Shot } = { pong: 'lob', coin: 'bounce' };
+  private readonly caption = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, depthWrite: false }));
+  private readonly captions = new Map<string, THREE.Texture>();
+  /** Down on a ring, and not yet a pull or a click. */
+  private press: { ringed: Ringed; ev: PointerEvent; at: { x: number; y: number } } | null = null;
   /** My pointer is on the ring itself. */
   private onRing = false;
   /** Fingers need more to aim at. */
@@ -472,9 +478,11 @@ export class Engine {
     this.arc.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ARC * 3), 3));
     this.arc.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(ARC * 4), 4));
     this.arc.frustumCulled = false;
-    this.arc.visible = this.mark.visible = this.ring.visible = false;
+    this.arc.visible = this.mark.visible = this.ring.visible = this.caption.visible = false;
+    this.caption.center.set(0, 0.5);
+    this.caption.renderOrder = 10;
     this.arc.renderOrder = this.mark.renderOrder = this.ring.renderOrder = 9;
-    this.scene.add(this.arc, this.mark, this.ring);
+    this.scene.add(this.arc, this.mark, this.ring, this.caption);
 
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_DROPS * 3), 3));
@@ -1392,6 +1400,7 @@ export class Engine {
     this.landDrops(now);
     this.showAim();
     this.showRing();
+    this.showCaption();
   }
 
   private velocity(e: Prop): [number, number, number] {
@@ -2789,6 +2798,7 @@ export class Engine {
     if (s.past < 0.12) return;
     s.how = lob ? 'bounce' : 'lob';
     s.past = 0;
+    if (this.hold) this.setStyle(this.hold.prop.model.ball ? 'pong' : 'coin', s.how);
     if (lob) s.hop = 18;
     else s.loft = 0.35;
   }
@@ -2893,9 +2903,13 @@ export class Engine {
     return [from, from + Math.max(0.36, (this.finger ? 24 : 13) * px)];
   }
 
-  /** Where it is, if it's lying about to be shot. */
+  /** Where it is, if it's there to be shot. */
   private ringSpot({ ball, coin }: Ringed): THREE.Vector3 | null {
-    if (ball) return this.entities.get(ball.rec.id) === ball && ball.rec.state === RESTING && !this.glassAround(ball.shownP, ball) ? ball.shownP : null;
+    if (ball) {
+      // Rolling or bouncing will do: they go on for ages.
+      const there = this.entities.get(ball.rec.id) === ball && ball.rec.state !== HELD;
+      return there && !this.glassAround(ball.shownP, ball) ? ball.shownP : null;
+    }
     const d = this.dice.get(coin!);
     return d && !d.cup && !d.lifted ? d.p : null;
   }
@@ -2939,6 +2953,52 @@ export class Engine {
     this.ring.position.copy(p);
     this.ring.scale.setScalar((from + to) / 2);
     (this.ring.material as THREE.MeshBasicMaterial).opacity = this.onRing ? 0.95 : 0.5;
+  }
+
+  /** The shot it'll take: what the menu says, or else what it did last. */
+  private styleOf(kind: 'pong' | 'coin'): Shot {
+    return useRealism.getState().aim[kind] ?? this.style[kind];
+  }
+
+  private setStyle(kind: 'pong' | 'coin', how: Shot): void {
+    this.style[kind] = how;
+    useRealism.setState((s) => (s.aim[kind] ? { aim: { ...s.aim, [kind]: how } } : s));
+    this.wake();
+  }
+
+  /** Which it is, in so many words, beside the ring or what's being pulled. */
+  private showCaption(): void {
+    const sling = this.hold?.sling;
+    const on = sling ? this.hold!.prop.shownP : this.ring.visible ? this.ring.position : null;
+    this.caption.visible = !!on;
+    if (!on) return;
+    const text = sling ? sling.how : `⇄ ${this.styleOf(this.ringed!.ball ? 'pong' : 'coin')}`;
+    let map = this.captions.get(text);
+    if (!map) {
+      const c = document.createElement('canvas');
+      [c.width, c.height] = [320, 80];
+      const g = c.getContext('2d')!;
+      g.font = '600 46px Georgia, serif';
+      g.textBaseline = 'middle';
+      g.lineJoin = 'round';
+      g.lineWidth = 12;
+      g.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+      g.strokeText(text, 10, 42);
+      g.fillStyle = '#ffe9ad';
+      g.fillText(text, 10, 42);
+      map = new THREE.CanvasTexture(c);
+      map.colorSpace = THREE.SRGBColorSpace;
+      this.captions.set(text, map);
+    }
+    if (this.caption.material.map !== map) {
+      this.caption.material.map = map;
+      this.caption.material.needsUpdate = true;
+    }
+    const px = 1 / (this.view.k * 100);
+    const a = (seatAngle(useGame.getState().session?.seat) * Math.PI) / 180;
+    const off = this.ringBand()[1] + 4 * px;
+    this.caption.position.set(on.x + Math.cos(a) * off, on.y - Math.sin(a) * off, on.z);
+    this.caption.scale.set(104 * px, 26 * px, 1);
   }
 
   private overTable(p: { x: number; y: number }): boolean {
@@ -3155,9 +3215,14 @@ export class Engine {
     };
     const inMenu = (e: Event) => !!(e.target as HTMLElement).closest?.('.mtg-card-menu, .ctx-menu');
 
+    const grabCoin = (guid: string, e: PointerEvent, at: { x: number; y: number }) => {
+      this.setRolling(guid);
+      const prop = [...this.entities.values()].find((o) => dieOf(o.rec.id) === guid);
+      if (prop) this.grab(prop, prop.shownP.clone(), e, at, this.styleOf('coin'));
+    };
     on('pointerdown', (e) => {
       wakeSound();
-      if (this.hold) return mine(e);
+      if (this.hold || this.press) return mine(e);
       if (inMenu(e) || e.button !== 0 || e.altKey || host.classList.contains('space-pan')) return;
       const at = local(e);
       const { aim } = useRealism.getState();
@@ -3167,23 +3232,31 @@ export class Engine {
       const pull = ring?.on && showing ? ring.ringed : null;
       // A finger doesn't hover: a tap brings the ring up.
       this.setRing(ring);
-      const pulled = pull?.coin ? this.dice.get(pull.coin) : undefined;
-      const coin = pulled ? { guid: pull!.coin!, die: pulled } : !pull && (e.shiftKey || aim.coin) ? this.coinAt(at) : null;
-      const hit = coin ? null : pull?.ball ? { prop: pull.ball, point: pull.ball.shownP.clone() } : this.pick(at);
-      if (!hit && !coin) return;
+      const coin = !pull && (e.shiftKey || aim.coin) ? this.coinAt(at) : null;
+      const hit = coin || pull ? null : this.pick(at);
+      if (!hit && !coin && !pull) return;
       mine(e);
       closeCardMenus();
       useUI.getState().openCtxMenu(null);
       useUI.getState().setHover(null);
       host.setPointerCapture(e.pointerId);
-      if (coin) {
-        this.setRolling(coin.guid);
-        const prop = [...this.entities.values()].find((o) => dieOf(o.rec.id) === coin.guid);
-        if (prop) this.grab(prop, prop.shownP.clone(), e, at, aim.coin ?? 'bounce');
-      } else if (hit) this.grab(hit.prop, hit.point, e, at, hit.prop.model.ball && (pull || e.shiftKey || aim.pong) ? aim.pong ?? 'lob' : undefined);
+      if (pull) this.press = { ringed: pull, ev: e, at };
+      else if (coin) grabCoin(coin.guid, e, at);
+      else if (hit) this.grab(hit.prop, hit.point, e, at, hit.prop.model.ball && (e.shiftKey || aim.pong) ? this.styleOf('pong') : undefined);
     });
     on('pointermove', (e) => {
       const at = local(e);
+      const { press } = this;
+      if (press) {
+        if (press.ev.pointerId !== e.pointerId || Math.hypot(at.x - press.at.x, at.y - press.at.y) < 6) return;
+        this.press = null;
+        const { ball, coin } = press.ringed;
+        // It may have gone, or been taken, since.
+        if (!this.ringSpot(press.ringed)) return;
+        if (ball) this.grab(ball, ball.shownP.clone(), press.ev, press.at, this.styleOf('pong'));
+        else grabCoin(coin!, press.ev, press.at);
+        if (this.hold) this.hold.moved = true;
+      }
       const h = this.hold;
       if (h?.pointerId === e.pointerId) {
         h.at = at;
@@ -3200,6 +3273,14 @@ export class Engine {
       if (e.target === host && e.pointerType !== 'touch') this.setRing(null);
     });
     const up = (e: PointerEvent) => {
+      if (this.press?.ev.pointerId === e.pointerId) {
+        const kind = this.press.ringed.ball ? 'pong' : 'coin';
+        this.press = null;
+        if (host.hasPointerCapture(e.pointerId)) host.releasePointerCapture(e.pointerId);
+        // Only clicked: the other sort of shot, then.
+        if (e.type === 'pointerup') this.setStyle(kind, this.styleOf(kind) === 'lob' ? 'bounce' : 'lob');
+        return;
+      }
       // Taken away from me isn't let fly.
       if (this.hold?.pointerId === e.pointerId) this.letGo(true, e.type !== 'pointercancel');
     };

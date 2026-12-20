@@ -654,6 +654,19 @@ check('…until it has burned off, and the glass is still there', await until(as
     const shown = await ann.evaluate(() => window.__engine.ring.visible);
     s = await toScreen(ann, from.x, from.y + (from.band[0] + from.band[1]) * 50);
     await ann.mouse.move(s.x, s.y);
+    // A click switches it, and moves nothing; another switches it back.
+    const styled = () => ann.evaluate((k) => window.__engine.styleOf(k), name === 'ball' ? 'pong' : 'coin');
+    const styles = [await styled()];
+    for (let i = 0; i < 2; i++) {
+      await ann.mouse.down();
+      await ann.mouse.up();
+      await ann.waitForTimeout(250);
+      styles.push(await styled());
+      if (!i) await shot(ann, `ring-${name}`);
+    }
+    const still = await lying();
+    check(`clicking the ring around a ${name} switches between lob and bounce, and leaves it lying`,
+      styles[0] !== styles[1] && styles[0] === styles[2] && Math.hypot(still.x - from.x, still.y - from.y) < 1, [styles, from, still]);
     await ann.mouse.down();
     await ann.mouse.move(s.x, s.y + 60, { steps: 8 });
     await ann.waitForTimeout(400);

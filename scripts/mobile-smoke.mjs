@@ -226,6 +226,10 @@ try {
     const [from, to] = e.ringBand();
     return { up: e.ring.visible, px: ((from + to) / 2) * 100 * e.view.k };
   });
+  await page.touchscreen.tap(lies.x, lies.y + out.px);
+  await page.waitForTimeout(300);
+  await shot('ring-bounce');
+  check('tapping the ring switches it to a bounce', await page.evaluate(() => window.__engine.styleOf('pong')) === 'bounce');
   await touchDrag({ x: lies.x, y: lies.y + out.px }, { x: lies.x, y: lies.y + out.px + 34 });
   await page.waitForTimeout(400);
   check('a tapped ball shows a ring, and pulling that shoots it', out.up && (await ball()).world < lies.world - 250, JSON.stringify([out, lies, await ball()]));
