@@ -4,7 +4,7 @@ import type { CtxMenuItem } from '../uiStore';
 import { newGuid } from '@playmat/shared';
 import * as actions from '../actions';
 import { useGame } from '../store';
-import { TABLE, liveView, screenToWorld, viewRotation } from '../view';
+import { TABLE, liveView, screenToWorld, seatAngle, viewRotation } from '../view';
 import { PROPS } from './catalog';
 import { clearTable, douse, dryEverything, engineHooks, flipTable, newId, place, setMode, spawn, useRealism } from './sync';
 
@@ -51,12 +51,11 @@ const put = (group: string, at?: Spot, soft = false): CtxMenuItem[] =>
     .filter(([, p]) => p.group === group && !!p.soft === soft)
     .map(([kind, p]) => ({ label: p.label, keepOpen: true, action: () => spawn(kind, at ? inside(at) : nearMiddle()) }));
 
-/** Six cups in a triangle, pointing at the middle of the table, with a splash
- * in each. */
+/** Six cups in a triangle, pointing at whoever put them there, with a splash in
+ * each. */
 function rack(at?: Spot): void {
   const spot = at ?? nearMiddle();
-  const c = TABLE / 2;
-  const a = Math.atan2(c - spot.y, c - spot.x);
+  const a = ((seatAngle(useGame.getState().session?.seat) + 90) * Math.PI) / 180;
   const well = (v: number) => Math.min(TABLE - 600, Math.max(600, v));
   const [gap, deep] = [335, 292];
   place([0, 1, 2].flatMap((row) => Array.from({ length: row + 1 }, (_, i) => {
