@@ -180,6 +180,13 @@ grab the rim and tip the glass to pour them out. They melt in about three
 minutes, or in seconds near a flame. Refilling replaces the ice still inside.
 Cats sometimes lap at loose cubes, melting them faster. Hit a cat with the
 spritzer and it meows and bolts.
+Loose cubes leave a puddle, and wet any card they're sitting on.
+
+Fire marks the table and the playmats. Anything that burns down on them leaves
+a scorch, a lighter held to one spot for a few seconds does too, and so does a lit
+joint left lying outside an ashtray. Burning spirits singe a wider patch, and an
+exploding lighter leaves a blast mark. Cards shield what's under them. The marks
+fade after five minutes and are gone after twenty, or sand them off from the menu.
 
 Under Smokeables, set a joint down gently over an ashtray to rest it in
 the grooves. Right-click the joint or tray to stub it out. Tip the tray to
@@ -206,6 +213,7 @@ the heat interactions in two browsers. Run `node scripts/realism-smoke.mjs --phy
 to check cube dragging, tipping, placement, drift and stacking. Use
 `node scripts/realism-smoke.mjs --roast` for skewering and roasting. Use
 `node scripts/realism-smoke.mjs --tray` for the ashtray and card cleanup.
+Use `node scripts/realism-smoke.mjs --scorch` for scorch marks and ice puddles.
 
 `SHOT=/tmp/props.png node scripts/props-bench.mjs`
 renders an eight-prop sample and reports draw calls, triangles and median

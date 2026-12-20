@@ -87,6 +87,21 @@ export interface Ring {
   ash?: number;
 }
 
+/** Where the table (or a mat) got burned, in table units. */
+export interface Scorch {
+  id: string;
+  /** By something that lay there and burned, a spill, or an explosion. */
+  kind: 'burn' | 'flash' | 'blast';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** How badly, 0…1. It's sent again, under the same id, as that gets worse. */
+  heat: number;
+  /** When, by the table's clock. It fades with age, on each screen by itself. */
+  n: number;
+}
+
 type Msg =
   /** What have I missed? (`spills`: those too.) */
   | { k: 'hello'; spills?: boolean }
@@ -99,13 +114,14 @@ type Msg =
   | { k: 'fire'; ids: string[]; n: number }
   | { k: 'out'; ids: string[]; n: number }
   | { k: 'cut'; cut: Cut }
+  | { k: 'scorch'; s: Scorch }
   | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[]; booze?: number[]; n: number }
   | { k: 'ash'; x: number; y: number; amount: number; n: number }
   | { k: 'dry'; n: number }
   | { k: 'flip' }
   | { k: 'blast'; at: number[][] }
   | { k: 'fling'; fling: Fling }
-  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; dried: number; facts: [string, number, number, number][]; rings: Ring[];
+  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; scorches: Scorch[]; dried: number; facts: [string, number, number, number][]; rings: Ring[];
       /** Who asked, if they also wanted to know what's been spilled. */
       to?: string; spills?: Spills };
 
@@ -151,6 +167,7 @@ interface RealismStore {
   /** I have a knife in my hand. Local. */
   knifeOut: boolean;
   cuts: Cut[];
+  scorches: Scorch[];
   rings: Ring[];
   stains: Record<string, Stain>;
   /** What's alight (prop ids and card guids), and since when. How far it has
@@ -168,6 +185,7 @@ export const useRealism = create<RealismStore>(() => ({
   modeTs: 0,
   knifeOut: false,
   cuts: [],
+  scorches: [],
   rings: [],
   stains: {},
   fires: {},
@@ -271,6 +289,7 @@ function dry(n: number): void {
   useRealism.setState((s) => ({
     rings: [],
     cuts: s.cuts.filter((c) => c.n > n),
+    scorches: s.scorches.filter((c) => c.n > n),
     fires: Object.fromEntries(Object.entries(s.fires).filter(([id]) => !gone('fire', id))),
     stains: Object.fromEntries(Object.entries(s.stains).filter(([g]) => !['wet', 'dust', 'burnt'].every((k) => gone(k, g)))),
   }));
@@ -447,6 +466,30 @@ export function carve(pts: number[], on?: { guid: string; side: string }): void 
   send({ k: 'cut', cut });
 }
 
+/** Past this, the oldest go. They aren't dropped for having faded: clocks
+ * differ, and then so would what we each make of the table (see `sumOf`). */
+const MAX_SCORCHES = 60;
+
+function addScorch(s: Scorch): void {
+  if (s.n <= dried) return;
+  useRealism.setState((was) => {
+    const old = was.scorches.find((o) => o.id === s.id);
+    if (old && old.n >= s.n) return was;
+    return { scorches: [...was.scorches.filter((o) => o !== old), s].sort((a, b) => a.n - b.n).slice(-MAX_SCORCHES) };
+  });
+}
+
+const validScorch = (s: Scorch | undefined): s is Scorch =>
+  !!s && typeof s.id === 'string' && ['burn', 'flash', 'blast'].includes(s.kind) && [s.x, s.y, s.w, s.h, s.heat, s.n].every(Number.isFinite) &&
+  s.w > 0 && s.h > 0 && s.w <= 1000 && s.h <= 1000 && s.heat > 0 && s.heat <= 1;
+
+export function scorch(mark: Omit<Scorch, 'n'>): void {
+  if (!seated() || useRealism.getState().mode === 'off') return;
+  const s: Scorch = { ...mark, x: Math.round(mark.x), y: Math.round(mark.y), w: Math.round(mark.w), h: Math.round(mark.h), heat: r2(mark.heat), n: tick() };
+  addScorch(s);
+  send({ k: 'scorch', s });
+}
+
 /** When cards last stopped being wet, so that they can be seen to dry. Each
  * screen works it out for itself. */
 const driedAt = new Map<string, number>();
@@ -575,7 +618,7 @@ function everything(): Extract<Msg, { k: 'full' }> {
   const s = useRealism.getState();
   return {
     k: 'full', mode: s.mode, ts: s.modeTs, p: [...props.values()].map(pack),
-    gone: [...gone].slice(-200), cuts: s.cuts, rings: s.rings, dried,
+    gone: [...gone].slice(-200), cuts: s.cuts, scorches: s.scorches, rings: s.rings, dried,
     // Clocks differ; how long it's been burning doesn't.
     facts: [...facts].map(([key, [n, what]]) => [key, n, what, key.startsWith('fire:') && what ? Date.now() - (s.fires[key.slice(5)] ?? Date.now()) : 0]),
   };
@@ -591,6 +634,7 @@ function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
   }
   takeProps(m.p);
   for (const c of Array.isArray(m.cuts) ? m.cuts : []) if (validCut(c)) addCut(c);
+  for (const c of Array.isArray(m.scorches) ? m.scorches : []) if (validScorch(c)) addScorch(c);
   if (Array.isArray(m.facts)) {
     learn(m.facts.slice(0, 2000).filter((f) => Array.isArray(f) && typeof f[0] === 'string' && FACT.test(f[0]) && f.slice(1).every((x) => Number.isFinite(x)))
       .map(([key, n, what, ago]) => [key, heard(n), what, Math.max(0, ago)]));
@@ -627,6 +671,7 @@ function sumOf(m: Extract<Msg, { k: 'full' }>): number {
     ...m.p.map((a) => (settles(a) ? `${a[0]}/${a[2]}/${a[3]}/${a[4]}` : `${a[0]}`)),
     ...m.facts.map(([key, n]) => `${key}/${n}`),
     ...m.cuts.map((c) => c.id),
+    ...(Array.isArray(m.scorches) ? m.scorches : []).map((c) => `${c.id}/${c.n}`),
     `${m.mode}/${m.ts}/${m.dried}`,
   ].filter(Boolean).sort().join('|');
   let h = 2166136261;
@@ -719,7 +764,7 @@ fxHooks.ready = (roomCode) => {
     facts.clear();
     dried = 0;
     waiting = null;
-    useRealism.setState({ mode: 'off', modeTs: 0, cuts: [], rings: [], stains: {}, fires: {} });
+    useRealism.setState({ mode: 'off', modeTs: 0, cuts: [], scorches: [], rings: [], stains: {}, fires: {} });
   }
   ask();
   // Nobody answered: I'm alone here, so my own copy is the table.
@@ -788,6 +833,12 @@ fxHooks.receive = (ev) => {
       break;
     case 'cut':
       if (validCut(m.cut)) addCut(m.cut);
+      break;
+    case 'scorch':
+      if (validScorch(m.s)) {
+        heard(m.s.n);
+        addScorch(m.s);
+      }
       break;
     case 'stain':
       if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids, heard(m.n), Array.isArray(m.booze) ? m.booze : []);

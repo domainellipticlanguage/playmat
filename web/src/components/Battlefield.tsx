@@ -11,7 +11,7 @@ import { MARKERS, TableDie, askBallot, dieMenuItems, voteMenuItem } from './Tabl
 import { paletteColor } from '../colors';
 import { playmatImageUrl } from '../cards';
 import { useRealism } from '../realism/sync';
-import { CarvedTable, RealismLayer, TableRings } from '../realism/RealismLayer';
+import { CarvedTable, RealismLayer, TableRings, TableScorches } from '../realism/RealismLayer';
 import { putHereItems } from '../realism/menu';
 import { throwCards } from '../realism/throw';
 import { cropAspect, cropBackground, parseArtCrop } from '../art';
@@ -925,6 +925,7 @@ export function Battlefield() {
             pool={pool}
           />
         ))}
+        <TableScorches />
         <CarvedTable />
         <TableRings />
         {battlefieldCards.filter((c) => !isLifted(c)).map(renderCard)}

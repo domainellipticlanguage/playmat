@@ -10,6 +10,7 @@ import { chromium } from 'playwright';
 const BASE = process.env.PLAYMAT_URL ?? 'http://localhost:5173';
 const SHOT = process.env.SHOT;
 const trayOnly = process.argv.includes('--tray');
+const scorchOnly = process.argv.includes('--scorch');
 const roastOnly = process.argv.includes('--roast');
 const physicsOnly = process.argv.includes('--physics');
 const heatOnly = process.argv.includes('--heat');
@@ -39,7 +40,7 @@ async function player(name, code) {
   await page.locator('.battlefield-viewport').waitFor({ timeout: 15_000 });
   await page.waitForFunction(() => window.__game.getState().synced);
   await page.waitForTimeout(800);
-  if (!code && !heatOnly && !physicsOnly && !roastOnly && !trayOnly) {
+  if (!code && !heatOnly && !physicsOnly && !roastOnly && !trayOnly && !scorchOnly) {
     await page.locator('textarea').fill('12 Forest\n1 Ruin Crab');
     await page.getByRole('button', { name: 'Resolve decklist' }).click();
     const choose = page.getByRole('button', { name: /Choose this deck/ });
@@ -92,16 +93,176 @@ const engineOf = (page) => page.evaluate(async () => {
 });
 // --heat runs without deck resolution. Supply repeatable knife contacts and
 // flame locations, then let the two real engines simulate and exchange state.
-if (heatOnly || physicsOnly || roastOnly || trayOnly) {
+if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
   await R(ann, s => s.setMode('on'));
   await until(() => R(bob, s => s.useRealism.getState().mode === 'on'));
   await until(() => R(ann, s => s.useRealism.getState().drawing));
   await engineOf(ann);
+  if (scorchOnly) {
+    await engineOf(bob);
+    const marks = page => R(page, s => s.useRealism.getState().scorches);
+    const near = (list, x, y, d = 80) => list.filter(m => Math.hypot(m.x - x, m.y - y) < d);
+    const item = (id, kind, x, y, z, more = {}) => ({ id, kind, p: [x / 100, -y / 100, z], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0, ...more });
+    const put = list => R(ann, (s, v, g, l) => s.place(l), list);
+    // Start each fire from the engine, as a flame would: it's whoever lit it who says what it marked.
+    const light = ids => ann.evaluate(ids => { window.__engine.light(ids); window.__engine.wake(); }, ids);
+    const token = (guid, x, y) => ann.evaluate(async ([guid, x, y]) => {
+      const actions = await import('/src/actions.ts');
+      const ownerId = window.__game.getState().session.playerId;
+      actions.createTokens([{ guid, ownerId, isToken: true, custom: { name: guid, typeLine: 'Token' } }], { x, y });
+      actions.moveCardsGroup([{ guid, x, y }]);
+    }, [guid, x, y]);
+
+    // On bare wood in the middle, and on Ann's mat.
+    const mat = await R(ann, (s, v, g) => v.matRect(g.getState().session.seat, q => g.getState().players.some(p => p.seat === q)));
+    const cloth = { x: Math.round((mat.x0 + mat.x1) / 2), y: Math.round((mat.y0 + mat.y1) / 2) };
+    await put([item('wood', 'pizza', 1200, 1200, 0.3), item('cloth', 'pizza', cloth.x, cloth.y, 0.3)]);
+    await token('kindling', 1200, 800);
+    await until(async () => (await propsOf(ann)).every(p => p.state === 1), 4000);
+    await ann.waitForTimeout(500);
+    await light(['wood', 'cloth', 'kindling']);
+    check('food that burns scorches the wood and the mat, on both screens', await until(async () => {
+      const m = await marks(bob);
+      return near(m, 1200, 1200)[0]?.heat > 0.85 && near(m, cloth.x, cloth.y)[0]?.heat > 0.85;
+    }, 30_000), await marks(bob));
+    check('so does a card', near(await marks(bob), 1200, 800)[0]?.heat === 1, await marks(bob));
+    await until(async () => !(await propsOf(ann)).length, 12_000);
+    await ann.evaluate(async () => (await import('/src/actions.ts')).moveCardsGroup([{ guid: 'kindling', x: 1200, y: 480 }]));
+
+    // Something burning on a card marks the card, not the table.
+    const count = (await marks(ann)).length;
+    await token('shield', 1600, 1200);
+    await put([item('covered', 'cheeto', 1600, 1200, 0.5)]);
+    await ann.waitForTimeout(1500);
+    await R(ann, s => s.stain('wet', ['shield'], [0]));
+    await light(['covered']);
+    await ann.waitForTimeout(9000);
+    check('a card takes the burn for the table', (await marks(ann)).length === count, await marks(ann));
+    await ann.evaluate(async () => (await import('/src/actions.ts')).moveCardsGroup([{ guid: 'shield', x: 1600, y: 480 }]));
+
+    await put([item('bang', 'lighter', 1650, 1200, 0.3, { wear: 0.97 })]);
+    check('a lighter going off leaves a blast mark', await until(async () =>
+      (await marks(bob)).some(m => m.kind === 'blast' && Math.hypot(m.x - 1650, m.y - 1200) < 250), 10_000), await marks(bob));
+
+    // A puddle of spirits, as if poured.
+    for (const page of [ann, bob]) {
+      await page.evaluate(() => {
+        const g = window.__engine;
+        for (let i = 0; i < 40; i++) {
+          const [x, y] = [750 + 90 * Math.cos(i), 1200 + 60 * Math.sin(i * 1.7)];
+          const d = { amount: 1400, absorb: [0.07, 0.04, 0.03], proof: 0.5, spirit: 0.75, fizz: false, mine: false };
+          g.fluid.splat({ x, y, vx: 0, vy: 0, ...d });
+          g.pool(x, y, d, performance.now());
+        }
+        g.wake(1500);
+      });
+    }
+    await ann.waitForTimeout(1500);
+    await ann.evaluate(() => window.__engine.touchOff(750, 1200));
+    check('burning spirits singe what they were on', await until(async () =>
+      near(await marks(bob), 750, 1200, 200).some(m => m.kind === 'flash'), 9000), await marks(bob));
+    await until(async () => !Object.keys(await R(ann, s => s.useRealism.getState().fires)).length, 20_000);
+
+    const lit = { fill: 0, wear: 0.1 };
+    await put([item('butt', 'joint', 1150, 1500, 0.25, lit)]);
+    check('a lit joint left on the table marks it', await until(async () =>
+      (await marks(bob)).some(m => m.w === 34), 40_000), await marks(bob));
+    await R(ann, s => s.removeProps([...s.props.keys()]));
+
+    // Flick a lighter and hold it to the bare wood; first only in passing.
+    await put([item('zippo', 'lighter', 900, 1000, 0.3)]);
+    await until(async () => (await propsOf(ann)).every(p => p.state === 1), 4000);
+    const grip = await ann.evaluate(() => { const g = window.__engine; return g.against(g.entities.get('zippo').shownP); });
+    const move = async (x, y, steps = 8) => { const p = await toScreen(ann, x, y); await ann.mouse.move(p.x, p.y, { steps }); };
+    const before = (await marks(ann)).length;
+    await move(grip.x, grip.y);
+    await ann.mouse.down();
+    await move(1000, 900);
+    await move(1100, 900, 14);
+    check('carrying a lighter over the table does nothing', (await marks(ann)).length === before);
+    check('holding it to one spot scorches it', await until(async () => (await marks(bob)).length > before, 9000), await marks(ann));
+    await ann.mouse.up();
+    await R(ann, s => s.removeProps([...s.props.keys()]));
+    await ann.waitForTimeout(2500);
+    await shot(ann, 'scorches');
+    await shot(bob, 'scorches-bob');
+    if (SHOT) {
+      const crop = async (name, x, y) => {
+        const p = await toScreen(ann, x, y);
+        await ann.mouse.move(p.x, p.y);
+        await ann.mouse.wheel(0, -700);
+        await ann.waitForTimeout(400);
+        await shot(ann, name);
+        await ann.mouse.wheel(0, 700);
+        await ann.waitForTimeout(300);
+      };
+      await crop('zoom-wood', 1200, 1200);
+      await crop('zoom-cloth', cloth.x, cloth.y);
+      await crop('zoom-blast', 1650, 1200);
+      await crop('zoom-flash', 750, 1200);
+    }
+
+    const cat = await player('Cat', code);
+    const ids = async page => (await marks(page)).map(m => m.id + m.n).join();
+    check('someone who joins later sees the same marks', await until(async () => await ids(cat) === await ids(ann), 8000), await marks(cat));
+    await cat.context().close();
+
+    // Old marks fade, without anyone saying so.
+    const ink = page => page.evaluate(() => {
+      const c = document.querySelector('.scorched-table');
+      if (!c) return 0;
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 3; i < d.length; i += 4) n += d[i];
+      return n;
+    });
+    const age = min => R(bob, (s, v, g, min) => s.useRealism.setState(o => ({ scorches: o.scorches.map(m => ({ ...m, n: (Date.now() - min * 60_000) * 10 })) })), min);
+    const fresh = await ink(bob);
+    await age(13);
+    await bob.waitForTimeout(200);
+    const faded = await ink(bob);
+    await age(21);
+    await bob.waitForTimeout(200);
+    check('marks fade, and are gone after twenty minutes', fresh > 0 && faded > 0 && faded < fresh * 0.75 && await ink(bob) === 0, [fresh, faded, await ink(bob)]);
+
+    await R(ann, s => s.dryEverything());
+    check('sanding the table takes them off', await until(async () => !(await marks(ann)).length && !(await marks(bob)).length, 3000));
+
+    // Ice. One loose cube, one on a card; three more where they belong.
+    await token('coaster', 1600, 1450);
+    await put([item('cube', 'ice', 1100, 1300, 0.46), item('cold', 'ice', 1600, 1450, 0.5)]);
+    await R(ann, s => s.spawn('water', { x: 700, y: 1300 }));
+    await ann.waitForTimeout(2500);
+    const wetAt = (page, x, y) => page.evaluate(async ([x, y]) => {
+      const at = await window.__engine.fluid.sample();
+      for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) if (at(x + i * 25, y + j * 25)) return true;
+      return false;
+    }, [x, y]);
+    check('no puddle before it melts', !await wetAt(ann, 1100, 1300));
+    for (const wear of [0.2, 0.4, 0.6]) {
+      await ann.evaluate(wear => {
+        const g = window.__engine;
+        for (const e of g.entities.values()) if (e.model.ice) {
+          e.rec = { ...e.rec, wear };
+          g.publish(e, e.rec.state, performance.now());
+        }
+        g.wake();
+      }, wear);
+      await ann.waitForTimeout(1500);
+    }
+    check('melting ice leaves a puddle, on both screens', await until(async () => await wetAt(ann, 1100, 1300) && await wetAt(bob, 1100, 1300), 5000));
+    check('and wets the card it was on', await until(() => R(bob, s => !!s.useRealism.getState().stains.coaster?.wet), 4000));
+    check('but not from inside a glass', !await wetAt(ann, 700, 1300) && !await wetAt(bob, 700, 1300));
+    await shot(ann, 'ice-puddle');
+    check('no browser errors', !errors.length, errors);
+    await browser.close();
+    process.exit(results.every(Boolean) ? 0 : 1);
+  }
   if (trayOnly) {
     const menu = () => ann.getByRole('button', { name: '🍺 ▾' }).click();
     await menu();
-    await ann.locator('.ctx-menu .item.has-sub', { hasText: 'Smokeables' }).hover();
-    const smokeables = ann.locator('.ctx-menu.sub:visible .item');
+    // The ones between this heading and the next.
+    const smokeables = ann.locator('.ctx-menu.flat .head:text-is("Smokeables") ~ .item.cell:not(.head:text-is("Miscellaneous") ~ .item)');
     await smokeables.filter({ hasText: 'Ashtray' }).click({ timeout: 3000 });
     check('ashtray is the seventh smokeable', await smokeables.count() === 7 &&
       await until(async () => (await propsOf(bob)).some(p => p.kind === 'ashtray'), 2000));
@@ -758,8 +919,7 @@ await ann.evaluate(async () => {
 const pretzels = async () => (await propsOf(ann)).filter((p) => p.kind === 'pretzel').length;
 const had = await pretzels();
 await ann.getByRole('button', { name: '🍺 ▾' }).click();
-await ann.locator('.ctx-menu .item.has-sub', { hasText: 'Snacks' }).hover();
-for (let i = 0; i < 6; i++) await ann.locator('.ctx-menu.sub .item', { hasText: 'Pretzel' }).click();
+for (let i = 0; i < 6; i++) await ann.locator('.ctx-menu .item', { hasText: 'Pretzel' }).click();
 check('the snack menu stays open for seconds', (await pretzels()) === had + 6, (await pretzels()) - had);
 await ann.keyboard.press('Escape');
 check('…and Escape closes it', (await ann.locator('.ctx-menu').count()) === 0);
@@ -849,7 +1009,8 @@ await ann.waitForTimeout(500);
     const c = window.__game.getState().cards.tokB;
     const like = e.eye;
     for (let i = 0; i < 24; i++) {
-      e.drops.push({ p: like.clone().set(c.x / 100 + (Math.random() - 0.5) * 0.6, -c.y / 100 + (Math.random() - 0.5) * 0.6, 0.5), v: like.clone().set(0, 0, 0), amount, absorb, mine: true, proof: 0, spirit, lit: false, fizz: false });
+      const p = like.clone().set(c.x / 100 + (Math.random() - 0.5) * 0.6, -c.y / 100 + (Math.random() - 0.5) * 0.6, 0.5);
+      e.drops.push({ source: '', mixer: spirit ? 0 : 1, previous: p.clone(), p, v: like.clone().set(0, 0, 0), amount, absorb, mine: true, proof: 0, spirit, lit: false, fizz: false });
     }
     e.spilledUntil = performance.now() + 4000;
     e.wake();
@@ -1094,7 +1255,6 @@ check('…until it has burned off, and the glass is still there', await until(as
   };
   await R(ann, (s) => s.clearTable());
   await ann.getByRole('button', { name: /🍺/ }).click();
-  await ann.locator('.ctx-menu .item', { hasText: 'Miscellaneous' }).first().hover();
   await ann.locator('.ctx-menu .item', { hasText: 'Rack of six' }).last().click();
   await ann.waitForTimeout(2500);
   const cups = (await propsOf(bob)).filter((p) => p.kind === 'solo');

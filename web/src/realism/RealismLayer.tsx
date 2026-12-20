@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, type RefObject } from 'react';
 import type { CardState } from '@playmat/shared';
 import { useGame } from '../store';
 import { CARD_H, CARD_W, TABLE, type ViewTransform } from '../view';
@@ -6,6 +6,7 @@ import { CARVE_PX, CUT_LAYERS, drawCuts, joined, setCarveCanvas, slit } from './
 import { showBuzz } from './buzz';
 import type { Engine } from './engine';
 import { drawRings } from './rings';
+import { ageOf, drawScorches, scorchLeft } from './scorch';
 import { engineHooks, onFloor, useRealism, dryingSince } from './sync';
 import { animateFling } from './throw';
 import { flipWorld } from './flip';
@@ -118,6 +119,25 @@ export function TableRings() {
     if (shown && ref.current) drawRings(ref.current, rings);
   }, [shown, rings]);
   return shown ? <canvas ref={ref} className="carved-table ringed-table" width={CARVE_PX} height={CARVE_PX} style={{ width: TABLE, height: TABLE }} /> : null;
+}
+
+/** Where things have burned. Under the knife marks, which go deeper. */
+export function TableScorches() {
+  const running = useRunning();
+  const scorches = useRealism((s) => s.scorches);
+  const seats = useGame((s) => s.players.map((p) => p.seat).sort().join());
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [aged, age] = useReducer((n: number) => n + 1, 0);
+  const shown = running && scorches.some((s) => scorchLeft(ageOf(s)) > 0);
+  useEffect(() => {
+    if (!shown) return;
+    const timer = setInterval(age, 20_000);
+    return () => clearInterval(timer);
+  }, [shown]);
+  useLayoutEffect(() => {
+    if (shown && ref.current) drawScorches(ref.current, scorches, seats ? seats.split(',').map(Number) : []);
+  }, [shown, scorches, seats, aged]);
+  return shown ? <canvas ref={ref} className="carved-table scorched-table" width={CARVE_PX} height={CARVE_PX} style={{ width: TABLE, height: TABLE }} /> : null;
 }
 
 /** Scratches in the wood and the mats. Sits inside the world, under the cards. */

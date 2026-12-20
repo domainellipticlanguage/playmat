@@ -55,15 +55,22 @@ function fray(g: CanvasRenderingContext2D, pts: number[]): void {
   g.stroke();
 }
 
-/** Each surface shows the part of the cut that's in it. */
-function draw(g: CanvasRenderingContext2D, pts: number[]): void {
+/** Where there's a mat, and where there's bare wood (clip that 'evenodd'). */
+export function surfaces(seats: number[]): { mats: Path2D; bare: Path2D } {
   const mats = new Path2D();
   for (const s of seats) {
     const r = matRect(s, (q) => seats.includes(q));
     mats.roundRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, 56);
   }
   const bare = new Path2D(mats);
-  bare.rect(0, 0, TABLE, TABLE);
+  // The table stops a little short of the edge (Battlefield's surfaceInset).
+  bare.rect(60, 60, TABLE - 120, TABLE - 120);
+  return { mats, bare };
+}
+
+/** Each surface shows the part of the cut that's in it. */
+function draw(g: CanvasRenderingContext2D, pts: number[]): void {
+  const { mats, bare } = surfaces(seats);
   g.save();
   g.clip(bare, 'evenodd');
   stroke(g, pts, WOOD);
