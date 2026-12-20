@@ -44,7 +44,8 @@ export interface CtxMenuItem {
   label: string;
   action?: () => void;
   sep?: boolean;
-  /** A heading over the ones that follow. A menu with any is laid out flat, in columns. */
+  /** A heading over the ones that follow. For sheets: one with any is
+   * laid out flat, in columns. */
   head?: boolean;
   /** In such a menu: one of several side by side, not a row to itself. */
   cell?: boolean;

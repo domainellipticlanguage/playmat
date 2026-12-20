@@ -1,6 +1,6 @@
 /** What fire leaves behind, in the table or whatever mat is there: drawn on a
  * 2D canvas under the cards. */
-import { TABLE } from '../view';
+import { CARD_H, CARD_W, TABLE } from '../view';
 import { CARVE_PX, surfaces } from './carve';
 import type { Scorch } from './sync';
 
@@ -90,38 +90,12 @@ function crackle(g: G, s: Scorch, k: number, much: number, rnd: Rnd): void {
   }
 }
 
-/** Cloth over rubber shrinks back from the heat, and beads up round the hole. */
-function melt(g: G, s: Scorch, k: number, much: number, phase: number[], rnd: Rnd): void {
-  blob(g, s, k, 0.16, phase);
-  g.fillStyle = `rgba(13, 12, 13, ${0.9 * much})`;
-  g.fill();
-  g.strokeStyle = `rgba(0, 0, 0, ${0.8 * much})`;
-  g.lineWidth = 7;
-  g.stroke();
-  g.strokeStyle = `rgba(176, 162, 146, ${0.4 * much})`;
-  g.lineWidth = 2.2;
-  blob(g, s, k * 1.04, 0.16, phase);
-  g.stroke();
-  for (let i = 0; i < 26 * much; i++) {
-    const [x, y] = within(s, k * 0.95, rnd);
-    const r = 1.5 + rnd() * 4;
-    g.fillStyle = 'rgba(48, 45, 46, .8)';
-    g.beginPath();
-    g.arc(x, y, r, 0, 7);
-    g.fill();
-    g.fillStyle = 'rgba(205, 200, 192, .35)';
-    g.beginPath();
-    g.arc(x - r * 0.35, y - r * 0.35, r * 0.35, 0, 7);
-    g.fill();
-  }
-}
-
 /** How far the heat got: browned, not burned. */
 function brown(g: G, s: Scorch, cloth: boolean, phase: number[]): void {
   const size = 0.6 + 0.4 * s.heat;
-  if (s.kind === 'burn') stain(g, s, 1.3 * size, 0.85 * size, cloth ? '58, 36, 20' : '34, 15, 4', 0.13 * (0.5 + s.heat / 2), 0.09, phase);
-  else if (s.kind === 'flash') stain(g, s, 1.1, 0.7, cloth ? '52, 34, 22' : '26, 12, 4', 0.1 * s.heat, 0.18, phase);
-  else stain(g, s, 0.95, 0.3, cloth ? '40, 28, 20' : '20, 10, 5', 0.1 * s.heat, 0.2, phase);
+  if (s.kind === 'burn') stain(g, s, 1.3 * size, 0.85 * size, cloth ? '24, 16, 11' : '34, 15, 4', 0.13 * (0.5 + s.heat / 2), 0.09, phase);
+  else if (s.kind === 'flash') stain(g, s, 1.1, 0.7, cloth ? '28, 19, 13' : '26, 12, 4', 0.1 * s.heat, 0.18, phase);
+  else stain(g, s, 0.95, 0.3, cloth ? '20, 14, 11' : '20, 10, 5', 0.1 * s.heat, 0.2, phase);
 }
 
 /** Something sat there and burned: black in the middle, browned around it. */
@@ -129,9 +103,7 @@ function burn(g: G, s: Scorch, cloth: boolean, phase: number[], rnd: Rnd): void 
   const size = 0.6 + 0.4 * s.heat;
   stain(g, s, 0.98 * size, 0.5 * size, '8, 6, 5', 0.25 * s.heat, 0.16, phase);
   const deep = Math.max(0, (s.heat - 0.3) / 0.7);
-  if (!deep) return;
-  if (cloth) melt(g, s, 0.62 * size * (0.5 + deep / 2), deep, phase, rnd);
-  else crackle(g, s, 0.8 * size, deep, rnd);
+  if (deep && !cloth) crackle(g, s, 0.8 * size, deep, rnd);
 }
 
 /** Spirits burn off what's on top and are gone: patchy, and worst at the rim. */
@@ -180,14 +152,179 @@ function blast(g: G, s: Scorch, cloth: boolean, phase: number[], rnd: Rnd): void
   }
   const pit = { ...s, w: s.w * 0.4, h: s.h * 0.4 };
   stain(g, pit, 1.1, 0.5, '6, 5, 5', 0.28 * s.heat, 0.2, phase);
-  if (cloth) melt(g, pit, 0.6, s.heat, phase, rnd);
-  else crackle(g, pit, 0.95, s.heat, rnd);
+  if (!cloth) crackle(g, pit, 0.95, s.heat, rnd);
 }
 
 const KINDS = { burn, flash, blast };
 
-/** Each surface shows its own version of the part that's on it. */
-export function drawScorches(canvas: HTMLCanvasElement, scorches: Scorch[], seats: number[]): void {
+/** The same one comes out the same every time it's drawn, on every screen. */
+function seeded(s: Scorch): { rnd: Rnd; phase: number[] } {
+  let seed = [...s.id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 2147483647, 7);
+  const rnd = () => (seed = (seed * 16807 + 11) % 2147483647) / 2147483647;
+  return { phase: [rnd() * 7, rnd() * 7, rnd() * 7], rnd };
+}
+
+// --- burned right through ---------------------------------------------------
+
+/** How much of a mark on a mat is hole, if any. */
+function holeIn(s: Scorch): number {
+  const deep = Math.max(0, (s.heat - 0.3) / 0.7);
+  if (!deep || s.kind === 'flash') return 0;
+  return s.kind === 'blast' ? 0.36 * Math.sqrt(deep) : (0.6 + 0.4 * s.heat) * (0.42 + 0.34 * deep);
+}
+
+/** Its outline: eaten away, in big bites and small ones. */
+function holeEdge(s: Scorch, k: number, phase: number[]): [number, number][] {
+  const corner = s.w === s.h ? 2 : 3;
+  const ragged = s.kind === 'blast' ? 1.7 : 1;
+  const n = 150;
+  return Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2;
+    const [c, d] = [Math.cos(a), Math.sin(a)];
+    const wave = 0.1 * Math.sin(2 * a + phase[0]) + 0.07 * Math.sin(5 * a + phase[1]) + 0.045 * Math.sin(11 * a + phase[2])
+      + 0.03 * Math.sin(23 * a + phase[0] * 3) + 0.02 * Math.sin(41 * a + phase[1] * 5);
+    const r = ((Math.abs(c) ** corner + Math.abs(d) ** corner) ** (-1 / corner)) * k * (1 + ragged * wave);
+    return [s.x + (c * r * s.w) / 2, s.y + (d * r * s.h) / 2];
+  });
+}
+
+const layers: HTMLCanvasElement[] = [];
+/** A clean sheet the size of the table, to work something out on. */
+function sheet(i: number): G {
+  const c = (layers[i] ??= document.createElement('canvas'));
+  c.width = c.height = CARVE_PX;
+  const g = c.getContext('2d')!;
+  g.setTransform(CARVE_PX / TABLE, 0, 0, CARVE_PX / TABLE, 0, 0);
+  g.lineCap = g.lineJoin = 'round';
+  return g;
+}
+
+let wood: HTMLImageElement | null = null;
+/** The picture of the table that's under the mats. `ready`: it has come. */
+function tableWood(ready: () => void): HTMLImageElement | null {
+  const el = document.querySelector('.table-surface');
+  const url = /url\("?(.*?)"?\)/.exec(el ? getComputedStyle(el).backgroundImage : '')?.[1];
+  if (!url) return null;
+  if (wood?.src !== url) {
+    wood = new Image();
+    wood.src = url;
+  }
+  if (wood.complete) return wood.naturalWidth ? wood : null;
+  wood.addEventListener('load', ready, { once: true });
+  return null;
+}
+
+/** Where a mat burned through, there's the table. Holes run into one another,
+ * so they're cut out together: one edge around the lot. */
+function holes(g: G, scorches: Scorch[], ready: () => void): void {
+  const cut = scorches.flatMap((s) => {
+    const k = holeIn(s);
+    const left = scorchLeft(ageOf(s));
+    if (!k || !left) return [];
+    const { phase, rnd } = seeded(s);
+    const edge = holeEdge(s, k, phase);
+    const path = new Path2D();
+    for (const [x, y] of edge) path.lineTo(x, y);
+    path.closePath();
+    return [{ s, k, left, edge, path, phase, rnd }];
+  });
+  if (!cut.length) return;
+
+  // The lip: crisp and black, greyed where it has gone to ash. Its inner half
+  // goes with the hole.
+  for (const [color, width] of [['rgba(5, 4, 4, .55)', 26], ['rgba(8, 7, 7, .9)', 14], ['rgba(104, 92, 82, .26)', 5]] as const) {
+    for (const { path, left, s } of cut) {
+      g.globalAlpha = left;
+      g.strokeStyle = color;
+      g.lineWidth = width * Math.min(1, s.w / 130);
+      g.stroke(path);
+    }
+  }
+
+  const mask = sheet(0);
+  for (const { path, left } of cut) {
+    mask.globalAlpha = left;
+    mask.fill(path);
+  }
+  const floor = sheet(1);
+  const grain = tableWood(ready);
+  const [at, wide] = [60, TABLE - 120];
+  if (grain) {
+    // As `background-size: cover` has it.
+    const side = Math.min(grain.naturalWidth, grain.naturalHeight);
+    floor.drawImage(grain, (grain.naturalWidth - side) / 2, (grain.naturalHeight - side) / 2, side, side, at, at, wide, wide);
+  } else {
+    floor.fillStyle = '#2b2014';
+    floor.fillRect(at, at, wide, wide);
+  }
+  // The wood caught some of it: sooty toward the edge, where the mat smoldered
+  // longest, and toasted in patches.
+  for (const { s, k, path, phase, rnd } of cut) {
+    floor.save();
+    floor.clip(path);
+    for (let i = 0; i < 9; i++) {
+      const d = within(s, k * 0.85, rnd);
+      const bit: Scorch = { ...s, kind: 'flash', x: d[0], y: d[1], w: s.w * k * (0.25 + 0.4 * rnd()), h: s.h * k * (0.15 + 0.3 * rnd()) };
+      stain(floor, bit, 1.2, 0.4, '9, 5, 3', 0.05 + 0.04 * rnd(), 0.25, phase.map((p) => p + i));
+    }
+    if (s.kind === 'blast') crackle(floor, s, k, 0.8, rnd);
+    floor.restore();
+  }
+  // Charred threads, hanging on.
+  for (const { s, edge, rnd } of cut) {
+    for (let i = 0; i < edge.length; i++) {
+      const [x, y] = edge[i];
+      const [roll, reach, bend] = [rnd(), rnd(), rnd() - 0.5];
+      if (roll > 0.4 || cut.some((o) => o.s !== s && g.isPointInPath(o.path, (x * CARVE_PX) / TABLE, (y * CARVE_PX) / TABLE))) continue;
+      const far = Math.hypot(s.x - x, s.y - y) || 1;
+      const [dx, dy] = [(s.x - x) / far, (s.y - y) / far];
+      const long = Math.min(far * 0.35, 5 + 13 * reach ** 2);
+      floor.strokeStyle = 'rgba(10, 8, 8, .9)';
+      floor.lineWidth = 1.4 + 2 * reach;
+      floor.beginPath();
+      floor.moveTo(x - dx * 4, y - dy * 4);
+      floor.quadraticCurveTo(x + dx * long * 0.6, y + dy * long * 0.6, x + (dx - dy * bend) * long, y + (dy + dx * bend) * long);
+      floor.stroke();
+    }
+  }
+  // The mat has some thickness: its shadow, from the light at the top left.
+  const mat = sheet(2);
+  mat.fillRect(0, 0, TABLE, TABLE);
+  mat.globalCompositeOperation = 'destination-out';
+  mat.drawImage(mask.canvas, 0, 0, TABLE, TABLE);
+  mat.globalCompositeOperation = 'source-over';
+  for (const [blur, shift, alpha] of [[16, 5, 0.75], [5, 3, 0.8]]) {
+    floor.shadowColor = `rgba(0, 0, 0, ${alpha})`;
+    // Shadows are in the canvas's own pixels, whatever the scale.
+    floor.shadowBlur = blur;
+    floor.shadowOffsetX = floor.shadowOffsetY = shift;
+    floor.drawImage(mat.canvas, 0, 0, TABLE, TABLE);
+  }
+  floor.shadowColor = 'transparent';
+  floor.globalCompositeOperation = 'destination-in';
+  floor.drawImage(mask.canvas, 0, 0, TABLE, TABLE);
+  g.globalAlpha = 1;
+  g.drawImage(floor.canvas, 0, 0, TABLE, TABLE);
+}
+
+/** What burns have done to the side of a card that's showing: the browned
+ * patches, their blackened rims, and a mask with the holes in it. */
+export function cardBurns(marks: Scorch[], side: string): { brown: { x: number; y: number; r: number; heat: number }[]; rims: string; mask: string | null } {
+  const path = (pts: [number, number][]) => `M${pts.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join('L')}Z`;
+  // From the other side it's in a mirror.
+  const here = marks.map((s) => (s.side === side ? s : { ...s, x: CARD_W - s.x }));
+  const rims = here.filter((s) => s.heat > 0.3).map((s) => path(holeEdge(s, 0.3 + 0.45 * s.heat, seeded(s).phase))).join('');
+  // Wider than the card, so as not to cut off its shadow or the outline.
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-MARGIN} ${-MARGIN} ${CARD_W + 2 * MARGIN} ${CARD_H + 2 * MARGIN}" preserveAspectRatio="none">`
+    + `<mask id="m"><rect x="${-MARGIN}" y="${-MARGIN}" width="100%" height="100%" fill="#fff"/><path d="${rims}"/></mask>`
+    + `<rect x="${-MARGIN}" y="${-MARGIN}" width="100%" height="100%" mask="url(#m)"/></svg>`;
+  return { brown: here.map((s) => ({ x: s.x, y: s.y, r: s.w * (0.5 + 0.45 * s.heat), heat: s.heat })), rims, mask: rims ? `url("data:image/svg+xml,${encodeURIComponent(svg)}")` : null };
+}
+const MARGIN = 24;
+
+/** Each surface shows its own version of the part that's on it. `ready`: call
+ * again, there's more to show now. */
+export function drawScorches(canvas: HTMLCanvasElement, scorches: Scorch[], seats: number[], ready: () => void): void {
   const g = canvas.getContext('2d');
   if (!g) return;
   g.setTransform(CARVE_PX / TABLE, 0, 0, CARVE_PX / TABLE, 0, 0);
@@ -200,13 +337,11 @@ export function drawScorches(canvas: HTMLCanvasElement, scorches: Scorch[], seat
     else g.clip(bare, 'evenodd');
     // All the browning first: it can't lighten what's already black.
     for (const draw of [brown, null]) for (const s of scorches) {
-      // The same one comes out the same every time it's drawn, on every screen.
-      let seed = [...s.id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 2147483647, 7);
-      const rnd = () => (seed = (seed * 16807 + 11) % 2147483647) / 2147483647;
-      const phase = [rnd() * 7, rnd() * 7, rnd() * 7];
+      const { phase, rnd } = seeded(s);
       g.globalAlpha = scorchLeft(ageOf(s));
       if (g.globalAlpha) (draw ?? KINDS[s.kind])(g, s, cloth, phase, rnd);
     }
+    if (cloth) holes(g, scorches, ready);
     g.restore();
   }
 }

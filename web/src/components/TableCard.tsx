@@ -24,7 +24,7 @@ import { useGame } from '../store';
 import { withMenuClose } from './CardView';
 import { askBallot } from './TableDie';
 import { sideName } from '../realism/carve';
-import { CardCuts, useCardMishaps } from '../realism/RealismLayer';
+import { CardCuts, useCardBurns, useCardMishaps } from '../realism/RealismLayer';
 import { dryingSince, useRealism } from '../realism/sync';
 
 export interface TableCardProps {
@@ -331,6 +331,7 @@ export const TableCard = memo(function TableCard({
   const sideNow = card.faceDown ? 'back' : sideName((pool && sideShowing(pool, card.rotIndex, false)) || 'front');
   const frame = useRef<HTMLDivElement>(null);
   const { display, cuts: sideKey } = useFlip(frame, pool ? sideShowing(pool, card.rotIndex, card.faceDown) : null, angle, faceNow, sideNow);
+  const { style: holes, burns } = useCardBurns(card.guid, sideKey);
   const backFace = backFaceProps(display, undefined, { width: '100%', height: '100%' });
 
   return (
@@ -361,7 +362,7 @@ export const TableCard = memo(function TableCard({
       }
       onMouseLeave={() => useUI.getState().setHover(null)}
     >
-      <div ref={frame} className="cardframe" style={{ width: '100%', height: '100%' }}>
+      <div ref={frame} className="cardframe" style={{ width: '100%', height: '100%', ...holes }}>
         {display ? (
           <MtgCard
             card={backFace.card ?? display}
@@ -381,6 +382,7 @@ export const TableCard = memo(function TableCard({
           <div style={{ width: '100%', height: '100%', background: '#333' }} />
         )}
         {mishaps && <CardCuts guid={card.guid} side={sideKey} />}
+        {burns}
       </div>
       <div className="owner-ring" style={{ borderColor: ownerColor }} />
       {Object.keys(card.counters).some((k) => k !== 'tax') && (

@@ -169,6 +169,29 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
       (await marks(bob)).some(m => m.w === 34), 40_000), await marks(bob));
     await R(ann, s => s.removeProps([...s.props.keys()]));
 
+    // On a card, it goes through the card instead.
+    const onCard = async (page, guid) => (await marks(page)).filter(m => m.on === guid);
+    await token('coffee', 1600, 1750);
+    await ann.waitForTimeout(800);
+    const bare = (await marks(ann)).filter(m => !m.on).length;
+    await put([item('ember', 'joint', 1600, 1750, 0.3, lit)]);
+    check('a lit joint left on a card burns a hole in it', await until(async () => (await onCard(bob, 'coffee')).some(m => m.heat >= 0.6), 45_000), await marks(bob));
+    check('…right through, on both screens', await until(async () => (await Promise.all([ann, bob].map(p => p.evaluate(() =>
+      getComputedStyle(document.querySelector('.tcard[data-guid="coffee"] .cardframe')).maskImage.startsWith('url('))))).every(Boolean), 3000));
+    check('…without setting it alight, or marking the table', !(await R(bob, s => s.useRealism.getState().fires.coffee || s.useRealism.getState().stains.coffee?.burnt))
+      && (await marks(ann)).filter(m => !m.on).length === bare, await marks(ann));
+    await R(ann, s => s.removeProps(['ember']));
+    await token('flambe', 900, 1750);
+    await R(ann, s => s.stain('wet', ['flambe'], [1]));
+    await put([item('match', 'joint', 900, 1750, 0.3, lit)]);
+    check('a card soaked in spirits it sets alight', await until(() => R(bob, s => !!s.useRealism.getState().fires.flambe), 20_000));
+    await R(ann, s => { s.removeProps(['match']); s.douse(['flambe']); });
+
+    // The shield's still wet.
+    await put([item('damp', 'joint', 1600, 480, 0.3, lit)]);
+    await ann.waitForTimeout(16_000);
+    await R(ann, s => s.removeProps(['damp']));
+
     // Flick a lighter and hold it to the bare wood; first only in passing.
     await put([item('zippo', 'lighter', 900, 1000, 0.3)]);
     await until(async () => (await propsOf(ann)).every(p => p.state === 1), 4000);
@@ -181,7 +204,17 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
     await move(1100, 900, 14);
     check('carrying a lighter over the table does nothing', (await marks(ann)).length === before);
     check('holding it to one spot scorches it', await until(async () => (await marks(bob)).length > before, 9000), await marks(ann));
+    const shield = (page) => R(page, s => ({ ...s.useRealism.getState().stains.shield, fire: s.useRealism.getState().fires.shield }));
+    check('a joint does nothing to a soggy card', (await shield(bob)).wet && !(await shield(bob)).parched && !(await onCard(bob, 'shield')).length, await marks(bob));
+    await move(1600, 560, 14);
+    await ann.waitForTimeout(1500);
+    check('a lighter doesn\'t light a soggy card', !(await shield(bob)).fire && !(await shield(bob)).parched, await shield(bob));
+    check('…but it dries it out', await until(async () => (await shield(bob)).parched, 5000), await shield(bob));
+    check('…still warped', await until(() => bob.locator('[data-guid=shield].soaked.parched').count(), 2000));
+    await shot(bob, 'parched');
+    check('…and then it catches', await until(async () => (await shield(bob)).fire, 5000), await shield(bob));
     await ann.mouse.up();
+    await R(ann, s => s.douse(['shield']));
     await R(ann, s => s.removeProps([...s.props.keys()]));
     await ann.waitForTimeout(2500);
     await shot(ann, 'scorches');
@@ -198,6 +231,8 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
       };
       await crop('zoom-wood', 1200, 1200);
       await crop('zoom-cloth', cloth.x, cloth.y);
+      await crop('zoom-card', 1200, 800);
+      await crop('zoom-hole', 1600, 1750);
       await crop('zoom-blast', 1650, 1200);
       await crop('zoom-flash', 750, 1200);
     }
@@ -226,6 +261,7 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
     check('marks fade, and are gone after twenty minutes', fresh > 0 && faded > 0 && faded < fresh * 0.75 && await ink(bob) === 0, [fresh, faded, await ink(bob)]);
 
     await R(ann, s => s.dryEverything());
+    check('…and mends the card', await until(() => bob.evaluate(() => getComputedStyle(document.querySelector('.tcard[data-guid="coffee"] .cardframe')).maskImage === 'none'), 3000));
     check('sanding the table takes them off', await until(async () => !(await marks(ann)).length && !(await marks(bob)).length, 3000));
 
     // Ice. One loose cube, one on a card; three more where they belong.
@@ -261,8 +297,8 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
   if (trayOnly) {
     const menu = () => ann.getByRole('button', { name: '🍺 ▾' }).click();
     await menu();
-    // The ones between this heading and the next.
-    const smokeables = ann.locator('.ctx-menu.flat .head:text-is("Smokeables") ~ .item.cell:not(.head:text-is("Miscellaneous") ~ .item)');
+    await ann.locator('.ctx-menu .item.has-sub', { hasText: 'Smokeables' }).hover();
+    const smokeables = ann.locator('.ctx-menu.sub:visible .item');
     await smokeables.filter({ hasText: 'Ashtray' }).click({ timeout: 3000 });
     check('ashtray is the seventh smokeable', await smokeables.count() === 7 &&
       await until(async () => (await propsOf(bob)).some(p => p.kind === 'ashtray'), 2000));
@@ -298,7 +334,72 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
     await ann.locator('.ctx-menu .item', { hasText: 'Stub it out' }).click({ timeout: 2500 });
     check('stubbing out leaves more ash on both screens', await until(async () =>
       (await prop('joint')).fill === 1 && (await prop('tray')).wear > 0.15, 2500), await propsOf(ann));
+    const spark = () => ann.evaluate(async () => {
+      const g = window.__engine;
+      const e = g.entities.get('joint');
+      const buzz = await import('/src/realism/buzz.ts');
+      buzz.soberUp();
+      const was = e.rec.wear;
+      for (let i = 0; i < 8; i++) g.holdFlame(g.against(g.spot(e, e.model.tip)), 0.1);
+      return { lit: e.rec.fill < 0.5, used: e.rec.wear - was, high: buzz.buzzed() };
+    });
+    await ann.waitForTimeout(2600);
+    const inTray = await spark();
+    check('sparking it in the tray lights it, and is nobody\'s hit', inTray.lit && inTray.used < 0.03 && !inTray.high, inTray);
+    check('…on both screens', await until(async () => (await prop('joint')).fill === 0, 2000));
     await R(ann, s => s.removeProps(['joint']));
+    await ann.waitForTimeout(300);
+    await R(ann, s => s.place([{ id: 'joint', kind: 'joint', p: [7, -12, 0.25], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 }]));
+    await ann.waitForTimeout(1500);
+    const out = await spark();
+    check('out of it, it\'s a hit like always', out.lit && out.used > 0.05 && out.high, out);
+    await ann.evaluate(async () => (await import('/src/realism/buzz.ts')).soberUp());
+    // A stub of one, lit: too short to reach across, so it's the one notch.
+    await R(ann, s => s.removeProps(['joint']));
+    await ann.waitForTimeout(300);
+    await R(ann, s => s.place([{ id: 'stub', kind: 'joint', p: [7, -12, 0.25], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 0, wear: 0.45 }]));
+    await ann.waitForTimeout(2000);
+    const take = async () => {
+      const a = await point('stub');
+      await ann.mouse.move(a.x, a.y);
+      await ann.mouse.down();
+      await ann.mouse.move(to.x, to.y, { steps: 14 });
+      await ann.waitForTimeout(450);
+    };
+    await take();
+    await ann.mouse.up();
+    await ann.waitForTimeout(4000);
+    const perched = await prop('stub');
+    check('a short lit joint balances on one notch', perched.fill === 0 && perched.p[2] > 0.7 && perched.p[2] < 1.1 &&
+      Math.hypot(perched.p[0] - 12, perched.p[1] + 12) < 0.6 && Math.abs(perched.q[0]) + Math.abs(perched.q[1]) < 0.15, perched);
+    await shot(ann, 'one-notch');
+    await take();
+    check('carrying it over doesn\'t put it out', (await prop('stub')).fill === 0);
+    for (let i = 0; i < 6; i++) {
+      await ann.mouse.move(to.x + (i % 2 ? -14 : 14), to.y, { steps: 5 });
+      await ann.waitForTimeout(60);
+    }
+    check('rubbing it in the tray does', await until(async () => (await prop('stub')).fill === 1, 2000), await prop('stub'));
+    await ann.mouse.up();
+    await R(ann, s => s.removeProps(['stub']));
+
+    // An empty lighter is still plastic.
+    await R(ann, s => s.place([{ id: 'husk', kind: 'lighter', p: [8, -8, 0.3], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 0, wear: 0, damage: 2 }]));
+    await ann.waitForTimeout(1000);
+    await ann.evaluate(() => {
+      const g = window.__engine, e = g.entities.get('husk'), cook = g.cook;
+      g.cook = function (dt, now, out) {
+        if (e.rec.damage < 4) out.push({ ...g.against(e.shownP), r: 17, heat: 0.8, smoke: 0.1 });
+        g.busyUntil = now + 200;
+        return cook.call(this, dt, now, out);
+      };
+      g.wake();
+    });
+    check('an empty lighter held in a flame catches', await until(async () => (await prop('husk')).damage >= 4, 12_000), await prop('husk'));
+    check('…and shrivels, slowly, for everyone', await until(async () => (await prop('husk')).damage > 4.1, 10_000) && (await prop('husk')).damage < 4.5, await prop('husk'));
+    await ann.evaluate(() => { const g = window.__engine; g.quench(g.entities.get('husk')); });
+    check('…until somebody puts it out', await until(async () => (await prop('husk')).damage >= 5, 2000), await prop('husk'));
+    await R(ann, s => { s.removeProps(['husk']); });
     await shot(ann, 'ash-in-tray');
     await ann.mouse.move(to.x, to.y);
     await ann.mouse.down();
@@ -919,7 +1020,8 @@ await ann.evaluate(async () => {
 const pretzels = async () => (await propsOf(ann)).filter((p) => p.kind === 'pretzel').length;
 const had = await pretzels();
 await ann.getByRole('button', { name: '🍺 ▾' }).click();
-for (let i = 0; i < 6; i++) await ann.locator('.ctx-menu .item', { hasText: 'Pretzel' }).click();
+await ann.locator('.ctx-menu .item.has-sub', { hasText: 'Snacks' }).hover();
+for (let i = 0; i < 6; i++) await ann.locator('.ctx-menu.sub .item', { hasText: 'Pretzel' }).click();
 check('the snack menu stays open for seconds', (await pretzels()) === had + 6, (await pretzels()) - had);
 await ann.keyboard.press('Escape');
 check('…and Escape closes it', (await ann.locator('.ctx-menu').count()) === 0);
@@ -1255,6 +1357,7 @@ check('…until it has burned off, and the glass is still there', await until(as
   };
   await R(ann, (s) => s.clearTable());
   await ann.getByRole('button', { name: /🍺/ }).click();
+  await ann.locator('.ctx-menu .item', { hasText: 'Miscellaneous' }).first().hover();
   await ann.locator('.ctx-menu .item', { hasText: 'Rack of six' }).last().click();
   await ann.waitForTimeout(2500);
   const cups = (await propsOf(bob)).filter((p) => p.kind === 'solo');
@@ -1697,6 +1800,8 @@ for (const soaked of [false, true]) {
   })();
   check(soaked ? '…but a soaked one stays bunched up' : 'a dry napkin flattens out again', soaked ? covers < 7 : covers > 9.5, covers);
 }
+await engineOf(ann);
+await engineOf(bob);
 await R(ann, (s) => { s.clearTable(); s.spawn('napkin', { x: 1200, y: 1300 }); });
 await ann.waitForTimeout(2500);
 const stroke = (page, from, to) => page.evaluate(([a, b]) => {
@@ -1704,9 +1809,32 @@ const stroke = (page, from, to) => page.evaluate(([a, b]) => {
   const V = e.eye.constructor;
   for (let i = 0; i <= 40; i++) e.snip(new V(a[0] + ((b[0] - a[0]) * i) / 40, a[1] + ((b[1] - a[1]) * i) / 40, 0.1));
 }, [from, to]);
-await stroke(ann, [9, -12.8], [15, -13.2]);
+// The pieces are where they should be from the first time they're drawn.
+for (const page of [ann, bob]) await page.evaluate(() => {
+  const e = window.__engine;
+  const { draw } = e;
+  const seen = new Set();
+  window.__astray = 0;
+  e.draw = function () {
+    for (const o of e.entities.values()) {
+      if (!o.model.cloth || seen.has(o.rec.id)) continue;
+      seen.add(o.rec.id);
+      if (o.model.object.position.distanceTo(o.shownP) > 0.5 || o.model.object.position.length() < 5) window.__astray++;
+    }
+    return draw.call(this);
+  };
+});
+await ann.evaluate(() => {
+  // As the knife does it: late in a frame, with only the drawing left to do.
+  const e = window.__engine;
+  const V = e.eye.constructor;
+  for (let i = 0; i <= 40; i++) e.snip(new V(9 + (6 * i) / 40, -12.8 - (0.4 * i) / 40, 0.1));
+  e.draw();
+});
 check('a knife right across a napkin makes two, on both screens', await until(async () => (await cloths(ann)).length === 2 && (await cloths(bob)).length === 2));
 await ann.waitForTimeout(1500);
+check('…without either turning up somewhere else first', await ann.evaluate(() => !window.__astray) && await bob.evaluate(() => !window.__astray));
+for (const page of [ann, bob]) await page.evaluate(() => { delete window.__engine.draw; });
 await stroke(ann, [12.1, -10], [11.9, -16]);
 check('…and the pieces cut again', await until(async () => (await cloths(bob)).length === 4), (await cloths(bob)).map((p) => p.id));
 await ann.waitForTimeout(1500);

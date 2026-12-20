@@ -57,7 +57,7 @@ export interface Model {
   liquid?: THREE.ShaderMaterial;
   ice?: boolean;
   ashtray?: THREE.InstancedMesh;
-  leak?: (damage: number, length: number) => void;
+  leak?: (damage: number, length: number, fuel: number, shrivelled: number) => void;
   /** Where it's lit, and where its flame or smoke comes from. */
   tip?: THREE.Vector3;
   /** The bit that glows when somebody takes a hit. */
@@ -507,21 +507,81 @@ function hollow(out: Profile, cup: Profile, half: number): Float32Array[] {
   return hulls;
 }
 
+/**
+ * Ice is nearly all reflection, and an ordinary transparent material fades its
+ * reflections along with the rest of it. So this works them out itself: a
+ * window's light in each slightly rounded face, the far edges seen through it,
+ * and the white that's frozen into the middle.
+ */
+const iceMaterial = () =>
+  new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, premultipliedAlpha: true,
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    uniforms: { seed: { value: Math.random() * 10 } },
+    vertexShader: `
+      varying vec3 vO, vN, vE; varying mat3 vTurn;
+      void main() {
+        vO = position; vN = normal;
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vE = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz - position;
+        vTurn = mat3(normalize(modelMatrix[0].xyz), normalize(modelMatrix[1].xyz), normalize(modelMatrix[2].xyz));
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: `
+      varying vec3 vO, vN, vE; varying mat3 vTurn; uniform float seed;
+      float lumps(vec3 p) {
+        p = p * 5.0 + seed;
+        return 0.5 + 0.25 * sin(p.x + 1.7 * sin(p.y * 1.3)) * sin(p.y * 1.1 + 1.3 * sin(p.z)) + 0.25 * sin(p.z * 1.7 + 1.5 * sin(p.x * 1.9 + p.y));
+      }
+      float box(vec2 p, vec2 size, float soft) {
+        vec2 d = smoothstep(size + soft, size - soft, abs(p));
+        return d.x * d.y;
+      }
+      void main() {
+        vec3 flat_ = normalize(vN);
+        // Melting rounds each face off and leaves it a little uneven.
+        vec3 n = normalize(flat_ + 0.75 * (vO - flat_ * dot(vO, flat_))
+          + 0.035 * sin(vO.yzx * 11.0 + seed) + 0.012 * sin(vO.zxy * 23.0 + seed * 2.0));
+        vec3 eye = normalize(vE);
+        float facing = max(dot(n, eye), 0.0);
+        float fresnel = 0.05 + 0.95 * pow(1.0 - facing, 3.5);
+
+        // What it mirrors: a bright window up where the sun comes from, some bounce
+        // from the other side, and a dim room.
+        vec3 r = vTurn * reflect(-eye, n);
+        vec2 p = r.xy / max(r.z, 0.15) - vec2(0.3, 0.42);
+        float pane = r.z > 0.0 ? box(p, vec2(0.2, 0.4), 0.14) : 0.0;
+        float bounce = r.z > 0.0 ? box(p + vec2(0.95, 1.05), vec2(0.4, 0.22), 0.2) : 0.0;
+        float shine = 0.6 * pane + 0.22 * bounce + fresnel * (0.3 + 0.35 * max(r.z, 0.0));
+
+        // The bevels catch it, most of all on the bright side.
+        float bevel = smoothstep(0.02, 0.3, 1.0 - max(abs(flat_.x), max(abs(flat_.y), abs(flat_.z))));
+        shine += bevel * (0.14 + 0.5 * pow(max(dot(vTurn * flat_, normalize(vec3(0.24, 0.35, 0.6))), 0.0), 3.0));
+
+        // Look in: bent on the way, and out through the far side.
+        vec3 d = refract(-eye, n, 0.76);
+        vec3 out_ = abs(sign(d) * 0.43 - vO) / (abs(d) + 1e-4);
+        vec3 far = abs(vO + d * min(out_.x, min(out_.y, out_.z)));
+        float second = far.x + far.y + far.z - max(far.x, max(far.y, far.z)) - min(far.x, min(far.y, far.z));
+        float edges = smoothstep(0.35, 0.41, second) * (1.0 - bevel);
+
+        // Air, frozen in: thickest in the middle, with a flaw or two across it.
+        vec3 in_ = vO + d * 0.36;
+        float core = smoothstep(0.42, 0.08, length(in_));
+        float cloud = core * smoothstep(0.35, 0.85, lumps(in_));
+        float flaw = core * smoothstep(0.05, 0.0, abs(lumps(in_.zxy * 0.8 + 3.0) - 0.52)) * 0.5;
+
+        float white = 0.4 * cloud + 0.3 * flaw + 0.2 * edges;
+        float body = 0.1 + 0.16 * fresnel;
+        vec3 c = vec3(0.62, 0.83, 0.93) * body + vec3(0.88, 0.96, 1.0) * white + vec3(1.0, 0.99, 0.96) * shine;
+        float a = clamp(body + white + shine, 0.0, 1.0);
+        gl_FragColor = vec4(min(c, vec3(a)), a);
+      }`,
+  });
+
 function iceCube(): Model {
   const object = new THREE.Group();
-  const cube = new RoundedBoxGeometry(0.86, 0.86, 0.86, 2, 0.13);
-  const colors = [];
-  const n = cube.attributes.normal;
-  for (let i = 0; i < n.count; i++) {
-    const edge = Math.max(Math.abs(n.getX(i)), Math.abs(n.getY(i)), Math.abs(n.getZ(i))) < 0.99;
-    // Let the drink show through each face, retaining a glint at the bevel.
-    if (edge) colors.push(0.86, 0.97, 1, 0.54);
-    else colors.push(0.72, 0.93, 1, 0.14);
-  }
-  cube.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
-  const ice = mesh(cube, solid('#ffffff', 0.14, {
-    vertexColors: true, transparent: true, depthWrite: false, envMapIntensity: 1.5,
-  }), false);
+  const ice = mesh(new RoundedBoxGeometry(0.86, 0.86, 0.86, 4, 0.13), iceMaterial(), false);
   ice.renderOrder = 2;
   object.add(ice);
   return { object, ice: true, half: 0.43, radius: 0.75, hulls: [], density: 0.5, bounce: 0.14, friction: 0.16 };
@@ -1403,15 +1463,50 @@ function lighter(): Model {
   const rest = p.clone();
   const red = solid('#d8262c', 0.18);
   const was = red.color.clone();
+  // See-through plastic, red with what's in it. Where the fuel's gone it's
+  // pale and clear, with the wall down the middle and the wick's tube.
+  const fuel = { value: 1 };
+  const charred = { value: 0 };
+  red.onBeforeCompile = (shader) => {
+    shader.uniforms.fuel = fuel;
+    shader.uniforms.charred = charred;
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vIn;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvIn = position;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vIn;\nuniform float fuel, charred;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float top = mix(-1.4, 0.85, fuel) + 0.05 * (1.0 - fuel) * vIn.y * vIn.y * 6.0;
+        float dry = smoothstep(top - 0.015, top + 0.015, vIn.x);
+        float wall = max(smoothstep(0.27, 0.36, abs(vIn.y)), smoothstep(-1.15, -1.27, vIn.x));
+        wall = max(wall, smoothstep(0.045, 0.025, abs(vIn.y)) * 0.8);
+        float tube = smoothstep(0.05, 0.035, abs(vIn.y - 0.16)) * step(-1.05, vIn.x);
+        vec3 clear_ = mix(mix(diffuseColor.rgb, vec3(0.93, 0.66, 0.63), 0.6), diffuseColor.rgb, wall * 0.75);
+        clear_ = mix(clear_, vec3(0.95, 0.92, 0.88), tube * 0.8);
+        float line = dry * smoothstep(top + 0.07, top + 0.02, vIn.x);
+        diffuseColor.rgb = mix(diffuseColor.rgb, mix(clear_, vec3(1.0, 0.85, 0.82), line * 0.7), dry);
+        diffuseColor.a *= mix(1.0, max(0.42, max(wall, max(tube, line)) * 0.85), dry);
+        // Burning, it blackens from the far end up.
+        float soot = smoothstep(0.0, 0.5, charred * 2.2 - (vIn.x + 1.35) / 2.1 + 0.18 * sin(vIn.x * 17.0 + vIn.y * 11.0) * min(1.0, charred * 4.0));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.022, 0.018, 0.016), soot * 0.97);
+        diffuseColor.a = mix(diffuseColor.a, 1.0, soot);`);
+  };
   object.add(mesh(body.translate(-0.3, 0, 0), red));
+  let gone = 0;
+  let puffed = 0;
   const swell = (t: number) => {
+    puffed = t;
     // Out in the middle, where it's weakest, and lumpy with it.
     for (let i = 0; i < p.count; i++) {
       v.fromBufferAttribute(rest, i);
       const belly = 1 - Math.min(1, Math.abs(v.x + 0.1) / 1.15) ** 2.5;
       const lumps = 0.5 * Math.sin(v.x * 5.2 + 1) + 0.35 * Math.sin(v.x * 11 + v.y * 6);
       const out = t * belly * (1 + 0.35 * lumps);
-      p.setXYZ(i, v.x * (1 + 0.06 * t) - 0.3, v.y * (1 + 0.62 * out) + 0.1 * t * belly * Math.sin(v.x * 3.1), v.z * (1 + 1.35 * out));
+      const x = v.x * (1 + 0.06 * t) - 0.3;
+      const y = v.y * (1 + 0.62 * out) + 0.1 * t * belly * Math.sin(v.x * 3.1);
+      // Shrivelled, it draws up toward the metal, pinched and bent, and slumps.
+      const away = Math.min(1, (0.75 - x) / 1.6) * gone;
+      const pinch = 1 - away * (0.52 + 0.3 * Math.sin(v.x * 6.3 + 0.7) + 0.12 * Math.sin(v.x * 14 + v.y * 9));
+      const z = v.z * (1 + 1.35 * out) * (1 - 0.55 * away + 0.2 * away * Math.sin(v.x * 9 + v.y * 12));
+      p.setXYZ(i, 0.75 - (0.75 - x) * (1 - 0.5 * gone), y * pinch + 0.3 * away ** 2, z - 0.1 * away);
     }
     p.needsUpdate = true;
     body.computeVertexNormals();
@@ -1455,8 +1550,17 @@ function lighter(): Model {
   plume.renderOrder = 7;
   cut.visible = plume.visible = false;
   object.add(cut, plume);
-  const leak = (damage: number, length: number) => {
-    cut.visible = damage > 0;
+  const leak = (damage: number, length: number, left: number, shrivelled: number) => {
+    fuel.value = left;
+    if (shrivelled !== gone) {
+      gone = charred.value = shrivelled;
+      swell(puffed);
+    }
+    if (red.transparent !== left < 1) {
+      red.transparent = left < 1;
+      red.needsUpdate = true;
+    }
+    cut.visible = damage > 0 && gone < 0.08;
     cut.scale.y = damage > 1 ? 1.45 : 1;
     plume.visible = length > 0;
     if (!plume.visible) return;

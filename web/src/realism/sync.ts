@@ -73,6 +73,8 @@ export interface Stain {
   wet?: number;
   /** Wet with something that burns: how blue. 0 or absent, and it's fireproof. */
   booze?: number;
+  /** Was wet, and a flame has dried it: it'll burn again, but never lie flat. */
+  parched?: boolean;
   dust?: number;
   burnt?: number;
 }
@@ -87,8 +89,12 @@ export interface Ring {
   ash?: number;
 }
 
-/** Where the table (or a mat) got burned, in table units. */
+/** Where the table (or a mat) got burned, in table units; or a card, from its
+ * top left corner. */
 export interface Scorch {
+  /** The card it's in, and which side of it. */
+  on?: string;
+  side?: string;
   id: string;
   /** By something that lay there and burned, a spill, or an explosion. */
   kind: 'burn' | 'flash' | 'blast';
@@ -98,7 +104,8 @@ export interface Scorch {
   h: number;
   /** How badly, 0…1. It's sent again, under the same id, as that gets worse. */
   heat: number;
-  /** When, by the table's clock. It fades with age, on each screen by itself. */
+  /** When, by the table's clock. It fades with age, on each screen by itself
+   * (though not from a card: that's for mopping up to put right). */
   n: number;
 }
 
@@ -115,7 +122,7 @@ type Msg =
   | { k: 'out'; ids: string[]; n: number }
   | { k: 'cut'; cut: Cut }
   | { k: 'scorch'; s: Scorch }
-  | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[]; booze?: number[]; n: number }
+  | { k: 'stain'; what: 'wet' | 'dust' | 'clean' | 'parch'; guids: string[]; booze?: number[]; n: number }
   | { k: 'ash'; x: number; y: number; amount: number; n: number }
   | { k: 'dry'; n: number }
   | { k: 'flip' }
@@ -272,8 +279,11 @@ function learn(news: [key: string, n: number, what: number, ago?: number][]): vo
         continue;
       }
       const { [kind as 'wet' | 'dust' | 'burnt']: _, ...rest } = stains[id] ?? {};
-      if (kind === 'wet') delete rest.booze;
-      const now: Stain = !what ? rest : { ...rest, [kind]: since, ...(kind === 'wet' && { booze: Math.min(1, what - 1) }) };
+      if (kind === 'wet') {
+        delete rest.booze;
+        delete rest.parched;
+      }
+      const now: Stain = !what ? rest : { ...rest, [kind]: since, ...(kind === 'wet' && (what < 1 ? { parched: true } : { booze: Math.min(1, what - 1) })) };
       if (Object.keys(now).length) stains[id] = now;
       else delete stains[id];
     }
@@ -318,7 +328,7 @@ function unpack(a: unknown): PropRec | null {
   }
   // One NaN would take down the whole physics world.
   if (!n.every((x) => Number.isFinite(x) && Math.abs(x) < 1e9)) return null;
-  if (a.length === 19 && (kind !== 'lighter' || ![1, 2, 3].includes(n[15]))) return null;
+  if (a.length === 19 && (kind !== 'lighter' || !([1, 2, 3].includes(n[15]) || (n[15] >= 4 && n[15] < 6)))) return null;
   const len = Math.hypot(n[7], n[8], n[9], n[10]);
   if (len < 0.1) return null;
   return {
@@ -481,7 +491,7 @@ function addScorch(s: Scorch): void {
 
 const validScorch = (s: Scorch | undefined): s is Scorch =>
   !!s && typeof s.id === 'string' && ['burn', 'flash', 'blast'].includes(s.kind) && [s.x, s.y, s.w, s.h, s.heat, s.n].every(Number.isFinite) &&
-  s.w > 0 && s.h > 0 && s.w <= 1000 && s.h <= 1000 && s.heat > 0 && s.heat <= 1;
+  [s.on, s.side].every((v) => v === undefined || typeof v === 'string') && s.w > 0 && s.h > 0 && s.w <= 1000 && s.h <= 1000 && s.heat > 0 && s.heat <= 1;
 
 export function scorch(mark: Omit<Scorch, 'n'>): void {
   if (!seated() || useRealism.getState().mode === 'off') return;
@@ -506,25 +516,27 @@ export function dryingSince(guid: string): number {
   return 0;
 }
 
-function applyStain(what: 'wet' | 'dust' | 'clean', guids: string[], n: number, booze: unknown[] = []): void {
+function applyStain(what: 'wet' | 'dust' | 'clean' | 'parch', guids: string[], n: number, booze: unknown[] = []): void {
   learn(guids.flatMap((g, i): [string, number, number][] => {
     // A napkin gets the wet off. It can't unburn a card.
     if (what === 'clean') return [[`wet:${g}`, n, 0], [`dust:${g}`, n, 0]];
+    if (what === 'parch') return [[`wet:${g}`, n, 0.5]];
     const proof = booze[i];
     return [[`${what}:${g}`, n, what === 'wet' && typeof proof === 'number' && proof > 0 ? 1 + Math.min(1, proof) : 1]];
   }));
 }
 
 /** Too wet to catch, and not with booze. */
-export const fireproof = (s: Stain | undefined): boolean => !!s?.wet && !s.booze;
+export const fireproof = (s: Stain | undefined): boolean => !!s?.wet && !s.booze && !s.parched;
 
-export function stain(what: 'wet' | 'dust' | 'clean', guids: string[], booze?: number[]): void {
+export function stain(what: 'wet' | 'dust' | 'clean' | 'parch', guids: string[], booze?: number[]): void {
   const { stains, mode } = useRealism.getState();
   if (mode === 'off') return;
   const fresh = guids.filter((g, i) =>
     what === 'clean' ? stains[g]?.wet || stains[g]?.dust
+      : what === 'parch' ? fireproof(stains[g])
       // Rum on a wet card makes it flammable, and water on a rummy one puts a stop to that.
-      : !stains[g]?.[what] || (what === 'wet' && booze && !!stains[g].booze !== booze[i] > 0));
+      : !stains[g]?.[what] || (what === 'wet' && stains[g].parched) || (what === 'wet' && booze && !!stains[g].booze !== booze[i] > 0));
   if (!fresh.length) return;
   const proofs = booze && fresh.map((g) => booze[guids.indexOf(g)]);
   const n = tick();
@@ -841,7 +853,7 @@ fxHooks.receive = (ev) => {
       }
       break;
     case 'stain':
-      if (Array.isArray(m.guids) && ['wet', 'dust', 'clean'].includes(m.what)) applyStain(m.what, m.guids, heard(m.n), Array.isArray(m.booze) ? m.booze : []);
+      if (Array.isArray(m.guids) && ['wet', 'dust', 'clean', 'parch'].includes(m.what)) applyStain(m.what, m.guids, heard(m.n), Array.isArray(m.booze) ? m.booze : []);
       break;
     case 'fire':
     case 'out': {

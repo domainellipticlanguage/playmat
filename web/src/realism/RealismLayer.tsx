@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, type CSSProperties, type RefObject } from 'react';
 import type { CardState } from '@playmat/shared';
 import { useGame } from '../store';
 import { CARD_H, CARD_W, TABLE, type ViewTransform } from '../view';
@@ -6,8 +6,8 @@ import { CARVE_PX, CUT_LAYERS, drawCuts, joined, setCarveCanvas, slit } from './
 import { showBuzz } from './buzz';
 import type { Engine } from './engine';
 import { drawRings } from './rings';
-import { ageOf, drawScorches, scorchLeft } from './scorch';
-import { engineHooks, onFloor, useRealism, dryingSince } from './sync';
+import { ageOf, cardBurns, drawScorches, scorchLeft } from './scorch';
+import { engineHooks, onFloor, useRealism, dryingSince, type Scorch } from './sync';
 import { animateFling } from './throw';
 import { flipWorld } from './flip';
 
@@ -124,7 +124,8 @@ export function TableRings() {
 /** Where things have burned. Under the knife marks, which go deeper. */
 export function TableScorches() {
   const running = useRunning();
-  const scorches = useRealism((s) => s.scorches);
+  const all = useRealism((s) => s.scorches);
+  const scorches = useMemo(() => all.filter((s) => !s.on), [all]);
   const seats = useGame((s) => s.players.map((p) => p.seat).sort().join());
   const ref = useRef<HTMLCanvasElement>(null);
   const [aged, age] = useReducer((n: number) => n + 1, 0);
@@ -135,7 +136,7 @@ export function TableScorches() {
     return () => clearInterval(timer);
   }, [shown]);
   useLayoutEffect(() => {
-    if (shown && ref.current) drawScorches(ref.current, scorches, seats ? seats.split(',').map(Number) : []);
+    if (shown && ref.current) drawScorches(ref.current, scorches, seats ? seats.split(',').map(Number) : [], age);
   }, [shown, scorches, seats, aged]);
   return shown ? <canvas ref={ref} className="carved-table scorched-table" width={CARVE_PX} height={CARVE_PX} style={{ width: TABLE, height: TABLE }} /> : null;
 }
@@ -188,6 +189,28 @@ export function CardCuts({ guid, side }: { guid: string; side: string }) {
   );
 }
 
+/** Where something smoldered on a card. The holes are real ones: the style goes
+ * on the card's frame, and what's under it shows. */
+export function useCardBurns(guid: string, side: string): { style?: CSSProperties; burns: JSX.Element | null } {
+  const running = useRunning();
+  // As text, so that only the card that's burning is drawn again.
+  const marks = useRealism((s) => (s.scorches.some((c) => c.on === guid) ? JSON.stringify(s.scorches.filter((c) => c.on === guid)) : ''));
+  return useMemo(() => {
+    if (!running || !marks) return { burns: null };
+    const { brown, rims, mask } = cardBurns(JSON.parse(marks) as Scorch[], side);
+    return {
+      style: mask ? { maskImage: mask, maskSize: 'calc(100% + 48px) calc(100% + 48px)', maskPosition: '-24px -24px', maskRepeat: 'no-repeat', maskClip: 'no-clip' } : undefined,
+      burns: (
+        <svg className="card-cuts card-burns" viewBox={`0 0 ${CARD_W} ${CARD_H}`}>
+          {brown.map(({ x, y, r, heat }, i) => <circle key={i} cx={x} cy={y} r={r} opacity={0.35 + 0.65 * heat} />)}
+          <path className="soot" d={rims} />
+          <path className="rim" d={rims} />
+        </svg>
+      ),
+    };
+  }, [running, marks, side]);
+}
+
 /** CSS classes for what has befallen a card: ' soaked', ' dusty', ' on-floor'. */
 export function useCardMishaps(card: CardState): string {
   const full = useRealism((s) => s.mode === 'on' && !s.unavailable);
@@ -195,5 +218,5 @@ export function useCardMishaps(card: CardState): string {
   const fire = useRealism((s) => s.fires[card.guid]);
   const hidden = useGame((s) => s.prefs.hideRealism);
   if (!full || hidden) return '';
-  return ` sleeved${stains?.wet ? ' soaked' : dryingSince(card.guid) ? ' soaked drying' : ''}${stains?.dust ? ' dusty' : ''}${stains?.burnt ? ' burnt' : fire ? ' burning' : ''}${onFloor(card) ? ' on-floor' : ''}`;
+  return ` sleeved${stains?.wet ? (stains.parched ? ' soaked parched' : ' soaked') : dryingSince(card.guid) ? ' soaked drying' : ''}${stains?.dust ? ' dusty' : ''}${stains?.burnt ? ' burnt' : fire ? ' burning' : ''}${onFloor(card) ? ' on-floor' : ''}`;
 }

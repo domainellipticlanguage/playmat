@@ -1,5 +1,6 @@
 /** Realistic mode's entries in the table's menus. */
 import { buzzed, soberUp } from './buzz';
+import { isSheet } from '../touchMenus';
 import type { CtxMenuItem } from '../uiStore';
 import { newGuid } from '@playmat/shared';
 import * as actions from '../actions';
@@ -86,24 +87,29 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
   ];
 }
 
-/** All on one page, under a heading, rather than a submenu each. */
-const section = (label: string, items: CtxMenuItem[]): CtxMenuItem[] => [{ head: true, label }, ...items.map((i) => ({ ...i, cell: true }))];
+/** With a mouse, a submenu each: they're quick, and leave the table in view.
+ * On a phone, all on one page under headings, to save going in and out. */
+const section = (label: string, items: CtxMenuItem[]): CtxMenuItem[] =>
+  isSheet() ? [{ head: true, label }, ...items.map((i) => ({ ...i, cell: true }))] : [{ label, children: items }];
 
 /** The topbar's snack menu. */
 export function snackItems(): CtxMenuItem[] {
   if (!running()) return [];
   const { fires } = useRealism.getState();
   const muted = useGame.getState().prefs.muteRealism;
-  return [
-    // Can't wait for anyone to scroll.
+  const urgent: CtxMenuItem[] = [
     ...(Object.keys(fires).length ? [{ label: '🧯 Put out the fire', action: () => douse(Object.keys(useRealism.getState().fires)) }] : []),
     ...(buzzed() ? [{ label: '☕ Sober up (me)', action: soberUp }] : []),
+  ];
+  return [
+    // Nobody should have to scroll for those.
+    ...(isSheet() ? urgent : []),
     ...section('Drinks', put('drink')),
     ...section('Soft drinks', put('drink', undefined, true)),
     ...section('Snacks', put('food')),
     ...section('Smokeables', put('smoke')),
     ...section('Miscellaneous', [...put('pet'), ...put('gear'), ...put('tool'), rackItem()]),
-    { head: true, label: 'The table' },
+    ...(isSheet() ? [{ head: true, label: 'The table' }] : [{ sep: true, label: '' }, ...urgent]),
     { label: 'Mop up, sand the table, fix the cards', action: () => {
       dryEverything();
       actions.retrieveStrays(onFloor);

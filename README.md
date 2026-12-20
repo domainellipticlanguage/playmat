@@ -185,11 +185,16 @@ Loose cubes leave a puddle, and wet any card they're sitting on.
 Fire marks the table and the playmats. Anything that burns down on them leaves
 a scorch, a lighter held to one spot for a few seconds does too, and so does a lit
 joint left lying outside an ashtray. Burning spirits singe a wider patch, and an
-exploding lighter leaves a blast mark. Cards shield what's under them. The marks
+exploding lighter leaves a blast mark. Cards shield what's under them, though a
+lit joint left on a card burns a hole in it. The marks on the table
 fade after five minutes and are gone after twenty, or sand them off from the menu.
 
+A soaked card won't burn, but hold a lighter to it and it dries out, warped for
+good, and will catch if you keep going. A joint isn't hot enough to dry one.
+
 Under Smokeables, set a joint down gently over an ashtray to rest it in
-the grooves. Right-click the joint or tray to stub it out. Tip the tray to
+the grooves, lit end over the tray. Rub it back and forth in there to stub it
+out, or right-click the joint or tray. Tip the tray to
 scatter ash, then wipe it away with a napkin. The tray also has an Empty
 ashtray command.
 
@@ -206,7 +211,8 @@ by hand or right-click the knife to slide both off.
 
 A glancing knife stroke can scratch a lighter. A deeper cut or another pass can send it
 skittering across the table. The escaping jet can catch fire independently of
-the case. Cutting a hot lighter can set it off early.
+the case. Cutting a hot lighter can set it off early. An empty one can't go off,
+but held in a flame the plastic catches, and slowly shrivels up.
 
 With the dev servers running, `node scripts/realism-smoke.mjs --heat` checks
 the heat interactions in two browsers. Run `node scripts/realism-smoke.mjs --physics`
