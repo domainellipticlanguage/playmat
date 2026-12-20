@@ -45,7 +45,11 @@ run('npx vite build', join(root, 'web'), {
 });
 
 // 4. Upload + invalidate
-run(`aws s3 sync web/dist "s3://${outputs.WebBucket}" --delete`);
+// Everything in assets/ is immutable: named for its contents, cached for good,
+// and never deleted, so a tab left open across a deploy still finds its files.
+run(`aws s3 sync web/dist/assets "s3://${outputs.WebBucket}/assets" --cache-control "public, max-age=31536000, immutable"`);
+// The rest (the page that points at them) is checked every time.
+run(`aws s3 sync web/dist "s3://${outputs.WebBucket}" --exclude "assets/*" --cache-control no-cache --delete`);
 run(
   `aws cloudfront create-invalidation --distribution-id ${outputs.DistributionId} --paths "/*" --no-cli-pager`
 );
