@@ -7,6 +7,10 @@ const CRUCIBLE_NPM = 'https://www.npmjs.com/package/mtg-crucible';
 export function About() {
   return (
     <div className="lobby about">
+      <a className="home" href="#" title="Back to the lobby">
+        <img src="/favicon.svg" alt="" />
+        Home
+      </a>
       <h1>
         <a href="#">
           <img src="/logo.svg" alt="Playmat" style={{ width: 'min(280px, 70vw)', display: 'block' }} />
