@@ -384,12 +384,13 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
     await R(ann, s => s.removeProps(['stub']));
 
     // An empty lighter is still plastic.
-    await R(ann, s => s.place([{ id: 'husk', kind: 'lighter', p: [8, -8, 0.3], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 0, wear: 0, damage: 2 }]));
+    await R(ann, s => s.place([{ id: 'early', kind: 'lighter', p: [8, -9.2, 0.3], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 }, { id: 'husk', kind: 'lighter', p: [8, -8, 0.3], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 0, wear: 0, damage: 2 }]));
     await ann.waitForTimeout(1000);
     await ann.evaluate(() => {
       const g = window.__engine, e = g.entities.get('husk'), cook = g.cook;
       g.cook = function (dt, now, out) {
         if (e.rec.damage < 4) out.push({ ...g.against(e.shownP), r: 17, heat: 0.8, smoke: 0.1 });
+        else window.__caught ??= g.entities.get('early').rec.wear;
         g.busyUntil = now + 200;
         return cook.call(this, dt, now, out);
       };
@@ -397,9 +398,72 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
     });
     check('an empty lighter held in a flame catches', await until(async () => (await prop('husk')).damage >= 4, 12_000), await prop('husk'));
     check('…and shrivels, slowly, for everyone', await until(async () => (await prop('husk')).damage > 4.1, 10_000) && (await prop('husk')).damage < 4.5, await prop('husk'));
+    // Whichever was there first.
+    check('…and cooks a full one beside it', await until(async () => {
+      const full = await prop('early');
+      return !full || full.wear > await ann.evaluate(() => window.__caught) + 0.15;
+    }, 12_000), await prop('early'));
+    await R(ann, s => { s.removeProps(['early']); s.place([{ id: 'snack', kind: 'cheeto', p: [8, -9.1, 0.4], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 }]); });
+    check('…and sets light to a snack, like any fire', await until(() => R(bob, s => !!s.useRealism.getState().fires.snack), 12_000), await propsOf(bob));
+    await R(ann, s => s.removeProps(['snack']));
     await ann.evaluate(() => { const g = window.__engine; g.quench(g.entities.get('husk')); });
     check('…until somebody puts it out', await until(async () => (await prop('husk')).damage >= 5, 2000), await prop('husk'));
     await R(ann, s => { s.removeProps(['husk']); });
+
+    // Smoked, ground, packed again.
+    await R(ann, s => s.place([
+      { id: 'bong', kind: 'bong', p: [16, -8, 4], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 },
+      { id: 'bowl', kind: 'bowl', p: [8, -15, 0.5], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 },
+      { id: 'mill', kind: 'grinder', p: [7, -11, 0.5], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 },
+    ]));
+    await ann.waitForTimeout(2000);
+    const hits = async (id) => {
+      for (let i = 0; i < 12; i++) {
+        const was = JSON.stringify([(await prop(id)).wear, (await prop(id)).damage]);
+        await ann.evaluate(id => { const g = window.__engine, e = g.entities.get(id); e.hitAt = -1e9; g.takeHit(e); }, id);
+        if (!await until(async () => JSON.stringify([(await prop(id)).wear, (await prop(id)).damage]) !== was, 1200)) return i;
+      }
+    };
+    const smoked = [await hits('bowl'), await hits('bong')];
+    check('a bowl and a bong run out', smoked[0] === 4 && smoked[1] === 3, smoked);
+    const dirty = (await prop('bong')).wear;
+    const bowlAt = async (id) => {
+      const p = await ann.evaluate(id => { const g = window.__engine, e = g.entities.get(id); return g.against(g.spot(e, e.model.tip)); }, id);
+      return toScreen(ann, p.x, p.y);
+    };
+    const put = async (id, at) => {
+      const a = await point(id);
+      await ann.mouse.move(a.x, a.y);
+      await ann.mouse.down();
+      await ann.mouse.move(at.x, at.y, { steps: 14 });
+      await ann.waitForTimeout(500);
+      if (SHOT) await shot(ann, `over-${id.length > 5 ? 'bowl' : id}`);
+      await ann.mouse.up();
+    };
+    for (const [i, into] of ['bowl', 'bong'].entries()) {
+      await R(ann, (s, v, g, i) => s.place([{ id: `bud${i}`, kind: 'bud', p: [10, -5, 0.5], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 }]), i);
+      await ann.waitForTimeout(1500);
+      await put(`bud${i}`, await point('mill'));
+      const heap = async () => (await propsOf(bob)).find(p => p.kind === 'ground' && p.state === 1);
+      check('bud dropped on the grinder comes out ground', await until(async () => await heap() && !await prop(`bud${i}`), 6000), await propsOf(bob));
+      await shot(ann, 'ground');
+      const { id } = await heap();
+      await put(id, await bowlAt(into));
+      check(`…and packs the ${into} again`, await until(async () => !await prop(id) && !(into === 'bong' ? (await prop('bong')).damage : (await prop('bowl')).wear), 3000), await propsOf(bob));
+    }
+    for (const id of ['bowl', 'bong']) {
+      await hits(id);
+      const b = await bowlAt(id);
+      await ann.mouse.click(b.x, b.y, { button: 'right' });
+      const pack = ann.locator('.ctx-menu .item', { hasText: 'Pack it again' });
+      const offered = await until(() => pack.count(), 2000) && !await ann.locator('.ctx-menu .item', { hasText: 'Take a hit' }).count();
+      if (offered) await pack.click();
+      check(`right-clicking the ${id} packs it too`, offered && await until(async () => !(id === 'bong' ? (await prop('bong')).damage : (await prop('bowl')).wear), 2000), await prop(id));
+    }
+    check('the bong water is as dirty as ever', dirty > 0.3 && (await prop('bong')).wear >= dirty, [dirty, (await prop('bong')).wear]);
+    check('nothing got knocked over', (await Promise.all(['bong', 'bowl', 'mill'].map(prop))).every(p => p && Math.hypot(p.q[0], p.q[1]) < 0.2), await propsOf(bob));
+    await R(ann, s => { s.removeProps(['bong', 'bowl', 'mill']); });
+    await ann.evaluate(async () => (await import('/src/realism/buzz.ts')).soberUp());
     await shot(ann, 'ash-in-tray');
     await ann.mouse.move(to.x, to.y);
     await ann.mouse.down();

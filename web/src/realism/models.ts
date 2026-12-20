@@ -1701,7 +1701,25 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, ashtray, bud };
+/** What comes out of a grinder: a little heap of crumbs. */
+function ground(): Model {
+  const object = new THREE.Group();
+  object.add(mesh(roughen(new THREE.SphereGeometry(0.5, 24, 16).scale(1, 0.9, 0.36), 0.06, 12).translate(0, 0, -0.06), solid('#566f2b', 1)));
+  const crumbs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1), solid('#ffffff', 1), 70);
+  const m = new THREE.Matrix4();
+  for (let i = 0; i < 70; i++) {
+    const a = i * 2.4;
+    const r = 0.72 * Math.sqrt((i + 0.5) / 70);
+    const size = 0.035 + (i * 0.37) % 0.04;
+    crumbs.setMatrixAt(i, m.makeRotationZ(a * 3).scale(new THREE.Vector3(size * 1.5, size, size))
+      .setPosition(r * Math.cos(a), r * Math.sin(a), Math.max(-0.14, 0.18 * Math.sqrt(Math.max(0, 1 - (r / 0.5) ** 2)) - 0.04)));
+    crumbs.setColorAt(i, new THREE.Color(['#6f8a38', '#4a6325', '#86a048', '#5a7430', '#a8692f'][i % 5]));
+  }
+  object.add(crumbs);
+  return { object, half: 0.17, radius: 0.7, hulls: [boxHull(0.5, 0.45, 0.17)], density: 0.1, bounce: 0, friction: 1 };
+}
+
+const FOOD: Partial<Record<Shape, () => Model>> = { marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, ashtray, bud, ground };
 
 /** `id`: which cat. */
 export function buildModel(kind: string, id = '', wear = 0): Model {

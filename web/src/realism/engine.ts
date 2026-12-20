@@ -88,6 +88,8 @@ interface Prop {
   lickedUntil?: number;
   sprayUntil?: number;
   kickAt?: number;
+  /** A grinder with something in it: until when it'll be at it. */
+  grindUntil?: number;
   scoring?: boolean;
   roastSince?: number;
   mount?: { knife: Prop; slot: number; collider: RAPIER.Collider; x: number };
@@ -355,6 +357,8 @@ const SOUNDS: Partial<Record<Shape, Noise>> = {
 };
 /** A cat would. (It can't get at what's still in a cup.) */
 const edible = (kind: string): boolean => kind === 'jello' || (PROPS[kind].group === 'food' && kind !== 'jelloshot');
+/** Held, these don't push what they're being put in. */
+const SMALL = new Set(['bud', 'ground']);
 const CHEWY = new Set(['jello', 'worm', 'fish', 'marshmallow']);
 /** Goes to pieces on the floor. */
 const BREAKS = new Set<Shape>(['bottle', 'gin', 'spritzer', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl', 'ashtray']);
@@ -370,7 +374,12 @@ const FUSE_SECS = 7;
  * a bit while it's burning, 5 and a bit if it's gone out. */
 const PLASTIC_SECS = 40;
 const SHRUNK = 0.99;
+/** How much of what's packed in it has been smoked. */
+const smoked = (r: PropRec): number => (PROPS[r.kind].pack ? r.damage ?? 0 : PROPS[r.kind].shape === 'bowl' ? r.wear : 0);
+const spent = (r: PropRec): boolean => smoked(r) > 0.99;
 const shrivelling = (r: PropRec): boolean => (r.damage ?? 0) >= 4 && r.damage! < 5;
+/** A lighter whose case is on fire, full or empty. */
+const ablaze = (e: Prop): boolean => !!e.model.swell && (e.rec.wear >= ALIGHT || shrivelling(e.rec));
 const shrivelled = (r: PropRec): number => ((r.damage ?? 0) >= 4 ? r.damage! % 1 : 0);
 /** How far a blast reaches, for this many lighters. */
 const blastReach = (n: number): number => Math.min(13, 8 * n ** 0.3);
@@ -2193,16 +2202,72 @@ export class Engine {
 
   /** Light it, or have somebody light it: my hit, so my count. */
   private takeHit(e: Prop): void {
-    const { hits } = PROPS[e.rec.kind];
+    const { hits, pack } = PROPS[e.rec.kind];
     if (hitPhase(e, performance.now()) < 1) return;
-    if (hits && PROPS[e.rec.kind].shape === 'bowl' && e.rec.wear >= 1) return;
+    if (spent(e.rec)) return;
     sendPuff(e.rec.id);
     if (!hits) return;
     toke(e.rec.kind);
     this.claim(e);
-    e.rec = { ...e.rec, wear: Math.min(1, e.rec.wear + 1 / hits), ...(e.model.paperwork && { fill: 0 }) };
+    e.rec = { ...e.rec, wear: Math.min(1, e.rec.wear + 1 / hits), ...(e.model.paperwork && { fill: 0 }), ...(pack && { damage: Math.min(1, smoked(e.rec) + 1 / pack) }) };
     props.set(e.rec.id, e.rec);
     this.publish(e, e.rec.state === HELD ? HELD : MOVING, performance.now());
+  }
+
+  /** Bud over a grinder, or ground over a bowl that's been smoked from: what
+   * it'd go in, if it were let go of here, and how high up that is. */
+  private goesIn(e: Prop): { into: Prop; z: number } | null {
+    const { kind } = e.rec;
+    if (kind !== 'bud' && kind !== 'ground') return null;
+    const at = this.against(e.shownP);
+    let near = 95;
+    let found: ReturnType<Engine['goesIn']> = null;
+    for (const o of this.entities.values()) {
+      if (o.rec.state === HELD || (kind === 'bud' ? o.rec.kind !== 'grinder' || o.grindUntil : !smoked(o.rec))) continue;
+      const top = kind === 'bud' ? o.shownP : this.spot(o, o.model.tip!);
+      const to = this.against(top);
+      const d = Math.hypot(to.x - at.x, to.y - at.y);
+      if (d < near) [near, found] = [d, { into: o, z: top.z + (kind === 'bud' ? o.model.half : 0) }];
+    }
+    return found;
+  }
+
+  private pack(e: Prop): void {
+    e.rec = { ...e.rec, ...(PROPS[e.rec.kind].pack ? { damage: undefined } : { wear: 0 }) };
+    props.set(e.rec.id, e.rec);
+  }
+
+  private putIn(e: Prop, into: Prop): void {
+    this.claim(into);
+    if (e.rec.kind === 'bud') into.grindUntil = performance.now() + 1500;
+    else {
+      this.pack(into);
+      play('crunch', 0.35, this.pan(into.shownP.x, into.shownP.y));
+    }
+    this.publish(into, MOVING, performance.now());
+    removeProps([e.rec.id]);
+    this.wake(1600);
+  }
+
+  /** Back and forth a few times, and out it comes. */
+  private grind(e: Prop, now: number): void {
+    const left = e.grindUntil! - now;
+    this.busyUntil = Math.max(this.busyUntil, now + 150);
+    if (left > 0) {
+      if (e.rec.state !== HELD) e.body.setAngvel({ x: 0, y: 0, z: 11 * Math.sin(left / 75) }, true);
+      e.stillFor = 0;
+      if (now - e.soundAt > 230) {
+        e.soundAt = now;
+        play('crunch', 0.4, this.pan(e.shownP.x, e.shownP.y));
+      }
+      return;
+    }
+    e.grindUntil = undefined;
+    if (e.rec.state !== HELD) e.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    const { x, y, z } = e.shownP;
+    const d = this.right;
+    // Not while everything's being gone through.
+    setTimeout(() => !this.dead && place([{ id: newId(), kind: 'ground', fill: 1, wear: 0, q: [0, 0, 0, 1], p: [x + d.x * 1.9, y + d.y * 1.9, Math.max(0.3, z - 0.2)], v: [d.x, d.y, 0] }]));
   }
 
   /** Where a point on a prop is. */
@@ -2335,8 +2400,13 @@ export class Engine {
       done.forEach((id) => this.myFires.delete(id));
       burnedOut(done, charred);
     }
-    for (const e of this.entities.values()) if (e.model.paperwork) this.mindJoint(e, dt, now, out);
+    // Every flame there is, and only then what they do to things.
+    for (const e of this.entities.values()) if (e.model.swell) this.caseFire(e, dt, now, out);
     for (const e of this.entities.values()) if (e.model.leak) this.vent(e, now, dt, out);
+    for (const e of this.entities.values()) {
+      if (e.model.paperwork) this.mindJoint(e, dt, now, out);
+      if (e.grindUntil) this.grind(e, now);
+    }
     this.cook(dt, now, out);
     for (const e of this.entities.values()) {
       if (!e.mount) continue;
@@ -2526,6 +2596,39 @@ export class Engine {
     }
   }
 
+  /** A lighter's case: how swollen it looks, and the flames if it's alight. */
+  private caseFire(e: Prop, dt: number, now: number, out: Source[]): void {
+    const { wear } = e.rec;
+    e.swollen ??= 0;
+    if (Math.abs(wear - e.swollen) > 0.003 || (e.swollen !== wear && wear === 0)) {
+      e.swollen += (wear - e.swollen) * (1 - Math.exp(-dt * 6));
+      if (Math.abs(wear - e.swollen) <= 0.003) e.swollen = wear;
+      e.model.swell!(e.swollen);
+    }
+    if (shrivelling(e.rec)) {
+      const gone = shrivelled(e.rec);
+      const size = Math.min(1, 0.45 + gone * 3) * Math.min(1, 0.35 + (1 - gone) * 2);
+      const at = this.against(e.shownP);
+      for (let i = 0; i < 2; i++) {
+        out.push({ x: at.x + (Math.random() - 0.5) * 110 * (1 - gone * 0.6), y: at.y + (Math.random() - 0.5) * 40, r: 17 + 14 * size, heat: 0.42 + 0.33 * size, smoke: 1, of: e.rec.id });
+      }
+    }
+    if (wear < ALIGHT) return;
+    const near = (wear - ALIGHT) / (1 - ALIGHT);
+    // It rattles.
+    const s = 0.07 * near ** 2;
+    e.model.object.position.x += (Math.random() - 0.5) * s;
+    e.model.object.position.y += (Math.random() - 0.5) * s;
+    const at = this.against(e.shownP);
+    for (let i = 0; i < 2; i++) {
+      out.push({ x: at.x + (Math.random() - 0.5) * 120, y: at.y + (Math.random() - 0.5) * 60, r: 18 + 16 * near, heat: 0.5 + 0.5 * near, smoke: 0.9, of: e.rec.id });
+    }
+    if (now - e.soundAt > 240 - 90 * near) {
+      e.soundAt = now;
+      play('hiss', 0.35 + 0.65 * near, this.pan(e.shownP.x, e.shownP.y));
+    }
+  }
+
   /**
    * Lighters don't care for heat. `wear` is how far gone one is: it swells and
    * browns, then the case catches, and then it's only a matter of time. Whoever
@@ -2533,29 +2636,6 @@ export class Engine {
    */
   private cook(dt: number, now: number, out: Source[]): void {
     const lighters = [...this.entities.values()].filter((e) => e.model.swell);
-    for (const e of lighters) {
-      const { wear } = e.rec;
-      e.swollen ??= 0;
-      if (Math.abs(wear - e.swollen) > 0.003 || (e.swollen !== wear && wear === 0)) {
-        e.swollen += (wear - e.swollen) * (1 - Math.exp(-dt * 6));
-        if (Math.abs(wear - e.swollen) <= 0.003) e.swollen = wear;
-        e.model.swell!(e.swollen);
-      }
-      if (wear < ALIGHT) continue;
-      const near = (wear - ALIGHT) / (1 - ALIGHT);
-      // It rattles.
-      const s = 0.07 * near ** 2;
-      e.model.object.position.x += (Math.random() - 0.5) * s;
-      e.model.object.position.y += (Math.random() - 0.5) * s;
-      const at = this.against(e.shownP);
-      for (let i = 0; i < 2; i++) {
-        out.push({ x: at.x + (Math.random() - 0.5) * 120, y: at.y + (Math.random() - 0.5) * 60, r: 18 + 16 * near, heat: 0.5 + 0.5 * near, smoke: 0.9, of: e.rec.id });
-      }
-      if (now - e.soundAt > 240 - 90 * near) {
-        e.soundAt = now;
-        play('hiss', 0.35 + 0.65 * near, this.pan(e.shownP.x, e.shownP.y));
-      }
-    }
     for (const e of lighters) {
       const { wear } = e.rec;
       if (!e.rec.fill) {
@@ -2608,10 +2688,6 @@ export class Engine {
     const alight = shrivelling(e.rec);
     const gone = shrivelled(e.rec);
     const at = this.against(e.shownP);
-    if (alight) {
-      const size = Math.min(1, 0.45 + gone * 3) * Math.min(1, 0.35 + (1 - gone) * 2);
-      out.push({ x: at.x + (Math.random() - 0.5) * 110 * (1 - gone * 0.6), y: at.y + (Math.random() - 0.5) * 40, r: 17 + 14 * size, heat: 0.3 + 0.3 * size, smoke: 1, of: e.rec.id });
-    }
     if (!this.mine(e)) {
       if (alight && now - e.heard > 4000 + (TAB.charCodeAt(0) % 9) * 400) this.claim(e);
       return;
@@ -2626,7 +2702,7 @@ export class Engine {
       if (glass && glass.rec.fill > 0.05 && !PROPS[glass.rec.kind].spirit) return this.quench(e);
       e.shrunk = (e.shrunk ?? gone) + dt / PLASTIC_SECS;
       become(to >= SHRUNK ? 5 + SHRUNK : 4 + Math.min(SHRUNK, Math.max(gone, e.shrunk)));
-      if (e.rec.state === RESTING) this.sear(`case:${e.rec.id}`, { x: e.shownP.x * 100, y: -e.shownP.y * 100 }, { w: 120, h: 90 }, PLASTIC_SECS * 0.7, now, { most: 0.8, cardsToo: true });
+      if (e.rec.state === RESTING) this.sear(`case:${e.rec.id}`, { x: e.shownP.x * 100, y: -e.shownP.y * 100 }, { w: 120, h: 90 }, PLASTIC_SECS * 0.7, now, { most: 0.8 });
       if (Math.floor(shrivelled(e.rec) * 30) !== Math.floor(gone * 30) || !shrivelling(e.rec)) this.publish(e, e.rec.state, now);
       return;
     }
@@ -2845,7 +2921,7 @@ export class Engine {
     const { shape } = PROPS[rec.kind];
     if (model.ember) {
       model.ember.emissiveIntensity = drawing ? (model.paperwork ? 1.4 : 2.2) + Math.random() : hit ? 0.8 * (1 - t) : 0;
-      if (shape !== 'joint') model.ember.color.set('#5d7a2c').lerp(GREY, shape === 'bowl' ? rec.wear : drawing ? 0.5 : 0);
+      if (shape !== 'joint') model.ember.color.set('#5d7a2c').lerp(GREY, smoked(rec));
     }
     // A joint stays lit (`fill` 0) between hits, and burns down by itself.
     const lit = !!model.paperwork && rec.fill < 0.5;
@@ -3186,13 +3262,14 @@ export class Engine {
     const { fires, stains } = useRealism.getState();
     const { cards } = useGame.getState();
     const caught: string[] = [];
+    const going: string[] = [];
     for (const id of this.myFires) {
-      if (!fires[id]) {
-        this.myFires.delete(id);
-        continue;
-      }
+      if (!fires[id]) this.myFires.delete(id);
       // Only once it's going properly.
-      if (Date.now() - fires[id] < 2500) continue;
+      else if (Date.now() - fires[id] >= 2500) going.push(id);
+    }
+    for (const e of this.entities.values()) if (ablaze(e) && this.mine(e)) going.push(e.rec.id);
+    for (const id of going) {
       const e = this.entities.get(id);
       // A glass keeps it to itself, until it's tipped over.
       if (e?.model.vessel) continue;
@@ -3422,7 +3499,7 @@ export class Engine {
       this.hold.grip.set(0, 0, 0);
     }
     // Held up by hand, these come out of a glass without taking it along.
-    if (how || e.model.ball || e.model.worm) for (let i = 0; i < e.body.numColliders(); i++) e.body.collider(i).setCollisionGroups(0);
+    if (how || e.model.ball || e.model.worm || SMALL.has(e.rec.kind)) for (let i = 0; i < e.body.numColliders(); i++) e.body.collider(i).setCollisionGroups(0);
     e.body.wakeUp();
     if (e.whim) play('meow', 1, this.pan(e.shownP.x, e.shownP.y), e.rec.id);
     const shape = PROPS[e.rec.kind].shape;
@@ -3460,6 +3537,8 @@ export class Engine {
     // Bring a tipped bottle up over a nearby rim, so the neck can actually
     // reach a tall cup without knocking it over.
     let lift = this.lift(h.prop);
+    const over = this.goesIn(h.prop);
+    if (over) lift = Math.max(lift, over.z + 0.15);
     if (model.vessel && !model.vessel.cup && !model.nozzle && Math.abs(h.tilt) > 0.3) {
       const lip = tmpV.set(0, 0, model.vessel.zLip).applyAxisAngle(this.away, h.tilt).add(p as THREE.Vector3);
       for (const o of this.entities.values()) {
@@ -3863,7 +3942,7 @@ export class Engine {
     if (this.host.hasPointerCapture(h.pointerId)) this.host.releasePointerCapture(h.pointerId);
     const { body, model } = h.prop;
     body.setGravityScale(model.cloth ? 0 : 1, true);
-    if (h.sling || model.ball || model.worm) for (let i = 0; i < body.numColliders(); i++) body.collider(i).setCollisionGroups(model.layer ?? 0xffffffff);
+    if (h.sling || model.ball || model.worm || SMALL.has(h.prop.rec.kind)) for (let i = 0; i < body.numColliders(); i++) body.collider(i).setCollisionGroups(model.layer ?? 0xffffffff);
     if (!release) return;
     if (h.sprayAim) {
       body.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -3903,6 +3982,12 @@ export class Engine {
       const c = speed < 7 ? 0 : Math.min(1, 38 / speed);
       body.setLinvel({ x: v.x * c, y: v.y * c, z: c && 20 }, true);
       body.setAngvel({ x: -v.y * c, y: v.x * c, z: 0 }, true);
+      return;
+    }
+    const over = speed < 7 && this.goesIn(h.prop);
+    if (over) {
+      const e = h.prop;
+      setTimeout(() => this.entities.get(e.rec.id) === e && this.entities.has(over.into.rec.id) && this.putIn(e, over.into));
       return;
     }
     if (speed < 7 && model.paperwork && Math.abs(h.tilt) < 0.35 && this.restJoint(h.prop)) return;
@@ -3947,7 +4032,7 @@ export class Engine {
       e.rec = { ...e.rec, wear, fill: 1 };
       props.set(id, e.rec);
     });
-    const { group, puff } = PROPS[e.rec.kind];
+    const { puff } = PROPS[e.rec.kind];
     const resting = e.model.ashtray && [...this.entities.values()].find(o => o.model.paperwork && o.rec.fill < 0.5 &&
       o.rec.state !== HELD && o.shownP.distanceTo(e.shownP) < 1.2);
     const stub = (joint: Prop) => () => {
@@ -3971,8 +4056,9 @@ export class Engine {
           drink(e.rec.kind, 1 / 3);
           this.nibble(e);
         } }] : []),
-        ...(puff && (!e.model.leak || e.rec.fill > 0) ? [{ label: puff, keepOpen: true, action: () => this.takeHit(e) }] : []),
-        ...(group === 'smoke' && e.rec.wear > 0 && !vessel && PROPS[e.rec.kind].shape === 'bowl' ? [{ label: 'Pack it again', action: worn(0) }] : []),
+        ...(puff && !spent(e.rec) && (!e.model.leak || e.rec.fill > 0) ? [{ label: puff, keepOpen: true, action: () => this.takeHit(e) }] : []),
+        // (Or grind some bud and drop it in. Nothing says so: it's there to be found.)
+        ...(smoked(e.rec) ? [{ label: 'Pack it again', action: change(() => this.pack(e)) }] : []),
         ...(e.model.paperwork && e.rec.fill < 0.5 ? [{ label: 'Stub it out', action: stub(e) }] : []),
         ...(resting ? [{ label: 'Stub out the joint', action: stub(resting) }] : []),
         ...(e.model.ashtray && e.rec.wear > 0 ? [{ label: 'Empty ashtray', action: worn(0) }] : []),
@@ -4601,7 +4687,7 @@ export class Engine {
     for (const s of this.puddles) if (s.fire) consider({ x: s.x / 100, y: -s.y / 100 });
     // A lighter counts for as long as it's lit, whoever is holding it.
     for (const o of this.entities.values()) {
-      if (o.model.swell && (o.rec.wear >= ALIGHT || shrivelling(o.rec))) consider({ x: o.shownP.x, y: o.shownP.y });
+      if (ablaze(o)) consider({ x: o.shownP.x, y: o.shownP.y });
       if (!o.lit) continue;
       const tip = this.spot(o, o.model.tip!);
       consider({ x: tip.x, y: tip.y });

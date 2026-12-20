@@ -209,6 +209,10 @@ brown, then catch and ooze if left too long. Shake a burning marshmallow
 or its knife quickly back and forth to put it out. Drag a marshmallow off
 by hand or right-click the knife to slide both off.
 
+A bowl or a bong runs out after a few hits. Right-click to pack it again, or do it
+properly (the menus don't mention this): drop loose bud on a grinder, and what
+comes out on the bowl.
+
 A glancing knife stroke can scratch a lighter. A deeper cut or another pass can send it
 skittering across the table. The escaping jet can catch fire independently of
 the case. Cutting a hot lighter can set it off early. An empty one can't go off,

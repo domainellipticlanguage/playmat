@@ -1,7 +1,7 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
 export type Shape = 'bottle' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'marshmallow' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
-  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'ashtray' | 'bud' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice';
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'ashtray' | 'bud' | 'ground' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -65,6 +65,8 @@ export interface PropKind {
   puff?: string;
   /** Hits before it's done (or, for a bong, as dirty as it gets). */
   hits?: number;
+  /** A bong: hits before what's packed in it is done. */
+  pack?: number;
   /** Set alight, how many seconds it takes to burn away. */
   burns?: number;
 }
@@ -100,11 +102,12 @@ export const PROPS: Record<string, PropKind> = {
   jello: { label: '🍮 Jello', noun: 'some jello', shape: 'jello', group: 'scrap', proof: 0.3 },
   papercup: { label: '🥤 Crushed cup', noun: 'a crushed paper cup', shape: 'papercup', group: 'scrap', burns: 6 },
   joint: { label: '🚬 Joint', noun: 'a joint', shape: 'joint', group: 'smoke', puff: 'Take a hit', hits: 10 },
-  bong: { label: '🫧 Bong', noun: 'the bong', shape: 'bong', liquid: 'bongwater', group: 'smoke', puff: 'Take a hit', hits: 7 },
+  bong: { label: '🫧 Bong', noun: 'the bong', shape: 'bong', liquid: 'bongwater', group: 'smoke', puff: 'Take a hit', hits: 7, pack: 3 },
   bowl: { label: '🥣 Bowl', noun: 'a bowl', shape: 'bowl', group: 'smoke', puff: 'Take a hit', hits: 4 },
   lighter: { label: '🔥 Lighter', noun: 'a lighter', shape: 'lighter', group: 'smoke', puff: 'Flick it' },
   grinder: { label: '⚙️ Grinder', noun: 'a grinder', shape: 'grinder', group: 'smoke' },
   bud: { label: '🌿 Loose bud', noun: 'some bud', shape: 'bud', group: 'smoke', burns: 10 },
+  ground: { label: '🌿 Ground bud', noun: 'some ground bud', shape: 'ground', group: 'scrap', burns: 6 },
   ashtray: { label: '🚬 Ashtray', noun: 'a glass ashtray', shape: 'ashtray', group: 'smoke' },
   d6: { label: '🎲 d6', noun: 'a d6', shape: 'd6', group: 'dice' },
   d10: { label: '🎲 d10', noun: 'a d10', shape: 'd10', group: 'dice' },

@@ -47,7 +47,9 @@ export interface PropRec {
   fill: number;
   /** Smokeables: how used up. Open cups: mixer fraction. Spritzers: jet elevation. All 0…1. */
   wear: number;
-  /** Lighter case. Absent when intact, 1 scored, 2 pierced, 3 jet alight. */
+  /** Lighter case. Absent when intact, 1 scored, 2 pierced, 3 jet alight, 4 and
+   * up burning or burnt (see `shrivelled`). A bong: how much of its bowl has been
+   * smoked, 0…1. */
   damage?: number;
   /** Marshmallow on a knife, [prop id, blade slot]. */
   skewer?: [string, number];
@@ -328,7 +330,10 @@ function unpack(a: unknown): PropRec | null {
   }
   // One NaN would take down the whole physics world.
   if (!n.every((x) => Number.isFinite(x) && Math.abs(x) < 1e9)) return null;
-  if (a.length === 19 && (kind !== 'lighter' || !([1, 2, 3].includes(n[15]) || (n[15] >= 4 && n[15] < 6)))) return null;
+  if (a.length === 19) {
+    const ok = kind === 'bong' ? n[15] > 0 && n[15] <= 1 : kind === 'lighter' && ([1, 2, 3].includes(n[15]) || (n[15] >= 4 && n[15] < 6));
+    if (!ok) return null;
+  }
   const len = Math.hypot(n[7], n[8], n[9], n[10]);
   if (len < 0.1) return null;
   return {
