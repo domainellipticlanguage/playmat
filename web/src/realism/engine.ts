@@ -195,6 +195,8 @@ interface Sling {
   loft: number;
   /** How high a bounced one comes back up. */
   hop: number;
+  /** How far the dial has been pushed past the end of one kind of shot. */
+  past: number;
   /** Where it's held meanwhile. */
   at: THREE.Vector3;
 }
@@ -203,6 +205,12 @@ const REBOUND = 0.8;
 const KEEP = 0.85;
 /** How much further it goes than it's pulled. */
 const REACHES = 3.5;
+
+/** A ball or coin with its ring showing: pull the ring back to shoot it. */
+interface Ringed {
+  ball?: Prop;
+  coin?: string;
+}
 
 interface Hold {
   sling?: Sling;
@@ -370,6 +378,12 @@ export class Engine {
     new THREE.PointsMaterial({ sizeAttenuation: false, transparent: true, vertexColors: true, depthWrite: false })
   );
   private readonly mark = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.56, 36), new THREE.MeshBasicMaterial({ color: '#ffe9ad', transparent: true, opacity: 0.9, depthWrite: false }));
+  private readonly ring = new THREE.Mesh(new THREE.RingGeometry(0.93, 1.07, 64), new THREE.MeshBasicMaterial({ color: '#ffe9ad', transparent: true, depthWrite: false, depthTest: false }));
+  private ringed: Ringed | null = null;
+  /** My pointer is on the ring itself. */
+  private onRing = false;
+  /** Fingers need more to aim at. */
+  private finger = false;
   private drops: Drop[] = [];
   private readonly dropPoints: THREE.Points;
   private flying: { body: RAPIER.RigidBody; from: THREE.Vector3; d: THREE.Vector3; t0: number; ms: number }[] = [];
@@ -458,9 +472,9 @@ export class Engine {
     this.arc.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ARC * 3), 3));
     this.arc.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(ARC * 4), 4));
     this.arc.frustumCulled = false;
-    this.arc.visible = this.mark.visible = false;
-    this.arc.renderOrder = this.mark.renderOrder = 9;
-    this.scene.add(this.arc, this.mark);
+    this.arc.visible = this.mark.visible = this.ring.visible = false;
+    this.arc.renderOrder = this.mark.renderOrder = this.ring.renderOrder = 9;
+    this.scene.add(this.arc, this.mark, this.ring);
 
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_DROPS * 3), 3));
@@ -1377,6 +1391,7 @@ export class Engine {
     }
     this.landDrops(now);
     this.showAim();
+    this.showRing();
   }
 
   private velocity(e: Prop): [number, number, number] {
@@ -2634,7 +2649,7 @@ export class Engine {
       // Up where a hand would have it, or clear of whatever it's in.
       const cup = this.glassAround(e.shownP, e);
       const up = Math.max(e.model.ball ? 4.6 : 3.2, cup ? cup.shownP.z + cup.model.vessel!.zLip + e.model.radius + 0.5 : 0);
-      this.hold.sling = { how, loft: 0.92, hop: e.model.ball ? 8.5 : 5.5, at: e.shownP.clone().setZ(up) };
+      this.hold.sling = { how, loft: 0.92, hop: e.model.ball ? 8.5 : 5.5, past: 0, at: e.shownP.clone().setZ(up) };
     }
     const die = dieOf(e.rec.id);
     if (ev.pointerType !== 'mouse') {
@@ -2756,11 +2771,26 @@ export class Engine {
   /** Pulled back, it stays where it is, and the pull says where it'll go. */
   private steerSling(h: Hold, s: Sling, dt: number): void {
     const { body } = h.prop;
-    if (s.how === 'lob') s.loft = THREE.MathUtils.clamp(s.loft + h.tipping * dt * 0.7, 0.35, 1.4);
-    else s.hop = THREE.MathUtils.clamp(s.hop + h.tipping * dt * 6, 2, 18);
+    if (h.tipping) this.dial(s, h.tipping * dt * 0.7);
     h.v.copy(s.at).sub(body.translation() as THREE.Vector3).multiplyScalar(16).clampLength(0, 90);
     body.setLinvel(h.v, true);
     body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  }
+
+  /** Higher or lower, all on the one dial: from a high lob down to a low one,
+   * and on down through a high bounce to a low one. */
+  private dial(s: Sling, by: number): void {
+    const lob = s.how === 'lob';
+    const to = lob ? s.loft + by : s.hop + by * 10;
+    if (lob) s.loft = THREE.MathUtils.clamp(to, 0.35, 1.4);
+    else s.hop = THREE.MathUtils.clamp(to, 2, 18);
+    // It takes a bit of a push to get from one to the other.
+    s.past = (lob ? to < 0.35 : to > 18) ? s.past + Math.abs(by) : 0;
+    if (s.past < 0.12) return;
+    s.how = lob ? 'bounce' : 'lob';
+    s.past = 0;
+    if (lob) s.hop = 18;
+    else s.loft = 0.35;
   }
 
   /** How fast it would leave my hand; null if it's hardly been pulled. */
@@ -2853,6 +2883,62 @@ export class Engine {
     }
     this.arc.geometry.setDrawRange(0, n);
     at.needsUpdate = color.needsUpdate = true;
+  }
+
+  /** From where to where the ring around a ball or coin can be taken hold of:
+   * clear of the thing itself, and never too thin to hit. */
+  private ringBand(): [number, number] {
+    const px = 1 / (this.view.k * 100);
+    const from = Math.max(0.92, (this.finger ? 20 : 14) * px);
+    return [from, from + Math.max(0.36, (this.finger ? 24 : 13) * px)];
+  }
+
+  /** Where it is, if it's lying about to be shot. */
+  private ringSpot({ ball, coin }: Ringed): THREE.Vector3 | null {
+    if (ball) return this.entities.get(ball.rec.id) === ball && ball.rec.state === RESTING && !this.glassAround(ball.shownP, ball) ? ball.shownP : null;
+    const d = this.dice.get(coin!);
+    return d && !d.cup && !d.lifted ? d.p : null;
+  }
+
+  /** The ball or coin whose ring would be under the pointer, or which is. */
+  private ringAt(at: { x: number; y: number }): { ringed: Ringed; on: boolean } | null {
+    const ray = this.rayFrom(at);
+    const [from, to] = this.ringBand();
+    let best: { ringed: Ringed; on: boolean } | null = null;
+    let near = to;
+    const look = (ringed: Ringed) => {
+      const p = this.ringSpot(ringed);
+      if (!p) return;
+      const off = this.onPlane(ray, p.z).distanceTo(p);
+      if (off >= near) return;
+      near = off;
+      best = { ringed, on: off > from };
+    };
+    for (const e of this.entities.values()) if (e.model.ball) look({ ball: e });
+    for (const [guid, d] of this.dice) if (d.kind === 'coin') look({ coin: guid });
+    if (!best) return null;
+    // Something else is there to be picked up.
+    const hit = this.pick(at);
+    return hit && hit.prop !== (best as { ringed: Ringed }).ringed.ball ? null : best;
+  }
+
+  private setRing(to: { ringed: Ringed; on: boolean } | null): void {
+    const was = this.ringed;
+    const same = was?.ball === to?.ringed.ball && was?.coin === to?.ringed.coin;
+    if (same && this.onRing === !!to?.on) return;
+    this.ringed = to?.ringed ?? null;
+    this.onRing = !!to?.on;
+    this.wake();
+  }
+
+  private showRing(): void {
+    const p = !this.hold && this.ringed && this.ringSpot(this.ringed);
+    this.ring.visible = !!p;
+    if (!p) return;
+    const [from, to] = this.ringBand();
+    this.ring.position.copy(p);
+    this.ring.scale.setScalar((from + to) / 2);
+    (this.ring.material as THREE.MeshBasicMaterial).opacity = this.onRing ? 0.95 : 0.5;
   }
 
   private overTable(p: { x: number; y: number }): boolean {
@@ -3075,8 +3161,15 @@ export class Engine {
       if (inMenu(e) || e.button !== 0 || e.altKey || host.classList.contains('space-pan')) return;
       const at = local(e);
       const { aim } = useRealism.getState();
-      const coin = e.shiftKey || aim.coin ? this.coinAt(at) : null;
-      const hit = coin ? null : this.pick(at);
+      this.finger = e.pointerType === 'touch';
+      const ring = this.ringAt(at);
+      const showing = !!ring && ring.ringed.ball === this.ringed?.ball && ring.ringed.coin === this.ringed?.coin;
+      const pull = ring?.on && showing ? ring.ringed : null;
+      // A finger doesn't hover: a tap brings the ring up.
+      this.setRing(ring);
+      const pulled = pull?.coin ? this.dice.get(pull.coin) : undefined;
+      const coin = pulled ? { guid: pull!.coin!, die: pulled } : !pull && (e.shiftKey || aim.coin) ? this.coinAt(at) : null;
+      const hit = coin ? null : pull?.ball ? { prop: pull.ball, point: pull.ball.shownP.clone() } : this.pick(at);
       if (!hit && !coin) return;
       mine(e);
       closeCardMenus();
@@ -3087,7 +3180,7 @@ export class Engine {
         this.setRolling(coin.guid);
         const prop = [...this.entities.values()].find((o) => dieOf(o.rec.id) === coin.guid);
         if (prop) this.grab(prop, prop.shownP.clone(), e, at, aim.coin ?? 'bounce');
-      } else if (hit) this.grab(hit.prop, hit.point, e, at, hit.prop.model.ball && (e.shiftKey || aim.pong) ? aim.pong ?? 'lob' : undefined);
+      } else if (hit) this.grab(hit.prop, hit.point, e, at, hit.prop.model.ball && (pull || e.shiftKey || aim.pong) ? aim.pong ?? 'lob' : undefined);
     });
     on('pointermove', (e) => {
       const at = local(e);
@@ -3097,8 +3190,14 @@ export class Engine {
         if (Math.hypot(at.x - h.start.x, at.y - h.start.y) > 8) h.moved = true;
         this.wake();
       } else if (!e.buttons) {
-        host.classList.toggle('over-prop', !!this.pick(at));
+        this.finger = e.pointerType === 'touch';
+        const ring = this.ringAt(at);
+        this.setRing(ring);
+        host.classList.toggle('over-prop', !!ring?.on || !!this.pick(at));
       }
+    });
+    on('pointerleave', (e) => {
+      if (e.target === host && e.pointerType !== 'touch') this.setRing(null);
     });
     const up = (e: PointerEvent) => {
       // Taken away from me isn't let fly.
@@ -3111,8 +3210,7 @@ export class Engine {
       if (!this.hold) return;
       mine(e);
       const { sling } = this.hold;
-      if (sling?.how === 'lob') sling.loft = THREE.MathUtils.clamp(sling.loft - e.deltaY * 0.0012, 0.35, 1.4);
-      else if (sling) sling.hop = THREE.MathUtils.clamp(sling.hop - e.deltaY * 0.012, 2, 18);
+      if (sling) this.dial(sling, -e.deltaY * 0.0012);
       else if (this.hold.prop.model.ball || this.hold.prop.model.worm) this.hold.raise = THREE.MathUtils.clamp(this.hold.raise - e.deltaY * 0.02, 1, 14);
       else this.hold.tilt = THREE.MathUtils.clamp(this.hold.tilt + e.deltaY * 0.004, -2.6, 2.6);
       this.wake();

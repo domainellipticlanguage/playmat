@@ -215,6 +215,7 @@ await until(async () => (await propsOf(ann)).find((p) => p.kind === 'knife').sta
 await knifeTo([[400, 900], [400, 700], [550, 800], [650, 700], [650, 900]]);
 check('a knife carves the table, and the other player sees it', await until(async () => (await cutsOf(bob)).some((c) => !c.on)), (await cutsOf(ann)).length);
 const victim = await ann.evaluate(() => { const c = Object.values(window.__game.getState().cards).find((c) => c.guid === 'tokA'); return [c.x, c.y]; });
+await until(async () => (await propsOf(ann)).find((p) => p.kind === 'knife').state === 1);
 await knifeTo([[victim[0] + 120, victim[1] + 180], [victim[0] - 60, victim[1] + 60], [victim[0] + 120, victim[1] + 20], [victim[0] - 30, victim[1] + 160]]);
 check('…and a card', await until(async () => (await cutsOf(bob)).some((c) => c.on === 'tokA') && (await bob.locator('[data-guid=tokA] .card-cuts').count()) === 1), (await cutsOf(ann)).map((c) => c.on));
 await shot(ann, 'carved');
@@ -632,6 +633,44 @@ check('…until it has burned off, and the glass is still there', await until(as
   await ann.evaluate(() => { Math.random = window.__luck; });
   check('shift-drag bounces a quarter into a glass', await ann.evaluate((g) => !!window.__engine.dice.get(g)?.cup, quarter), await where([quarter]));
   await wipe([quarter]);
+
+  // --- no menu, no Shift: pull the ring back ---
+  await R(ann, (s) => { s.clearTable(); s.spawn('pong', { x: 1200, y: 1400 }); });
+  const [penny] = await toss(ann, [[1700, 1400]], 0, 2);
+  await ann.waitForTimeout(5000);
+  for (const [name, id] of [['ball', null], ['coin', penny]]) {
+    const lying = () => ann.evaluate((g) => {
+      const e = window.__engine;
+      const p = g ? e.dice.get(g)?.p : [...e.entities.values()].find((o) => o.model.ball)?.shownP;
+      return p && { ...e.against(p), band: e.ringBand() };
+    }, id);
+    const from = await lying();
+    let s = await toScreen(ann, from.x, from.y);
+    await ann.mouse.move(s.x - 120, s.y - 120);
+    await ann.waitForTimeout(200);
+    const before = await ann.evaluate(() => window.__engine.ring.visible);
+    await ann.mouse.move(s.x, s.y);
+    await ann.waitForTimeout(200);
+    const shown = await ann.evaluate(() => window.__engine.ring.visible);
+    s = await toScreen(ann, from.x, from.y + (from.band[0] + from.band[1]) * 50);
+    await ann.mouse.move(s.x, s.y);
+    await ann.mouse.down();
+    await ann.mouse.move(s.x, s.y + 60, { steps: 8 });
+    await ann.waitForTimeout(400);
+    const how = () => ann.evaluate(() => window.__engine.hold?.sling?.how);
+    const first = await how();
+    // All the one dial: on past the lowest lob is a bounce, and the other way about.
+    for (let i = 0; i < 16; i++) await ann.mouse.wheel(0, name === 'ball' ? 100 : -100);
+    await ann.waitForTimeout(200);
+    const then = await how();
+    await ann.mouse.up();
+    await ann.waitForTimeout(3500);
+    // (A ball may well bounce clean off the far side.)
+    const to = await lying() ?? (name === 'ball' ? { y: -Infinity } : null);
+    check(`a ${name} has a ring to pull it back by, and the wheel goes from lob to bounce`,
+      !before && shown && first === (name === 'ball' ? 'lob' : 'bounce') && then === (name === 'ball' ? 'bounce' : 'lob') && to && to.y < from.y - 250, [before, shown, first, then, from, to]);
+  }
+  await wipe([penny]);
 
   // --- what becomes of a lit joint ---
   const lay = (list) => R(ann, (s, _v, _g, l) => {

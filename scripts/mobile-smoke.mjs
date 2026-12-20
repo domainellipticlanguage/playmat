@@ -205,6 +205,31 @@ try {
   await page.waitForTimeout(400);
   check('a ball pulled back flies the other way', (await ball()).world < now.world - 250, JSON.stringify([now, await ball()]));
 
+  // ---- And with no menu: a tap brings up its ring, and that pulls back ----
+  await page.evaluate(async () => {
+    const r = await import('/src/realism/sync.ts');
+    const { Engine } = await import('/src/realism/engine.ts');
+    const { draw } = Engine.prototype;
+    Engine.prototype.draw = function () { window.__engine = this; return draw.call(this); };
+    r.useRealism.setState({ aim: {} });
+    r.clearTable();
+    r.spawn('pong', { x: 1200, y: 1200 });
+  });
+  await page.waitForTimeout(2500);
+  const there = await ball();
+  await page.touchscreen.tap(there.x, there.y);
+  await page.waitForTimeout(3000);
+  await shot('ring');
+  const lies = await ball();
+  const out = await page.evaluate(() => {
+    const e = window.__engine;
+    const [from, to] = e.ringBand();
+    return { up: e.ring.visible, px: ((from + to) / 2) * 100 * e.view.k };
+  });
+  await touchDrag({ x: lies.x, y: lies.y + out.px }, { x: lies.x, y: lies.y + out.px + 34 });
+  await page.waitForTimeout(400);
+  check('a tapped ball shows a ring, and pulling that shoots it', out.up && (await ball()).world < lies.world - 250, JSON.stringify([out, lies, await ball()]));
+
   check('no console or page errors', errors.length === 0, errors[0]);
 } catch (e) {
   check(`aborted: ${String(e.message ?? e).split('\n')[0]}`, false);
