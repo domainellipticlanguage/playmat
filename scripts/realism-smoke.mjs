@@ -9,6 +9,7 @@ import { chromium } from 'playwright';
 
 const BASE = process.env.PLAYMAT_URL ?? 'http://localhost:5173';
 const SHOT = process.env.SHOT;
+const trayOnly = process.argv.includes('--tray');
 const roastOnly = process.argv.includes('--roast');
 const physicsOnly = process.argv.includes('--physics');
 const heatOnly = process.argv.includes('--heat');
@@ -38,7 +39,7 @@ async function player(name, code) {
   await page.locator('.battlefield-viewport').waitFor({ timeout: 15_000 });
   await page.waitForFunction(() => window.__game.getState().synced);
   await page.waitForTimeout(800);
-  if (!code && !heatOnly && !physicsOnly && !roastOnly) {
+  if (!code && !heatOnly && !physicsOnly && !roastOnly && !trayOnly) {
     await page.locator('textarea').fill('12 Forest\n1 Ruin Crab');
     await page.getByRole('button', { name: 'Resolve decklist' }).click();
     const choose = page.getByRole('button', { name: /Choose this deck/ });
@@ -91,11 +92,84 @@ const engineOf = (page) => page.evaluate(async () => {
 });
 // --heat runs without deck resolution. Supply repeatable knife contacts and
 // flame locations, then let the two real engines simulate and exchange state.
-if (heatOnly || physicsOnly || roastOnly) {
+if (heatOnly || physicsOnly || roastOnly || trayOnly) {
   await R(ann, s => s.setMode('on'));
   await until(() => R(bob, s => s.useRealism.getState().mode === 'on'));
   await until(() => R(ann, s => s.useRealism.getState().drawing));
   await engineOf(ann);
+  if (trayOnly) {
+    const menu = () => ann.getByRole('button', { name: '🍺 ▾' }).click();
+    await menu();
+    await ann.locator('.ctx-menu .item.has-sub', { hasText: 'Smokeables' }).hover();
+    const smokeables = ann.locator('.ctx-menu.sub:visible .item');
+    await smokeables.filter({ hasText: 'Ashtray' }).click({ timeout: 3000 });
+    check('ashtray is the seventh smokeable', await smokeables.count() === 7 &&
+      await until(async () => (await propsOf(bob)).some(p => p.kind === 'ashtray'), 2000));
+    await ann.keyboard.press('Escape');
+    await R(ann, s => s.clearTable());
+    await R(ann, s => s.place([
+      { id: 'tray', kind: 'ashtray', p: [12, -12, 0.51], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 },
+      { id: 'joint', kind: 'joint', p: [7, -12, 0.25], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 0, wear: 0.1 },
+    ]));
+    const prop = async id => (await propsOf(bob)).find(p => p.id === id);
+    const point = async id => {
+      const p = await ann.evaluate(id => {
+        const g = window.__engine;
+        return g.against(g.entities.get(id).shownP);
+      }, id);
+      return toScreen(ann, p.x, p.y);
+    };
+    await until(async () => (await prop('joint'))?.state === 1 && (await prop('tray'))?.state === 1, 3500);
+    await shot(ann, 'empty-tray');
+    const from = await point('joint'), to = await point('tray');
+    await ann.mouse.move(from.x, from.y);
+    await ann.mouse.down();
+    await ann.mouse.move(to.x, to.y, { steps: 14 });
+    await ann.waitForTimeout(450);
+    await ann.mouse.up();
+    await ann.waitForTimeout(1200);
+    const rested = await prop('joint');
+    check('a lit joint settles in the grooves and drops ash', rested?.fill === 0 && rested.p[2] > 0.7 &&
+      rested.p[2] < 1.1 && (await prop('tray')).wear > 0, await propsOf(ann));
+    await shot(ann, 'resting-joint');
+    const joint = await point('joint');
+    await ann.mouse.click(joint.x, joint.y, { button: 'right' });
+    await ann.locator('.ctx-menu .item', { hasText: 'Stub it out' }).click({ timeout: 2500 });
+    check('stubbing out leaves more ash on both screens', await until(async () =>
+      (await prop('joint')).fill === 1 && (await prop('tray')).wear > 0.15, 2500), await propsOf(ann));
+    await R(ann, s => s.removeProps(['joint']));
+    await shot(ann, 'ash-in-tray');
+    await ann.mouse.move(to.x, to.y);
+    await ann.mouse.down();
+    await ann.mouse.wheel(0, 430);
+    const spilled = page => R(page, s => s.useRealism.getState().rings.some(r => r.ash));
+    check('tipping scatters ash across the table', await until(async () =>
+      (await prop('tray')).wear === 0 && await spilled(ann) && await spilled(bob), 3000), await propsOf(ann));
+    await ann.mouse.up();
+    await shot(ann, 'spilled-ash');
+    await ann.evaluate(async () => {
+      const actions = await import('/src/actions.ts');
+      const ownerId = window.__game.getState().session.playerId;
+      const token = guid => ({ guid, ownerId, isToken: true, custom: { name: guid, typeLine: 'Token' } });
+      actions.createTokens(['near', 'far', 'safe'].map(token), { x: 1200, y: 1600 });
+      actions.moveCardsGroup([{ guid: 'near', x: 30, y: 750 }, { guid: 'far', x: 1500, y: 3100 }]);
+    });
+    check('both the edge and distant card are on the floor', await until(() => bob.evaluate(() =>
+      window.__game.getState().cards.near?.x === 30 && window.__game.getState().cards.far?.y === 3100), 3500));
+    await menu();
+    await ann.locator('.ctx-menu .item', { hasText: 'fix the cards' }).click();
+    check('fix the cards clears ash and retrieves only floor cards for everyone', await until(async () =>
+      !await spilled(bob) && await bob.evaluate(() => {
+        const { near, far, safe } = window.__game.getState().cards;
+        return near.x === 95 && near.y === 750 && far.x === 1500 && far.y === 2305 && safe.x === 1260 && safe.y === 1624;
+      }), 3000));
+    await ann.keyboard.press('Control+z');
+    check('one undo reverses both card moves', await until(() => bob.evaluate(() =>
+      window.__game.getState().cards.near?.x === 30 && window.__game.getState().cards.far?.y === 3100), 3000));
+    check('no browser errors', !errors.length, errors);
+    await browser.close();
+    process.exit(results.every(Boolean) ? 0 : 1);
+  }
   if (roastOnly) {
     await R(ann, s => {
       const item = (id, kind, x, y) => ({ id, kind, p: [x, -y, 0.8], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 });

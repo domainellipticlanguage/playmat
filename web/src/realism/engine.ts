@@ -32,7 +32,7 @@ import { GONE_MS } from './flip';
 import { GROUND, Shards } from './shards';
 import { play, wakeSound, type Noise } from './sound';
 import {
-  HELD, MOVING, RESTING, TAB, addRing, aimItems, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, newId, place, props, removeProps, sendProps, sendBlast, sendPuff, stain, takeWaiting, useRealism, wipeRings,
+  HELD, MOVING, RESTING, TAB, addRing, aimItems, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, newId, place, props, removeProps, scatterAsh, sendProps, sendBlast, sendPuff, stain, takeWaiting, useRealism, wipeRings,
   type Fling, type PropRec, type Shot, type Spills,
   fireproof,
 } from './sync';
@@ -78,6 +78,7 @@ interface Prop {
   heatAt?: number;
   swollen?: number;
   told?: number;
+  ashedAt?: number;
   meltAt?: number;
   lickedUntil?: number;
   sprayUntil?: number;
@@ -330,13 +331,13 @@ const SPILL_FIZZ_MS = 8_000;
 /** What it sounds like when it hits something. Snacks don't. */
 const SOUNDS: Partial<Record<Shape, Noise>> = {
   bottle: 'glass', gin: 'glass', spritzer: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', shot: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
-  lighter: 'plastic', knife: 'metal', pong: 'pong', soda: 'plastic', solo: 'plastic', bowl: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin', jello: 'squish', jelloshot: 'squish',
+  lighter: 'plastic', knife: 'metal', pong: 'pong', soda: 'plastic', solo: 'plastic', bowl: 'glass', ashtray: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin', jello: 'squish', jelloshot: 'squish',
 };
 /** A cat would. (It can't get at what's still in a cup.) */
 const edible = (kind: string): boolean => kind === 'jello' || (PROPS[kind].group === 'food' && kind !== 'jelloshot');
 const CHEWY = new Set(['jello', 'worm', 'fish', 'marshmallow']);
 /** Goes to pieces on the floor. */
-const BREAKS = new Set<Shape>(['bottle', 'gin', 'spritzer', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl']);
+const BREAKS = new Set<Shape>(['bottle', 'gin', 'spritzer', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl', 'ashtray']);
 
 /** A lighter's plastic catches here, and from then on it's a fuse. */
 const ALIGHT = 0.6;
@@ -1480,6 +1481,15 @@ export class Engine {
       if (e.model.vessel) {
         this.pour(e, dt, now);
         this.sweat(e, now);
+      }
+      if (e.model.ashtray) {
+        if (e.rec.wear && this.mine(e) && 1 - 2 * (q.x ** 2 + q.y ** 2) < 0.4) {
+          const down = tmpV.copy(UP).applyQuaternion(e.shownQ).setZ(0).normalize();
+          const x = p.x + down.x * 1.65, y = p.y + down.y * 1.65;
+          if (!this.flippedUntil && this.overTable({ x, y })) scatterAsh(x * 100, -y * 100, e.rec.wear);
+          this.setAsh(e, 0);
+        }
+        e.model.ashtray.count = Math.round(e.rec.wear * 128);
       }
       e.model.cat?.update(dt, {
         speed: this.mine(e) ? Math.hypot(...this.velocity(e).slice(0, 2)) : Math.hypot(e.rec.v[0], e.rec.v[1]),
@@ -2650,6 +2660,10 @@ export class Engine {
       const to = THREE.MathUtils.lerp(TWIST, -1.1, rec.wear);
       const late = end > 1.8 && end - to > 1;
       if (late || lit) model.paperwork.burn(late ? to : Math.max(to, end - dt * (end > TWIST ? 0.28 : 0.09)));
+      // The end sheds a flake each time the little ash cylinder resets.
+      if (!late && lit && this.mine(e) && Math.floor((TWIST - end) / 0.34) < Math.floor((TWIST - model.paperwork.end) / 0.34)) {
+        this.catchAsh(e);
+      }
     }
     if (lit) {
       if (model.paperwork!.end > TWIST) {
@@ -2700,6 +2714,53 @@ export class Engine {
       const from = shape === 'bong' ? this.against(this.spot(e, new THREE.Vector3(0, 0, model.half))) : at;
       out.push({ ...from, r: 40, heat: 0, smoke: 1, push: 1 });
     }
+  }
+
+  private trayUnder(point: THREE.Vector3, radius: number): Prop | undefined {
+    for (const tray of this.entities.values()) {
+      if (!tray.model.ashtray || tray.rec.state === HELD || tray.shownQ.x ** 2 + tray.shownQ.y ** 2 > 0.015) continue;
+      const dz = point.z - tray.shownP.z;
+      if (dz > -0.3 && dz < 1.35 && Math.hypot(point.x - tray.shownP.x, point.y - tray.shownP.y) < radius) return tray;
+    }
+  }
+
+  private setAsh(tray: Prop, amount: number): void {
+    this.claim(tray);
+    tray.rec = { ...tray.rec, wear: Math.min(1, amount) };
+    this.publish(tray, tray.rec.state, performance.now());
+    this.wake();
+  }
+
+  private catchAsh(joint: Prop): void {
+    const tray = this.trayUnder(this.spot(joint, joint.model.tip!), 1.5);
+    if (tray) this.setAsh(tray, tray.rec.wear + 0.125);
+  }
+
+  // Ease a gently placed joint into the nearest pair of notches. Gravity
+  // takes over immediately, including when the joint gets too short to span.
+  private restJoint(joint: Prop): boolean {
+    const tray = this.trayUnder(joint.shownP, 1.35);
+    if (!tray) return false;
+    const center = tray.shownP;
+    for (const other of this.entities.values()) {
+      if (other !== joint && other.model.paperwork && other.shownP.distanceTo(center) < 1.2) return false;
+    }
+    const axis = tmpV.set(1, 0, 0).applyQuaternion(joint.shownQ).applyQuaternion(tmpQ.copy(tray.shownQ).invert());
+    const step = Math.PI / 2;
+    const yaw = Math.round(Math.atan2(axis.y, axis.x) / step) * step;
+    const q = tmpQ.setFromAxisAngle(UP, yaw).premultiply(tray.shownQ);
+    const offset = (1.45 - Math.min(1.45, joint.model.paperwork!.end)) / 2;
+    const pos = tmpV.set(offset, 0, 0.44).applyQuaternion(q).add(center);
+    joint.body.setTranslation(pos, true);
+    joint.body.setRotation(q, true);
+    joint.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    joint.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    joint.stillFor = 0;
+    if (joint.rec.fill < 0.5 && joint.rec.wear > (joint.ashedAt ?? 0)) {
+      joint.ashedAt = joint.rec.wear;
+      this.setAsh(tray, tray.rec.wear + 0.06);
+    }
+    return true;
   }
 
   /** What puts a joint out, what it sets off, and what lights it. */
@@ -2755,6 +2816,7 @@ export class Engine {
   }
 
   private setJoint(e: Prop, to: { fill: number; wear?: number }): void {
+    if (to.fill === 1 && e.rec.fill < 0.5) this.catchAsh(e);
     e.pressed = 0;
     e.rec = { ...e.rec, ...to };
     props.set(e.rec.id, e.rec);
@@ -2767,6 +2829,11 @@ export class Engine {
     if (tip.z < 0.3 && this.overTable(tip)) return true;
     for (const o of this.entities.values()) {
       if (o === e || o.whim || o.model.paperwork || tip.distanceTo(o.shownP) > o.model.radius + 0.6) continue;
+      // Resting across the rim leaves it lit. Dip the tip into the well.
+      if (o.model.ashtray) {
+        if (tip.z < o.shownP.z + 0.38 && this.trayUnder(tip, 0.93) === o) return true;
+        continue;
+      }
       // That lights, rather.
       const { burns, spirit } = PROPS[o.rec.kind];
       if (burns && spirit && !weakDrink(o)) continue;
@@ -3605,6 +3672,7 @@ export class Engine {
       body.setAngvel({ x: -v.y * c, y: v.x * c, z: 0 }, true);
       return;
     }
+    if (speed < 7 && model.paperwork && Math.abs(h.tilt) < 0.35 && this.restJoint(h.prop)) return;
     if (speed < 7) {
       // Set down, not dropped. (Already falling over? Then it's too late.)
       const q = body.rotation();
@@ -3647,6 +3715,13 @@ export class Engine {
       props.set(id, e.rec);
     });
     const { group, puff } = PROPS[e.rec.kind];
+    const resting = e.model.ashtray && [...this.entities.values()].find(o => o.model.paperwork && o.rec.fill < 0.5 &&
+      o.rec.state !== HELD && o.shownP.distanceTo(e.shownP) < 1.2);
+    const stub = (joint: Prop) => () => {
+      if (!this.entities.has(joint.rec.id) || joint.rec.state === HELD || joint.rec.fill >= 0.5) return;
+      this.claim(joint);
+      this.setJoint(joint, { fill: 1 });
+    };
     const loaded = e.rec.kind === 'knife' ? this.onBlade(e) : [];
     const bong = PROPS[e.rec.kind].shape === 'bong';
     useUI.getState().openCtxMenu({
@@ -3665,7 +3740,9 @@ export class Engine {
         } }] : []),
         ...(puff && (!e.model.leak || e.rec.fill > 0) ? [{ label: puff, keepOpen: true, action: () => this.takeHit(e) }] : []),
         ...(group === 'smoke' && e.rec.wear > 0 && !vessel && PROPS[e.rec.kind].shape === 'bowl' ? [{ label: 'Pack it again', action: worn(0) }] : []),
-        ...(e.model.paperwork && e.rec.fill < 0.5 ? [{ label: 'Stub it out', action: refill(1) }] : []),
+        ...(e.model.paperwork && e.rec.fill < 0.5 ? [{ label: 'Stub it out', action: stub(e) }] : []),
+        ...(resting ? [{ label: 'Stub out the joint', action: stub(resting) }] : []),
+        ...(e.model.ashtray && e.rec.wear > 0 ? [{ label: 'Empty ashtray', action: worn(0) }] : []),
         ...(PROPS[e.rec.kind].burns && useRealism.getState().fires[id] ? [{ label: 'Put it out', action: () => douse([id]) }] : []),
         ...(vessel
           ? [

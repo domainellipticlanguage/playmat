@@ -77,14 +77,14 @@ export interface Stain {
   burnt?: number;
 }
 
-/** Where a cold glass stood. Everyone works these out from the glasses; they're
- * only ever sent to someone arriving. */
+/** Marks on the table that a napkin can wipe away. */
 export interface Ring {
   x: number;
   y: number;
   r: number;
   /** How long it stood there, 0…1. */
   wet: number;
+  ash?: number;
 }
 
 type Msg =
@@ -100,6 +100,7 @@ type Msg =
   | { k: 'out'; ids: string[]; n: number }
   | { k: 'cut'; cut: Cut }
   | { k: 'stain'; what: 'wet' | 'dust' | 'clean'; guids: string[]; booze?: number[]; n: number }
+  | { k: 'ash'; x: number; y: number; amount: number; n: number }
   | { k: 'dry'; n: number }
   | { k: 'flip' }
   | { k: 'blast'; at: number[][] }
@@ -521,9 +522,18 @@ const MAX_RINGS = 60;
 export function addRing(ring: Ring): void {
   if (![ring.x, ring.y, ring.r, ring.wet].every(Number.isFinite)) return;
   useRealism.setState((s) =>
-    s.rings.some((o) => Math.hypot(o.x - ring.x, o.y - ring.y) < 4) ? s : { rings: [...s.rings, ring].slice(-MAX_RINGS) }
+    s.rings.some((o) => !!o.ash === !!ring.ash && Math.hypot(o.x - ring.x, o.y - ring.y) < 4) ? s : { rings: [...s.rings, ring].slice(-MAX_RINGS) }
   );
   save();
+}
+
+function ashMark(x: number, y: number, amount: number): void {
+  if (Number.isFinite(amount) && amount > 0) addRing({ x, y, wet: 0, r: 105, ash: Math.min(1, amount) });
+}
+
+export function scatterAsh(x: number, y: number, amount: number): void {
+  ashMark(x, y, amount);
+  send({ k: 'ash', x, y, amount, n: tick() });
 }
 
 /** A napkin went over here. */
@@ -587,7 +597,10 @@ function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
   }
   // Those wear off and get wiped without anyone saying so.
   if (m.to === TAB) useRealism.setState({ rings: [] });
-  for (const o of Array.isArray(m.rings) ? m.rings.slice(0, MAX_RINGS) : []) if (o) addRing({ x: o.x, y: o.y, r: o.r, wet: o.wet });
+  for (const o of Array.isArray(m.rings) ? m.rings.slice(0, MAX_RINGS) : []) if (o) {
+    if (o.ash) ashMark(o.x, o.y, o.ash);
+    else addRing({ x: o.x, y: o.y, r: o.r, wet: o.wet });
+  }
   takeMode(m.mode, m.ts);
 }
 
@@ -786,6 +799,9 @@ fxHooks.receive = (ev) => {
       learn(ids.map((id) => [`fire:${id}`, n, m.k === 'fire' ? 1 : 0]));
       break;
     }
+    case 'ash':
+      if (heard(m.n) > dried) ashMark(m.x, m.y, m.amount);
+      break;
     case 'dry':
       dry(heard(m.n));
       break;

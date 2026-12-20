@@ -6,7 +6,7 @@ import * as actions from '../actions';
 import { useGame } from '../store';
 import { TABLE, liveView, screenToWorld, seatAngle, viewRotation } from '../view';
 import { PROPS } from './catalog';
-import { clearTable, douse, dryEverything, engineHooks, flipTable, newId, place, setMode, spawn, useRealism } from './sync';
+import { clearTable, douse, dryEverything, engineHooks, flipTable, newId, onFloor, place, setMode, spawn, useRealism } from './sync';
 
 type Spot = { x: number; y: number };
 
@@ -100,7 +100,10 @@ export function snackItems(): CtxMenuItem[] {
     { sep: true, label: '' },
     ...(Object.keys(fires).length ? [{ label: '🧯 Put out the fire', action: () => douse(Object.keys(useRealism.getState().fires)) }] : []),
     ...(buzzed() ? [{ label: '☕ Sober up (me)', action: soberUp }] : []),
-    { label: 'Mop up, sand the table, fix the cards', action: dryEverything },
+    { label: 'Mop up, sand the table, fix the cards', action: () => {
+      dryEverything();
+      actions.retrieveStrays(onFloor);
+    } },
     { label: 'Clear everything away', action: clearTable },
     { label: '(╯°□°)╯︵ ┻━┻  Flip the table', action: flipTable },
     {

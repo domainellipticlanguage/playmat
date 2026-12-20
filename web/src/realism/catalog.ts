@@ -1,7 +1,7 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
 export type Shape = 'bottle' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'marshmallow' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
-  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'bud' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice';
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'ashtray' | 'bud' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -82,10 +82,10 @@ export const PROPS: Record<string, PropKind> = {
   wine: { label: '🍷 Glass of red wine', noun: 'a glass of red wine', shape: 'wine', liquid: 'wine', group: 'drink', shelved: true, proof: 0.35 },
   solo: { label: '🥤 Red Solo cup', noun: 'a red Solo cup', shape: 'solo', liquid: 'lager', group: 'drink', proof: 0.2 },
   cola: { label: '🥤 Can of cola', noun: 'a cola', shape: 'can', liquid: 'cola', brand: ['Mox', 'COLA'], paint: ['#b3121d', '#ffffff'], group: 'drink', soft: true },
-  orange: { label: '🍊 Bottle of orange soda', noun: 'an orange soda', shape: 'soda', liquid: 'orange', brand: ['Fireball', 'ORANGE'], paint: ['#ee7410', '#fff6d8'], group: 'drink', soft: true },
+  orange: { label: '🍊 Bottle of orange soda', noun: 'an orange soda', shape: 'soda', liquid: 'orange', brand: ['Niv-Fizzet', 'ORANGE'], paint: ['#ee7410', '#fff6d8'], group: 'drink', soft: true },
   lime: { label: '🍋 Can of lemon-lime', noun: 'a lemon-lime', shape: 'can', liquid: 'lime', brand: ['Giant', 'LEMON-LIME'], paint: ['#1f8a3c', '#f4f06a'], group: 'drink', soft: true },
   energy: { label: '⚡ Can of energy drink', noun: 'an energy drink', shape: 'can', liquid: 'energy', brand: ['Amped Raptor', 'ENERGY'], paint: ['#131015', '#a8e02e'], group: 'drink', soft: true, proof: -0.8 },
-  rootbeer: { label: '🍾 Syr Ginger’s Ale', noun: 'a bottle of Syr Ginger’s Ale', shape: 'bottle', liquid: 'ginger', brand: ['Syr Ginger’s', 'ALE'], glass: '#178344', group: 'drink', soft: true },
+  rootbeer: { label: '🍾 Ginger Ale', noun: 'a bottle of Syr Ginger’s Ale', shape: 'bottle', liquid: 'ginger', brand: ['Syr Ginger’s', 'ALE'], glass: '#178344', group: 'drink', soft: true },
   clubsoda: { label: '🫧 Club soda spritzer', noun: 'a club soda spritzer', shape: 'spritzer', liquid: 'clubsoda', glass: '#74dada', group: 'drink', soft: true },
   ice: { label: 'Ice cube', noun: 'an ice cube', shape: 'ice', group: 'scrap' },
   water: { label: '💧 Glass of ice water', noun: 'a glass of ice water', shape: 'pint', liquid: 'water', group: 'drink', soft: true },
@@ -105,6 +105,7 @@ export const PROPS: Record<string, PropKind> = {
   lighter: { label: '🔥 Lighter', noun: 'a lighter', shape: 'lighter', group: 'smoke', puff: 'Flick it' },
   grinder: { label: '⚙️ Grinder', noun: 'a grinder', shape: 'grinder', group: 'smoke' },
   bud: { label: '🌿 Loose bud', noun: 'some bud', shape: 'bud', group: 'smoke', burns: 10 },
+  ashtray: { label: '🚬 Ashtray', noun: 'a glass ashtray', shape: 'ashtray', group: 'smoke' },
   d6: { label: '🎲 d6', noun: 'a d6', shape: 'd6', group: 'dice' },
   d10: { label: '🎲 d10', noun: 'a d10', shape: 'd10', group: 'dice' },
   coin: { label: '🪙 Coin', noun: 'a coin', shape: 'coin', group: 'dice' },

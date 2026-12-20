@@ -694,18 +694,19 @@ export const moveCardsGroup = undoable('move cards', (moves: { guid: string; x: 
 });
 
 /** Battlefield cards lying entirely off the table. */
-export const strayCards = (): CardState[] =>
-  Object.values(ctx().s.cards).filter(
-    (c) => c.zone === 'battlefield' && !c.die?.on && Math.max(Math.abs(c.x - TABLE / 2), Math.abs(c.y - TABLE / 2)) > TABLE / 2 + CARD_H / 2
-  );
+const beyondTable = (c: CardState) =>
+  Math.max(Math.abs(c.x - TABLE / 2), Math.abs(c.y - TABLE / 2)) > TABLE / 2 + CARD_H / 2;
+
+export const strayCards = (outside = beyondTable): CardState[] =>
+  Object.values(ctx().s.cards).filter((c) => c.zone === 'battlefield' && !c.die?.on && outside(c));
 
 /**
  * Bring every stray back to the table's rim. Just short of the mats, so being
  * tidied up never changes who controls a card.
  */
-export function retrieveStrays(): void {
+export function retrieveStrays(outside = beyondTable): void {
   const rim = (n: number) => Math.min(TABLE - 95, Math.max(95, n));
-  const moves = strayCards().map((c) => ({ guid: c.guid, x: rim(c.x), y: rim(c.y) }));
+  const moves = strayCards(outside).map((c) => ({ guid: c.guid, x: rim(c.x), y: rim(c.y) }));
   if (moves.length) moveCardsGroup(moves);
 }
 

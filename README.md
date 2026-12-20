@@ -181,6 +181,15 @@ minutes, or in seconds near a flame. Refilling replaces the ice still inside.
 Cats sometimes lap at loose cubes, melting them faster. Hit a cat with the
 spritzer and it meows and bolts.
 
+Under Smokeables, set a joint down gently over an ashtray to rest it in
+the grooves. Right-click the joint or tray to stub it out. Tip the tray to
+scatter ash, then wipe it away with a napkin. The tray also has an Empty
+ashtray command.
+
+“Mop up, sand the table, fix the cards” also brings battlefield cards on the
+floor back to the rim. Undo reverses those moves together. In either mode,
+right-click empty table space to retrieve cards that are entirely off the table.
+
 Pick Marshmallow from Snacks and Pocket knife from Miscellaneous. Drag the
 knife tip through one or two marshmallows. Set the knife down and hold a
 lighter near the marshmallows, or carry them over a fire. They puff up,
@@ -195,7 +204,8 @@ the case. Cutting a hot lighter can set it off early.
 With the dev servers running, `node scripts/realism-smoke.mjs --heat` checks
 the heat interactions in two browsers. Run `node scripts/realism-smoke.mjs --physics`
 to check cube dragging, tipping, placement, drift and stacking. Use
-`node scripts/realism-smoke.mjs --roast` for skewering and roasting.
+`node scripts/realism-smoke.mjs --roast` for skewering and roasting. Use
+`node scripts/realism-smoke.mjs --tray` for the ashtray and card cleanup.
 
 `SHOT=/tmp/props.png node scripts/props-bench.mjs`
 renders an eight-prop sample and reports draw calls, triangles and median

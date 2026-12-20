@@ -56,6 +56,7 @@ export interface Model {
   nozzle?: THREE.Vector3;
   liquid?: THREE.ShaderMaterial;
   ice?: boolean;
+  ashtray?: THREE.InstancedMesh;
   leak?: (damage: number, length: number) => void;
   /** Where it's lit, and where its flame or smoke comes from. */
   tip?: THREE.Vector3;
@@ -1467,6 +1468,68 @@ function lighter(): Model {
   return { object, swell, leak, tip: new THREE.Vector3(1.5, 0, 0.05), half: 0.24, radius: 1.5, hulls: [boxHull(1.37, 0.41, 0.23)], density: 0.6, bounce: 0.2, friction: 0.5 };
 }
 
+// Pressed amber glass. Four cuts run across the lip, deep enough for a
+// joint to sit below the rim. The floor and the wall are separate hulls.
+function ashtray(): Model {
+  const object = new THREE.Group();
+  const half = 0.48;
+  const profile: Profile = [
+    [0, 0.06], [0.94, 0.06], [1, 0], [1.21, 0], [1.31, 0.08], [1.46, 0.76],
+    [1.46, 0.88], [1.39, 0.96], [1.11, 0.96], [1.04, 0.9], [0.92, 0.38],
+    [0.83, 0.29], [0.7, 0.26], [0, 0.26],
+  ];
+  const shell = lathe(profile, half, 96);
+  const pos = shell.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const row = i % profile.length;
+    if (row < 5 || row > 9) continue;
+    const d = Math.min(Math.abs(pos.getX(i)), Math.abs(pos.getY(i)));
+    const cut = 0.3 * (1 - THREE.MathUtils.smoothstep(d, 0.07, 0.32));
+    pos.setZ(i, pos.getZ(i) - cut * (row === 5 ? 0.76 : 1));
+  }
+  shell.computeVertexNormals();
+  const glass = mesh(shell, glassMaterial('#dfa45e', 0.5));
+  glass.renderOrder = 3;
+  object.add(glass);
+  // A cut-glass sunburst under the well and a polished foot.
+  const facets = new THREE.InstancedMesh(new THREE.OctahedronGeometry(1), glassMaterial('#ffe2a4', 0.65), 24);
+  const m = new THREE.Matrix4();
+  for (let i = 0; i < 24; i++) {
+    const a = i * Math.PI / 12;
+    facets.setMatrixAt(i, m.makeRotationZ(a).scale(new THREE.Vector3(i % 2 ? 0.29 : 0.43, 0.064, 0.056))
+      .setPosition(0.47 * Math.cos(a), 0.47 * Math.sin(a), 0.2 - half));
+  }
+  facets.renderOrder = 1;
+  object.add(facets, mesh(new THREE.TorusGeometry(1.19, 0.045, 6, 48).translate(0, 0, 0.06 - half), solid('#86552d', 0.23, { metalness: 0.42 })));
+
+  // One draw call for the whole pile. Show more of it as the tray fills.
+  const ash = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1), solid('#ffffff'), 128);
+  for (let i = 0; i < 128; i++) {
+    const a = i * 2.4;
+    const r = 0.78 * ((i * 0.75487766) % 1) ** 0.76;
+    const size = 0.055 + (i * 0.19) % 0.08;
+    ash.setMatrixAt(i, m.makeRotationZ(a * 3).scale(new THREE.Vector3(size, size * 0.64, size * 0.52))
+      .setPosition(r * Math.cos(a), r * Math.sin(a), 0.3 - half + (1 - r) * i * 0.0016));
+    ash.setColorAt(i, new THREE.Color(['#494441', '#bcb6ab', '#79716b', '#322d2b', '#d7cfc1'][i % 5]));
+  }
+  ash.computeBoundingSphere();
+  ash.count = 0;
+  object.add(ash);
+
+  const hulls = [ringHull([[1.2, 0], [1.33, 0.26]], half)];
+  for (let i = 0; i < 16; i++) {
+    const points = [];
+    for (const a of [(i - 0.5) * Math.PI / 8, (i + 0.5) * Math.PI / 8]) {
+      const top = i % 4 === 0 ? 0.66 : 0.96;
+      for (const [r, z] of [[0.92, 0.26], [1.34, 0.26], [1.46, top], [1.04, top]]) {
+        points.push(r * Math.cos(a), r * Math.sin(a), z - half);
+      }
+    }
+    hulls.push(new Float32Array(points));
+  }
+  return { object, half, radius: 1.55, hulls, density: 2, friction: 0.74, bounce: 0.06, ashtray: ash };
+}
+
 function grinder(): Model {
   const object = new THREE.Group();
   const metal = solid('#8d949b', 0.3, { metalness: 0.95 });
@@ -1534,7 +1597,7 @@ function bud(): Model {
   return { object, half: 0.42, radius: 0.95, hulls: [new Float32Array(new THREE.IcosahedronGeometry(1, 1).scale(0.8, 0.5, 0.42).attributes.position.array)], density: 0.12, bounce: 0.2, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, bud };
+const FOOD: Partial<Record<Shape, () => Model>> = { marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, ashtray, bud };
 
 /** `id`: which cat. */
 export function buildModel(kind: string, id = '', wear = 0): Model {

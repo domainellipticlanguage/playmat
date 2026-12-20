@@ -8,10 +8,21 @@ export function drawRings(canvas: HTMLCanvasElement, rings: Ring[]): void {
   if (!g) return;
   g.setTransform(CARVE_PX / TABLE, 0, 0, CARVE_PX / TABLE, 0, 0);
   g.clearRect(0, 0, TABLE, TABLE);
-  for (const { x, y, r, wet } of rings) {
+  for (const { x, y, r, wet, ash } of rings) {
     // The same ring comes out the same every time it's drawn, on every screen.
     let seed = Math.round(x) * 7919 + Math.round(y);
     const rnd = () => (seed = (seed * 16807 + 11) % 2147483647) / 2147483647;
+    if (ash) {
+      for (let i = 0; i < 260 * ash; i++) {
+        const a = rnd() * 7;
+        const d = r * rnd() ** 1.6;
+        g.fillStyle = ['#c4beb6', '#302d29', '#79736d'][Math.floor(rnd() * 3)];
+        g.beginPath();
+        g.ellipse(x + d * Math.cos(a), y + d * Math.sin(a), 2 + rnd() * 6, 1 + rnd() * 3, a, 0, 7);
+        g.fill();
+      }
+      continue;
+    }
     const phase = rnd() * 7;
     const n = 72;
     for (const [color, width, shift] of [['10, 6, 3', 11, 0], ['236, 228, 210', 6, 0], ['255, 252, 244', 2, -3]] as const) {
