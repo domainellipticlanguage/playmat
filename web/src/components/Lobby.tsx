@@ -192,7 +192,7 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
         })()}
         {error && <div className="error">{error}</div>}
         <div className="subtle">
-          No accounts. Rooms hold up to four seats; extra joiners spectate, or pick Spectate to just watch. You'll import a deck once
+          No accounts. Rooms hold up to five seats; extra joiners spectate, or pick Spectate to just watch. You'll import a deck once
           you're at the table.
         </div>
         <div className="row lobby-draft">

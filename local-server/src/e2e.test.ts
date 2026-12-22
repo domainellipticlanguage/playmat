@@ -236,9 +236,10 @@ describe('playmat protocol end-to-end', () => {
     expect(rejoined.playerId).toBe(alice.playerId);
     expect(rejoined.seat).toBe(0);
 
-    // -- A 5th joiner becomes a spectator and cannot publish state ----------
+    // -- A 6th joiner becomes a spectator and cannot publish state ----------
     await post<any>(`/api/rooms/${alice.roomCode}/join`, { name: 'C' });
     await post<any>(`/api/rooms/${alice.roomCode}/join`, { name: 'D' });
+    expect((await post<any>(`/api/rooms/${alice.roomCode}/join`, { name: 'E' })).seat).toBe(4);
     const spec = await post<any>(`/api/rooms/${alice.roomCode}/join`, { name: 'Eve' });
     expect(spec.seat).toBeNull();
     const e = await connect(spec.token);

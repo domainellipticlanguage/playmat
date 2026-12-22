@@ -22,10 +22,11 @@ export const DIE = 104;
 export const BALLOT_W = 210;
 export const BALLOT_H = 136;
 
-/** Rotation (deg) of a seat's cards in world space: their "up" faces them. */
-export const SEAT_CARD_ANGLE = [0, 180, 270, 90];
+/** Rotation (deg) of a seat's cards in world space: their "up" faces them.
+ * The fifth seat squeezes in beside seat 0. */
+export const SEAT_CARD_ANGLE = [0, 180, 270, 90, 0];
 /** Which viewport edge a seat's HUD lands on, relative to the viewer. */
-export type EdgeName = 'bottom' | 'top' | 'left' | 'right';
+export type EdgeName = 'bottom' | 'top' | 'left' | 'right' | 'top-left' | 'top-right';
 
 export function seatAngle(seat: number | null | undefined): number {
   return SEAT_CARD_ANGLE[seat ?? 0] ?? 0;
@@ -39,6 +40,11 @@ export function viewRotation(mySeat: number | null): number {
 /** Where seat s appears from mySeat's point of view. */
 export function relativeEdge(seat: number, mySeat: number | null): EdgeName {
   const angle = (seatAngle(seat) + viewRotation(mySeat) + 360) % 360;
+  // Seats 0 and 4 share an edge, so one of their trays goes in a top corner
+  // (the hand has the bottom ones): the fifth's, unless that's me.
+  if (seat === (mySeat === 4 ? 0 : 4)) {
+    return angle === 0 || angle === 90 ? 'top-left' : 'top-right';
+  }
   switch (angle) {
     case 0: return 'bottom';
     case 180: return 'top';
@@ -73,6 +79,10 @@ const MAT_INSET = 14;
  * empty. Mats therefore never overlap for any occupancy, every player gets
  * the same shape in a full game, and 2-player face-to-face games get
  * full-width mats.
+ *
+ * Five is a squeeze, with a layout of its own whoever else is there: seats 0
+ * and 4 split the south side (0 on the right), 1 and 2 get the north and east,
+ * and 3 what's left of the west.
  */
 export function matRect(seat: number, occupied: (s: number) => boolean): MatRect {
   const m = MAT_MARGIN;
@@ -80,6 +90,7 @@ export function matRect(seat: number, occupied: (s: number) => boolean): MatRect
   const d = MAT_DMZ;
   const T = TABLE;
   let r: MatRect;
+  if (occupied(4)) return fiveMat(seat);
   switch (seat) {
     case 0: r = { x0: occupied(3) ? c - d : m, x1: T - m, y0: c + d, y1: T - m }; break;
     case 1: r = { x0: m, x1: occupied(2) ? c + d : T - m, y0: m, y1: c - d }; break;
@@ -87,6 +98,23 @@ export function matRect(seat: number, occupied: (s: number) => boolean): MatRect
     default: r = { x0: m, x1: c - d, y0: occupied(1) ? c - d : m, y1: T - m }; break;
   }
   return { x0: r.x0 + MAT_INSET, y0: r.y0 + MAT_INSET, x1: r.x1 - MAT_INSET, y1: r.y1 - MAT_INSET };
+}
+
+function fiveMat(seat: number): MatRect {
+  // Closer to the edge, and only just deep enough for two rows of cards.
+  const lo = 30 + MAT_INSET;
+  const hi = TABLE - lo;
+  const deep = CARD_H * 2 + 36 + 28;
+  const c = TABLE / 2;
+  const near = hi - deep - 2 * MAT_INSET;
+  const far = lo + deep + 2 * MAT_INSET;
+  switch (seat) {
+    case 0: return { x0: c + MAT_INSET, x1: hi, y0: hi - deep, y1: hi };
+    case 4: return { x0: lo, x1: c - MAT_INSET, y0: hi - deep, y1: hi };
+    case 1: return { x0: lo, x1: near, y0: lo, y1: lo + deep };
+    case 2: return { x0: hi - deep, x1: hi, y0: lo, y1: near };
+    default: return { x0: lo, x1: near, y0: far, y1: near };
+  }
 }
 
 /** Which occupied seat's mat contains this world point, if any. */
@@ -114,13 +142,13 @@ export function matSlots(seat: number, mat: MatRect, row: 0 | 1): { x: number; y
   // Distance from the seat's own edge of the mat to the row's card centers.
   // E/W cards sit rotated 90°, so depth always spans the card's HEIGHT.
   const depth = pad + CARD_H / 2 + (row === 0 ? 0 : CARD_H + 36);
-  const horizontal = seat === 0 || seat === 1; // lateral axis = x
+  const horizontal = seatAngle(seat) % 180 === 0; // lateral axis = x
   const lo = horizontal ? mat.x0 : mat.y0;
   const hi = horizontal ? mat.x1 : mat.y1;
   const n = Math.max(1, Math.floor((hi - lo - pad * 2) / spacing));
   const start = (lo + hi) / 2 - ((n - 1) * spacing) / 2;
   const fixed =
-    seat === 0 ? mat.y1 - depth :
+    seat === 0 || seat === 4 ? mat.y1 - depth :
     seat === 1 ? mat.y0 + depth :
     seat === 2 ? mat.x1 - depth :
     mat.x0 + depth;

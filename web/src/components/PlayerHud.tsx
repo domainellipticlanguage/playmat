@@ -443,9 +443,10 @@ export function PlayerHud({ player }: { player: SeatRecord }) {
 
   // Client-only: fold the tray down to a stat line so it stops hiding the
   // battlefield. Piles aren't drop targets while collapsed — expand to drop.
-  // Phones start collapsed: an expanded tray buries half the hand strip.
+  // Phones start collapsed: an expanded tray buries half the hand strip. So
+  // does a fifth player's, in a corner between two others.
   const [collapsed, setCollapsed] = useState(
-    () => window.matchMedia('(max-width: 700px)').matches
+    () => edge.startsWith('top-') || window.matchMedia('(max-width: 700px)').matches
   );
   // Client-only too: fold a big revealed hand (20 cards!) down to one chip.
   const [revealCollapsed, setRevealCollapsed] = useState(false);

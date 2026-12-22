@@ -22,7 +22,7 @@ Showcasing [mtg-crucible](https://www.npmjs.com/package/mtg-crucible)'s `MtgCard
 
 ### 2.1 Goals
 
-- Two to four players share a board state with sub-200ms perceived sync.
+- Two to four players (five at a squeeze) share a board state with sub-200ms perceived sync.
 - Load a deck from a decklist or a deckbuilder URL in under 30 seconds.
 - Support the full set of Magic zones, including the command zone (Commander/PDH is the primary format).
 - Work in a browser with no install, no account, and no app store.

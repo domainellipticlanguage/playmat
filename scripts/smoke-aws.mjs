@@ -160,8 +160,10 @@ check('rejoin resumes seat 0', rejoin.seat === 0 && rejoin.playerId === alice.pl
 // Spectator (room full → seat null, cannot publish state).
 await post(`/rooms/${alice.roomCode}/join`, { name: 'P3' });
 await post(`/rooms/${alice.roomCode}/join`, { name: 'P4' });
+const five = (await post(`/rooms/${alice.roomCode}/join`, { name: 'P5' })).json;
+check('fifth joiner gets seat 4', five.seat === 4);
 const spec = (await post(`/rooms/${alice.roomCode}/join`, { name: 'Spec' })).json;
-check('fifth joiner is a spectator', spec.seat === null);
+check('sixth joiner is a spectator', spec.seat === null);
 const s = await connect(spec.token);
 check('spectator can subscribe', await subscribe(s, chan));
 const specPubId = publish(s, chan, [{ t: 'room', g: 'smoke-game', by: spec.playerId, seq: 99, room: { gameId: 'evil', turnPlayerId: null } }]);

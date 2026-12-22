@@ -647,6 +647,10 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); }
 .hud.pos-left .hud-body, .hud.pos-right .hud-body { flex-direction: column; align-items: stretch; }
 .hud.pos-left { left: 10px; }
 .hud.pos-right { right: 10px; }
+/* A fifth player's tray: there are only four edges. */
+.hud.pos-top-left, .hud.pos-top-right { z-index: 21; }
+.hud.pos-top-left { left: 10px; top: 10px; }
+.hud.pos-top-right { right: 10px; top: 10px; }
 .hud.pos-left .piles, .hud.pos-right .piles { flex-direction: column; align-self: center; }
 .hud.pos-left .revealed-strip, .hud.pos-right .revealed-strip { flex-wrap: wrap; max-width: 130px; }
 .hud.turn { border-color: var(--accent); box-shadow: 0 0 18px var(--accent-soft), var(--shadow); }

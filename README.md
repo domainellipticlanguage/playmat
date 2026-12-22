@@ -79,7 +79,7 @@ The JWT signing key is generated on first synth into `infra/.jwt-key`
 
 ## What's implemented
 
-Rooms (create/join/rejoin with reserved seats/spectators for 5th+), decklist
+Rooms (create/join/rejoin with reserved seats/spectators for 6th+), decklist
 paste + Archidekt URL import (commander inference from `// Commander`, `*CMDR*`,
 `[Commander]` category, or manual pick; a clean resolve auto-chooses the deck;
 the fetch goes through a small Cloudflare Worker because Archidekt's edge

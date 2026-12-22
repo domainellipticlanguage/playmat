@@ -86,7 +86,7 @@ export interface ApiError {
 /** Room codes: unambiguous alphabet — no 0/O, 1/I/l (R-1). */
 export const ROOM_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 export const ROOM_CODE_LENGTH = 5;
-export const MAX_SEATS = 4;
+export const MAX_SEATS = 5;
 
 export function maxSeatsFor(kind: RoomKind | undefined): number {
   return kind === 'draft' ? MAX_DRAFT_SEATS : MAX_SEATS;

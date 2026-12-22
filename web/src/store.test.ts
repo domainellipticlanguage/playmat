@@ -20,7 +20,7 @@ vi.mock('./connection', () => ({
 const { useGame } = await import('./store');
 const actions = await import('./actions');
 const { useUI } = await import('./uiStore');
-const { matRect, matSeatAt, matSlots } = await import('./view');
+const { matRect, matSeatAt, matSlots, relativeEdge } = await import('./view');
 const { handGuids, libraryGuids } = await import('./zones');
 
 type Snap = ReturnType<typeof useGame.getState>;
@@ -525,6 +525,29 @@ describe('game state', () => {
       for (const s of seats) {
         expect(matSlots(s, matRect(s, (q) => seats.includes(q)), 0).length).toBeGreaterThanOrEqual(3);
       }
+    }
+  });
+
+  it('squeezes in a fifth player, whoever else is there, with room for everyone', () => {
+    for (let mask = 0; mask < 16; mask++) {
+      const seats = [0, 1, 2, 3, 4].filter((s) => s === 4 || mask & (1 << s));
+      const rects = seats.map((s) => matRect(s, (q) => seats.includes(q)));
+      rects.forEach((a, i) => {
+        expect(Math.min(a.x0, a.y0, 2400 - a.x1, 2400 - a.y1)).toBeGreaterThan(0);
+        for (const b of rects.slice(i + 1)) {
+          expect(a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1).toBe(false);
+        }
+        for (const row of [0, 1] as const) {
+          const slots = matSlots(seats[i], a, row);
+          expect(slots.length).toBeGreaterThanOrEqual(2);
+          for (const p of slots) expect(matSeatAt(p.x, p.y, seats)).toBe(seats[i]);
+        }
+      });
+    }
+    // Every tray has a place of its own, and mine is always at the bottom.
+    for (const me of [0, 1, 2, 3, 4]) {
+      expect(new Set([0, 1, 2, 3, 4].map((s) => relativeEdge(s, me))).size).toBe(5);
+      expect(relativeEdge(me, me)).toBe('bottom');
     }
   });
 
