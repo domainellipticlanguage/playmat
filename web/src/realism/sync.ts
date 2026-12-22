@@ -20,7 +20,7 @@
  *   noticed (see `sumOf`).
  */
 import { create } from 'zustand';
-import { available, eraseSaved, feats, joinParty, skipAhead, startOver, tableSpell, type Spell, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
+import { available, eraseSaved, feats, joinParty, skipAhead, startOver, union, useEarned, useParty, useOmniscience, type Feat, type Party } from '../achievements';
 import { useGame } from '../store';
 import { fxHooks, sendEphemeral } from '../connection';
 import * as actions from '../actions';
@@ -114,7 +114,7 @@ export interface Scorch {
   n: number;
 }
 
-type TableSpell = ReturnType<typeof useTableSpell.getState>;
+type TableSpell = ReturnType<typeof useOmniscience.getState>;
 type Msg =
   /** What have I missed? (`spills`: those too.) */
   | { k: 'hello'; spills?: boolean }
@@ -460,12 +460,12 @@ export const onFloor = (c: { x: number; y: number }): boolean =>
 
 // Independent of realism mode so a spell cast before the first prop is
 // shared with newcomers too. Keep the off timestamp to reject stale replies.
-const hasTableState = () => !!(useRealism.getState().modeTs || useTableSpell.getState().n);
+const hasTableState = () => !!(useRealism.getState().modeTs || useOmniscience.getState().n);
 
 function takeSpell(spell?: TableSpell): void {
   if (!spell || typeof spell.enabled !== 'boolean' || !Number.isSafeInteger(spell.n)
-    || spell.n > 1e15 || spell.n <= useTableSpell.getState().n) return;
-  useTableSpell.setState({ enabled: spell.enabled, n: heard(spell.n) });
+    || spell.n > 1e15 || spell.n <= useOmniscience.getState().n) return;
+  useOmniscience.setState({ enabled: spell.enabled, n: heard(spell.n) });
 }
 
 // Every seat answers independently. Unlike the physics snapshot, each
@@ -506,13 +506,12 @@ export function castBasics(): number {
   return skipped;
 }
 
-export function setTableSpell(mode: Spell | null): void {
-  const previous = tableSpell(useTableSpell.getState());
-  if (!seated() || mode === previous) return;
-  const spell = { enabled: !!mode, n: tick() };
-  useTableSpell.setState(spell);
+export function setOmniscience(enabled: boolean): void {
+  if (!seated() || enabled === useOmniscience.getState().enabled) return;
+  const spell = { enabled, n: tick() };
+  useOmniscience.setState(spell);
   send({ k: 'omniscience', spell });
-  actions.logNote(mode ? 'cast Omniscience for the whole table' : 'ended Omniscience for the table');
+  actions.logNote(`${enabled ? 'cast' : 'ended'} Omniscience for the whole table`);
 }
 
 export function setMode(mode: Mode): void {
@@ -708,7 +707,7 @@ export function sendFling(fling: Fling): void {
 function everything(): Extract<Msg, { k: 'full' }> {
   const s = useRealism.getState();
   return {
-    k: 'full', spell: useTableSpell.getState(), mode: s.mode, ts: s.modeTs, p: [...props.values()].map(pack),
+    k: 'full', spell: useOmniscience.getState(), mode: s.mode, ts: s.modeTs, p: [...props.values()].map(pack),
     gone: [...gone].slice(-200), cuts: s.cuts, scorches: s.scorches, rings: s.rings, dried,
     // Clocks differ; how long it's been burning doesn't.
     facts: [...facts].map(([key, [n, what]]) => [key, n, what, key.startsWith('fire:') && what ? Date.now() - (s.fires[key.slice(5)] ?? Date.now()) : 0]),
@@ -854,7 +853,7 @@ fxHooks.ready = (roomCode) => {
     props.clear();
     gone = new Set();
     room = roomCode;
-    useTableSpell.setState({ enabled: false, n: 0 }, true);
+    useOmniscience.setState({ enabled: false, n: 0 }, true);
     facts.clear();
     dried = 0;
     waiting = null;

@@ -26,7 +26,7 @@ async function join(name, code, spectator = false, saved = []) {
 }
 
 async function checkTable(page) {
-  await page.getByText('Table Omniscience', { exact: true }).waitFor();
+  await page.getByText('Omniscience', { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(async () => {
     const { available, earn } = await import('/src/achievements.ts');
     return [available('honors'), earn('pizza')];
@@ -62,23 +62,16 @@ try {
   await bob.getByText('Cast a spell').click();
   await bob.getByLabel('Secret phrase').fill('Omniscience');
   await bob.getByRole('button', { name: 'Cast', exact: true }).click();
-  await bob.getByText('Share with table').waitFor();
-  await alice.getByText('Cast a spell').click();
-  await alice.getByLabel(/Cast for everyone/).check();
-  await alice.getByLabel('Secret phrase').fill('Omniscience');
-  await alice.getByText('Cast for table', { exact: true }).click();
-  await checkTable(bob);
+  for (const page of [alice, bob]) await checkTable(page);
   const { page: guest } = await join('Observer', room, true);
   await checkTable(guest);
   assert.equal(await guest.getByText('End for everyone').count(), 0);
-  await bob.getByText('End for everyone').click();
-  await bob.getByText('End cheat mode').waitFor();
-  for (const page of [alice, guest]) {
-    await page.getByText('Cast a spell').waitFor();
+  await alice.getByText('End for everyone').click();
+  for (const page of [alice, bob, guest]) {
+    await page.getByText('Omniscience', { exact: true }).waitFor({ state: 'detached' });
+    assert.equal(await page.getByText('Cast a spell').count(), page === guest ? 0 : 1);
     assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), false);
   }
-  await bob.getByText('End cheat mode').click();
-  await bob.getByText('Cast a spell').waitFor();
   await perform(alice, 'chip');
   await guest.getByText('Shared 4').waitFor();
   assert.deepEqual(await saved(guest), []);

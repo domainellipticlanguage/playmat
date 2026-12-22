@@ -44,7 +44,7 @@ try {
   await page.getByLabel('Secret phrase').fill('Omniscience');
   await page.getByRole('button', { name: 'Cast', exact: true }).click();
   assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), true);
-  await page.getByText('End cheat mode').click();
+  await page.getByText('End for everyone').click();
   await page.keyboard.press('Escape');
 
   await page.evaluate(async () => {

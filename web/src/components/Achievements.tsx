@@ -1,48 +1,35 @@
 import { useEffect, useRef, useState } from 'react';
 import { useGame } from '../store';
-import { castBasics, pinGoal, resetAchievements, shareHint, setTableSpell } from '../realism/sync';
-import { type Notice, useParty, union, useTableSpell, tableSpell, parseSpell, available, feats, ids, itemName, prize, rewards, setCheat, useCheat, useEarned, useNotices } from '../achievements';
+import { castBasics, pinGoal, resetAchievements, shareHint, setOmniscience } from '../realism/sync';
+import { type Notice, useParty, union, useOmniscience, parseSpell, available, feats, ids, itemName, prize, rewards, useEarned, useNotices } from '../achievements';
 import './achievements.css';
 
 function Spellbook() {
-  const personal = useCheat();
-  const table = useTableSpell(tableSpell);
+  const omniscience = useOmniscience(s => s.enabled);
   const seated = useGame(s => s.session?.seat != null);
-  const [shared, setShared] = useState(false);
   const [result, setResult] = useState('');
-  const spell = table ?? personal;
-  if (spell) return <div className="feat-cheat" role="status">
-    <strong>{table && 'Table '}Omniscience</strong> · All items and goals revealed.
-    {' '}Progress paused {table ? 'for everyone' : 'in this tab'}.
-    {table ? seated && <button className="small" onClick={() => setTableSpell(null)}>End for everyone</button> : <>
-      {seated && <button className="small" onClick={() => setTableSpell(spell)}>Share with table</button>}
-      <button className="small" onClick={() => setCheat(null)}>End cheat mode</button>
-    </>}
+  if (omniscience) return <div className="feat-cheat" role="status">
+    <strong>Omniscience</strong> · All items and goals revealed. Progress paused for the table.
+    {seated && <button className="small" onClick={() => setOmniscience(false)}>End for everyone</button>}
   </div>;
+  if (!seated) return null;
   return <details className="feat-spell">
     <summary>Cast a spell</summary>
-    {seated && <label><input type="checkbox" checked={shared} onChange={e => setShared(e.target.checked)} />
-      Cast for everyone (pauses table progress)
-    </label>}
     <form onSubmit={e => {
       e.preventDefault();
       const input = e.currentTarget.elements.namedItem('spell') as HTMLInputElement;
-      const valid = parseSpell(input.value);
-      setResult(valid && (seated || valid === 'all') ? '' : 'Countered. Try another phrase.');
-      if (valid === 'basics') {
-        if (seated) {
-          const skipped = castBasics();
-          setResult(skipped ? `Back to Basics. Skipped ahead ${skipped} achievements: the original items are unlocked.` : 'Back to Basics. You already have all the original items.');
-        }
-      } else if (valid) {
-        if (seated && shared) setTableSpell(valid);
-        else setCheat(input.value);
-        setShared(false);
+      const spell = parseSpell(input.value);
+      if (spell === 'basics') {
+        const skipped = castBasics();
+        setResult(skipped ? `Back to Basics. Skipped ahead ${skipped} achievements: the original items are unlocked.` : 'Back to Basics. The table already has all the original items.');
+      } else {
+        setResult(spell ? '' : 'Countered. Try another phrase.');
+        if (spell) setOmniscience(true);
       }
       input.value = '';
     }}>
       <input name="spell" placeholder="Secret phrase" aria-label="Secret phrase" autoComplete="off" required onChange={() => setResult('')} />
-      <button className="small">{seated && shared ? 'Cast for table' : 'Cast'}</button>
+      <button className="small">Cast</button>
     </form>
     {result && <p role="status">{result}</p>}
   </details>;
@@ -55,10 +42,7 @@ export function Achievements() {
   const { shared, pin, hints, era } = useParty();
   const earned = !seated ? [] : era ? shared : saved;
   const goals = union(earned, shared);
-  const personal = useCheat();
-  const table = useTableSpell(tableSpell);
-  const spell = table ?? personal;
-  const cheat = spell === 'all';
+  const cheat = useOmniscience(s => s.enabled);
   const notice = useNotices(q => q[0]);
   const [detail, setDetail] = useState<Notice | null>(null);
   const [bookOpen, setBookOpen] = useState(false);
@@ -68,7 +52,7 @@ export function Achievements() {
   const full = goals.length === ids.length;
   const [filter, setFilter] = useState('Ready');
   const [search, setSearch] = useState('');
-  const missing = (kind: string) => !available(kind, goals, spell);
+  const missing = (kind: string) => !available(kind, goals, cheat);
   const groups = {
     Ready: ids.filter(id => !goals.includes(id) && !feats[id].needs.some(missing)),
     Locked: ids.filter(id => !goals.includes(id) && feats[id].needs.some(missing)),
@@ -98,7 +82,7 @@ export function Achievements() {
       setBookOpen(true);
       book.current?.showModal();
     }}>
-      🏆 {table ? 'Table ∞' : cheat ? '∞' : goals.length + '/' + ids.length}
+      🏆 {cheat ? '∞' : goals.length + '/' + ids.length}
       {pin && <span className="feat-focus"> ⚑ {feats[pin].name}</span>}
     </button>
     <dialog className="feat-book" ref={book} aria-labelledby="feat-title" onClose={() => setBookOpen(false)}
@@ -123,7 +107,7 @@ export function Achievements() {
         <input type="search" placeholder="Find a goal or item" aria-label="Find a goal or item" value={search}
           onChange={e => setSearch(e.target.value)} />
         {!search && filter === 'Shared' && <p>Other players brought these goals. Repeat one together to save it for everyone seated.</p>}
-        <div className="feat-list" key={filter + spell}>
+        <div className="feat-list" key={filter + cheat}>
           {visible.map(id => {
             const { name, hint, task, needs } = feats[id];
             const done = earned.includes(id);

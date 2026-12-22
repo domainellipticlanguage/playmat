@@ -52,8 +52,6 @@
   .feat-book section { height: auto; }
   .feat-list { overflow: visible; }
 }
-.feat-spell label { display: flex; gap: 6px; align-items: center; margin: 8px 0; font-size: 13px; }
-.feat-spell input[type=checkbox] { flex: none; width: auto; accent-color: #ffda96; }
 .feat-spell input[name=spell] { flex-basis: 0; width: 0; }
 
 .feat-status { display: contents; }
