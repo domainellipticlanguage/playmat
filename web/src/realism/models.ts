@@ -197,13 +197,54 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
     fragmentShader: `
       uniform vec3 up, body, foam; uniform float level, head, froth, solid, boil, time, flat_, fizz, rim;
       varying vec3 vP; varying vec3 vN; varying vec3 vO; varying vec3 vEye; varying vec3 vUp; varying float vLevel;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5); }
+      float noise(vec2 p) {
+        vec2 i = floor(p), f = smoothstep(0.0, 1.0, fract(p));
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.0), f.x), f.y);
+      }
+      // Round bubbles, so many to a unit: some everywhere, more in patches and
+      // more by the glass. Each is a dimple with a glint on it. Too small to
+      // see, they fade rather than shimmer.
+      float dimples(vec2 at, float scale, vec3 share) {
+        vec2 p = at * scale;
+        float c = 0.0;
+        for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
+          vec2 id = floor(p) + vec2(i, j);
+          vec2 mid = (id + 0.5) / scale;
+          if (hash(id + 91.7) > dot(share, vec3(1.0, noise(mid * 1.9 + 23.0), smoothstep(rim * 0.6, rim, length(mid))))) continue;
+          vec2 q = p - id - 0.2 - 0.6 * vec2(hash(id), hash(id + 57.3));
+          float size = 0.16 + 0.26 * hash(id + 13.1), d = length(q) / size;
+          c += 0.6 * smoothstep(0.5, 0.9, d) * smoothstep(1.15, 0.95, d) + 0.3 * smoothstep(1.0, 0.7, d) - 0.7 * smoothstep(0.4, 0.1, length(q / size - vec2(0.35, 0.35)));
+        }
+        return c * smoothstep(0.6, 0.2, max(fwidth(p.x), fwidth(p.y)));
+      }
+      // The top of a full head, at a spot on the surface as the glass sees it.
+      vec3 cream(vec2 at) {
+        float out_ = smoothstep(rim * 0.6, rim, length(at));
+        float soft = noise(at * 1.3 + 3.0) * 0.6 + noise(at * 3.1 + 11.0) * 0.4;
+        float patchy = noise(at * 1.9 + 23.0);
+        // Creamy, with pinpricks all over; bigger ones gather by the glass.
+        float tone = 0.84 + 0.14 * soft + 0.03 * (noise(at * 24.0) - 0.5);
+        tone -= 0.13 * dimples(at, 13.0, vec3(0.3, 0.3, 0.0));
+        tone -= 0.2 * dimples(at, 5.5, vec3(0.0, 0.25, 0.3));
+        // In the shade of the wall, where the drink shows through a little.
+        tone *= 1.0 - 0.22 * out_;
+        return mix(foam * tone, body, 0.4 * smoothstep(rim - 0.14 - 0.1 * patchy, rim, length(at)));
+      }
       void main() {
         float depth = level - dot(vP, up);
         if (depth < 0.0) discard;
         bool top = !gl_FrontFacing;
         float bubbles = sin(vP.x * 31.0) * sin(vP.y * 29.0) * sin(vP.z * 27.0);
+        // Under a head of foam there's nothing to see from above.
+        bool capped = head > 0.0 && flat_ < 0.5;
+        // What's seen through the top is the far wall; the surface is where the
+        // line of sight crosses it.
+        vec3 sight = vO - vEye;
+        vec3 at = vEye + sight * ((vLevel - dot(vEye, vUp)) / dot(sight, vUp));
         vec3 c;
-        if (top) {
+        if (top && capped) c = mix(body * 1.1, cream(at.xy), froth);
+        else if (top) {
           vec2 w = vP.xy * 2.3 + 0.7 * sin(vP.yx * 3.1);
           float isle = smoothstep(0.35, 0.8, 0.5 * (sin(w.x * 1.7 + 1.0) * sin(w.y * 1.3) + sin(w.x * 0.9 - w.y * 1.9)) + 0.12 * bubbles);
           c = mix(body * 1.1, foam * (0.86 + 0.05 * bubbles), froth * mix(1.0, isle * 0.75, flat_));
@@ -234,14 +275,9 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
           c += boil * 0.4 * min(b, 1.0);
         }
         float bead = 0.0;
-        // Under a head of foam there's nothing to see from above.
-        bool capped = head > 0.0 && flat_ < 0.5;
         if (fizz > 0.0 && top && !capped) {
-          // What's seen here is the far wall; the surface is where the line of
-          // sight crosses it. A collar of fine bubbles around the rim, and a few
-          // that come up in the middle, popping as fast as they come.
-          vec3 d = vO - vEye;
-          vec3 at = vEye + d * ((vLevel - dot(vEye, vUp)) / dot(d, vUp));
+          // A collar of fine bubbles around the rim, and a few that come up in
+          // the middle, popping as fast as they come.
           float collar = smoothstep(rim - 0.3, rim - 0.04, length(at.xy));
           for (int k = 0; k < 2; k++) {
             float cell = k == 0 ? 0.13 : 0.085;
