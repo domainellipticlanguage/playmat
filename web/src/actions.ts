@@ -18,6 +18,7 @@ import {
   shuffled,
   inDeck,
 } from '@playmat/shared';
+import { canDiscover, feats, ids, tableGoals, type Feat } from './achievements';
 import { sendState as sendToNet } from './connection';
 import { nextSeq, useGame, cardName } from './store';
 import { BALLOT_H, BALLOT_W, CARD_H, CARD_W, DIE, TABLE, matRect, matSeatAt, matSlots, seatAngle } from './view';
@@ -71,6 +72,14 @@ function logEvent(entry: Omit<LogEntry, 'ts'>): StateEvent {
 /** Put a line in everyone's log: "<my name> <what>". */
 export function logNote(what: string): void {
   sendState([logEvent({ kind: 'note', text: `${ctx().myName} ${what}` })]);
+}
+
+export function unlock(id: Feat): void {
+  if (useGame.getState().session?.seat == null || !canDiscover(id)) return;
+  const goals = tableGoals();
+  const complete = goals.length === ids.length - 1 && !goals.includes(id);
+  const text = `${ctx().myName} unlocked “${feats[id].name}” for the table${complete ? ' and completed every achievement!' : ''}`;
+  sendState([logEvent({ kind: 'note', text, achievement: { id, complete } })]);
 }
 
 function roomEvent(room: RoomState): StateEvent {

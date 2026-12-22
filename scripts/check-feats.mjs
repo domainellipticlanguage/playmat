@@ -1,0 +1,242 @@
+// Run against a fresh Vite dev server. Stage a seated player locally, without
+// connecting to a room. Use fixed throws so this also exercises Rapier.
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const errors = [];
+  page.on('pageerror', err => { console.error(err.message); errors.push(err.message); });
+  page.setDefaultTimeout(6000);
+  async function seat() {
+    await page.goto(process.env.PLAYMAT_URL ?? 'http://localhost:5173/');
+    await page.waitForFunction(() => window.__playmat);
+    await page.evaluate(() => window.__playmat.useGame.setState({
+      session: { seat: 0, playerId: 'P', name: 'Test', roomCode: 'TEST' },
+    }));
+  }
+
+  await seat();
+  const trophy = page.getByRole('button', { name: 'Achievements' });
+  await trophy.click();
+  if (process.env.FEAT_SCREENSHOT) await page.screenshot({ path: process.env.FEAT_SCREENSHOT });
+  await page.getByRole('button', { name: /^Locked/ }).click();
+  await page.getByLabel('Find a goal or item').fill('Fireball');
+  assert.match(await page.locator('.feat-list').innerText(), /Requires/);
+  await page.getByRole('button', { name: /^Ready/ }).click();
+  const goal = page.getByText('Throw or drop a card off the table.');
+  assert.equal(await goal.isVisible(), false);
+  await page.getByText('Hint', { exact: true }).first().click();
+  await page.getByText('Reveal goal', { exact: true }).first().click();
+  assert.equal(await goal.isVisible(), true);
+  await page.getByText('Cast a spell').click();
+  await page.getByLabel('Secret phrase').fill('I have no maximum hand size');
+  await page.getByRole('button', { name: 'Cast', exact: true }).click();
+  assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('stout')), true);
+  await page.getByText('End cheat mode').click();
+  await page.keyboard.press('Escape');
+
+  await page.evaluate(async () => {
+    const { Engine } = await import('/src/realism/engine.ts');
+    const { spawn, useRealism } = await import('/src/realism/sync.ts');
+    const { putHereItems } = await import('/src/realism/menu.ts');
+    const { useGame, useUI } = window.__playmat;
+    const { throwCards } = await import('/src/realism/throw.ts');
+    const { available } = await import('/src/achievements.ts');
+    const engine = await Engine.create(document.body, document.createElement('canvas'));
+    useRealism.setState({ mode: 'on' });
+    if (putHereItems({ x: 800, y: 800 }).length) throw Error('Unexpected starting menu');
+    const c = { guid: 'test', zone: 'battlefield', x: 500, y: 500 };
+    useGame.setState({ cards: { test: c, die: { ...c, guid: 'die', die: { kind: 'die' } } } });
+    throwCards([{ ...c, x: 700 }]);
+    throwCards([{ ...c, guid: 'die', x: -100 }]);
+    if (available('cheeto')) throw Error('Wrong floor trigger');
+    throwCards([{ ...c, x: -100 }]);
+    spawn('pizza', { x: 800, y: 800 });
+    if (engine.entities.size) throw Error('Pizza should still be locked');
+    spawn('cheeto', { x: 800, y: 800 });
+    engine.openMenu([...engine.entities.values()][0], 10, 10);
+    useUI.getState().ctxMenu.items.find(i => i.label === 'Eat it').action();
+    useUI.getState().openCtxMenu(null);
+    if (!available('water') || available('napkin')) throw Error('Wrong Cheeto reward');
+    useRealism.setState({ mode: 'on' });
+    useUI.getState().setDragging('test');
+    useUI.getState().setDragging(null);
+    useRealism.setState({ mode: 'off' });
+    if (!available('napkin') || !useRealism.getState().stains.test?.dust) throw Error('Missing dust');
+    useGame.setState({ cards: {} });
+    engine.dispose();
+  });
+  assert.match(await page.locator('.feat-toast').innerText(), /Falling Star/);
+  await page.locator('.feat-toast').click();
+  const detail = page.getByRole('dialog', { name: 'Falling Star' });
+  assert.match(await detail.innerText(), /You unlocked[\s\S]*Throw or drop[\s\S]*Cheeto/);
+  await page.keyboard.press('Escape');
+  await page.locator('.feat-toast').filter({ hasText: 'Orange Is a Color' }).waitFor();
+  await seat();
+  const total = await page.evaluate(async () => (await import('/src/achievements.ts')).ids.length);
+  assert.ok((await trophy.innerText()).includes('3/' + total));
+  await page.evaluate(async () => {
+    const { Engine } = await import('/src/realism/engine.ts');
+    const { spawn, useRealism } = await import('/src/realism/sync.ts');
+    const { useEarned } = await import('/src/achievements.ts');
+    const engine = await Engine.create(document.body, document.createElement('canvas'));
+    const settle = () => {
+      for (let i = 0; i < 90; i++) {
+        engine.step(1 / 120);
+        engine.settle(1 / 120, performance.now());
+        engine.squirm(1 / 120, performance.now());
+      }
+    };
+    const spot = { x: 900, y: 900 };
+    spawn('napkin', spot);
+    settle();
+    spawn('water', { x: 1650, y: 900 });
+    settle();
+    if (useEarned.getState().includes('coaster')) throw Error('Drink beside napkin counted');
+    spawn('water', spot);
+    settle();
+    if (!useEarned.getState().includes('coaster')) throw Error('Missing coaster achievement');
+    const glasses = [...engine.entities.values()].filter(e => e.rec.kind === 'water');
+    const [bare, protectedGlass] = glasses;
+    const lift = glass => {
+      engine.sweat(glass, performance.now());
+      if (!glass.stood) throw Error('Glass never stood upright');
+      engine.sweat(glass, glass.stood.since + 12000, true);
+    };
+    lift(protectedGlass);
+    if (useRealism.getState().rings.length) throw Error('Coaster left a ring');
+    lift(bare);
+    if (useRealism.getState().rings.length !== 1) throw Error('Bare felt should have a ring');
+    const { useUI } = window.__playmat;
+    for (const kind of ['pretzel', 'chip', 'pizza']) {
+      spawn(kind, { x: 800, y: 800 });
+      const prop = [...engine.entities.values()].find(e => e.rec.kind === kind);
+      engine.openMenu(prop, 10, 10);
+      if (kind !== 'pizza') useUI.getState().ctxMenu.items.find(i => i.label === 'Eat it').action();
+    }
+    const bite = useUI.getState().ctxMenu.items.find(i => i.label === 'Take a bite').action;
+    for (let i = 0; i < 5; i++) bite();
+    useUI.getState().openCtxMenu(null);
+    engine.dispose();
+  });
+  assert.match(await page.locator('.feat-toast').innerText(), /Circle of Protection/);
+  await seat();
+  await page.evaluate(async () => {
+    const { Engine } = await import('/src/realism/engine.ts');
+    const { place } = await import('/src/realism/sync.ts');
+    const { useEarned } = await import('/src/achievements.ts');
+    const engine = await Engine.create(document.body, document.createElement('canvas'));
+    place([{ id: 'cat', kind: 'cat', p: [12, -12, 1], q: [0, 0, 0, 1], wear: 0, fill: 0.5, v: [0, 0, 0] }]);
+    const cat = engine.entities.get('cat');
+    const spray = (mine, offset) => {
+      const p = cat.shownP.clone();
+      p.y += offset;
+      const previous = p.clone();
+      previous.x -= 3;
+      engine.drops = [{ p, previous, sprayFrom: previous.clone(), mine, mixer: 1 }];
+      engine.landDrops(performance.now());
+    };
+    spray(false, 0);
+    spray(true, 3);
+    if (useEarned.getState().includes('washAway')) throw Error('Other player or missed spray counted');
+    spray(true, 0);
+    if (!useEarned.getState().includes('washAway')) throw Error('Direct spray missed');
+    engine.dispose();
+  });
+  assert.match(await page.locator('.feat-toast').innerText(), /Wash Away/);
+  await seat();
+  await page.evaluate(async () => {
+    const { Engine } = await import('/src/realism/engine.ts');
+    const { place } = await import('/src/realism/sync.ts');
+    const { useEarned } = await import('/src/achievements.ts');
+    const { useGame } = window.__playmat;
+    const engine = await Engine.create(document.body, document.createElement('canvas'));
+    place(['rum', 'gin'].map((kind, i) => ({ id: kind, kind, p: [5 + 5 * i, -5, 2], v: [0, 0, 0], fill: 1, wear: 0, q: [0, 0, 0, 1] })));
+    const card = { guid: 'elk', zone: 'battlefield', x: 1200, y: 1200, faceDown: false };
+    const { cards, pool } = useGame.getState();
+    useGame.setState({ pool: { elk: { sf: { name: 'Marath, Will of the Wild' } } }, cards: { elk: card } });
+    function spill(source, mine = true, x = 12) {
+      const p = engine.entities.get(source).shownP.clone().set(x, -12, 0);
+      engine.drops = [{ source, mine, p, previous: p.clone(), v: p.clone().setScalar(0), amount: 520, proof: 0.5, spirit: 0.6, absorb: [0.5, 1.35, 2.6] }];
+      engine.landDrops(performance.now());
+    }
+    spill('gin');
+    spill('rum', false);
+    spill('rum', true, 18);
+    useGame.setState({ cards: { elk: { ...card, faceDown: true } } });
+    spill('rum');
+    useGame.setState({ cards: { elk: card, cover: { ...card, guid: 'cover', z: 1 } } });
+    spill('rum');
+    if (useEarned.getState().includes('marum')) throw Error('Incorrect Marum unlock');
+    useGame.setState({ cards: { elk: card } });
+    spill('rum');
+    if (!useEarned.getState().includes('marum')) throw Error('Rum missed Marath');
+    useGame.setState({ cards, pool });
+    engine.dispose();
+  });
+  await seat();
+  await page.evaluate(async () => {
+    const { Engine } = await import('/src/realism/engine.ts');
+    const { place } = await import('/src/realism/sync.ts');
+    const { useEarned } = await import('/src/achievements.ts');
+    const engine = await Engine.create(document.body, document.createElement('canvas'));
+    place(['gin', 'solo', 'worm', 'worm', 'worm'].map((kind, i) => ({
+      id: String(i), kind, fill: i === 1 ? 0 : 1, wear: 0, p: [5 + i * 4, -10, 2.5], q: [0, 0, 0, 1], v: [0, 0, 0],
+    })));
+    const [bottle, cup, plain, mixed, soaked] = engine.entities.values();
+    const now = performance.now();
+    cup.rec.fill = 1;
+    engine.swell(plain, cup, 40, now);
+    cup.rec.fill = 0;
+    bottle.shownQ.setFromAxisAngle(bottle.shownP.clone().set(1, 0, 0), Math.PI);
+    engine.pour(bottle, 0.1, now);
+    const drop = engine.drops[0];
+    if (drop?.gin !== 1) throw Error('Gin source missing');
+    const lip = cup.shownP.clone();
+    lip.z += cup.model.vessel.zLip;
+    engine.drops = [{ ...drop, amount: cup.model.vessel.volume, previous: lip.clone().addScalar(0.1), p: lip.clone().subScalar(0.1) }];
+    engine.landDrops(now);
+    if (cup.rec.gin !== 1) throw Error('Lost gin in cup');
+    engine.swell(mixed, cup, 10, now);
+    engine.swell(mixed, { ...cup, rec: { ...cup.rec, gin: 0 } }, 30, now);
+    engine.swell(soaked, cup, 30, now);
+    if (useEarned.getState().includes('swell')) throw Error('Premature gin achievement');
+    engine.swell(soaked, cup, 10, now);
+    if (!useEarned.getState().includes('swell')) throw Error('Missing gin achievement');
+    engine.dispose();
+  });
+  await seat();
+  const volume = await page.evaluate(async () => {
+    const { ids, earn, available } = await import('/src/achievements.ts');
+    const { Engine } = await import('/src/realism/engine.ts');
+    const { place, useRealism } = await import('/src/realism/sync.ts');
+    const engine = await Engine.create(document.body, document.createElement('canvas'));
+    ids.filter(id => id !== 'fireball').forEach(earn);
+    const drop = (kind, p, v) => place([{ id: kind, kind, p, v, fill: 1, wear: 0, q: [0, 0, 0, 1] }]);
+    drop('solo', [10, -10, 2.46], [0, 0, 0]);
+    drop('pong', [5, -10, 4.6], [10, 0, -55]);
+    useRealism.setState({ fires: { pong: Date.now() } });
+    if (available('fireball')) throw Error('Premature reward');
+    for (let i = 0; i < 100; i++) engine.step(1 / 120);
+    if (!available('fireball') || !available('stout')) throw Error('Missing reward');
+    drop('fireball', [15, -10, 2], [0, 0, 0]);
+    const volume = engine.entities.get('fireball').model.vessel.volume;
+    engine.dispose();
+    return volume;
+  });
+  assert.equal(volume, 50000);
+  assert.match(await page.locator('.finale').innerText(), /Fireball Nips[\s\S]*Planeswalker/);
+  await page.locator('.finale').press('Enter');
+  assert.match(await page.locator('.feat-detail').innerText(), /Bounce a burning[\s\S]*Fireball Nips[\s\S]*Planeswalker/);
+  await page.getByLabel('Close achievement details').click();
+  await seat();
+  await page.evaluate(async () => (await import('/src/achievements.ts')).announce('lotus', 'Alice', false, false));
+  await page.locator('.feat-toast').click();
+  assert.match(await page.locator('.feat-detail').innerText(), /Alice unlocked[\s\S]*Black Lotus/);
+  assert.deepEqual(errors, []);
+  console.log('Achievements, persistence, burning bank shot and final rewards passed.');
+} finally {
+  await browser.close();
+}

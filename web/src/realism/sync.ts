@@ -20,6 +20,7 @@
  *   noticed (see `sumOf`).
  */
 import { create } from 'zustand';
+import { available, feats, joinParty, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
 import { useGame } from '../store';
 import { fxHooks, sendEphemeral } from '../connection';
 import * as actions from '../actions';
@@ -45,12 +46,14 @@ export interface PropRec {
   by: string;
   state: number;
   fill: number;
-  /** Smokeables: how used up. Open cups: mixer fraction. Spritzers: jet elevation. All 0…1. */
+  /** Smokeables: how used up. Open cups: mixer fraction. Spritzers: jet elevation. Knives: 0 open, 1 folded. */
   wear: number;
   /** Lighter case. Absent when intact, 1 scored, 2 pierced, 3 jet alight, 4 and
    * up burning or burnt (see `shrivelled`). A bong: how much of its bowl has been
    * smoked, 0…1. */
   damage?: number;
+  /** Gin fraction in a cup, or fraction of a worm's capacity filled with gin. */
+  gin?: number;
   /** Marshmallow on a knife, [prop id, blade slot]. */
   skewer?: [string, number];
   p: [number, number, number];
@@ -111,11 +114,14 @@ export interface Scorch {
   n: number;
 }
 
+type TableSpell = ReturnType<typeof useTableSpell.getState>;
 type Msg =
   /** What have I missed? (`spills`: those too.) */
   | { k: 'hello'; spills?: boolean }
   /** What I make of it all, boiled down to one number. */
   | { k: 'sum'; sum: number }
+  | { k: 'party'; personal: Feat[]; party: Party }
+  | { k: 'omniscience'; spell: TableSpell }
   | { k: 'mode'; mode: Mode; ts: number }
   | { k: 'props'; p: unknown[][] }
   | { k: 'gone'; ids: string[] }
@@ -130,7 +136,7 @@ type Msg =
   | { k: 'flip' }
   | { k: 'blast'; at: number[][] }
   | { k: 'fling'; fling: Fling }
-  | { k: 'full'; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; scorches: Scorch[]; dried: number; facts: [string, number, number, number][]; rings: Ring[];
+  | { k: 'full'; spell?: TableSpell; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; scorches: Scorch[]; dried: number; facts: [string, number, number, number][]; rings: Ring[];
       /** Who asked, if they also wanted to know what's been spilled. */
       to?: string; spills?: Spills };
 
@@ -138,7 +144,7 @@ type Msg =
 export interface Spills {
   /** Every wet spot, packed (see fluid.ts). */
   wet: string;
-  /** Where it was spilled: x, y, proof, how much, spirit. */
+  /** Where it was spilled: x, y, proof, how much, spirit, gin fraction. */
   from: number[][];
 }
 
@@ -315,7 +321,8 @@ const r2 = (x: number) => Math.round(x * 100) / 100;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
 function pack(r: PropRec): unknown[] {
-  return [r.id, r.kind, r.by, r.claim, r.n, r.state, r3(r.fill), ...r.p.map(r2), ...r.q.map(r3), ...r.v.map(r2), r3(r.wear), ...(r.skewer ?? (r.damage ? [r.damage] : []))];
+  const extra = r.damage ?? (r.gin && r3(r.gin));
+  return [r.id, r.kind, r.by, r.claim, r.n, r.state, r3(r.fill), ...r.p.map(r2), ...r.q.map(r3), ...r.v.map(r2), r3(r.wear), ...(r.skewer ?? (extra ? [extra] : []))];
 }
 
 function unpack(a: unknown): PropRec | null {
@@ -330,8 +337,9 @@ function unpack(a: unknown): PropRec | null {
   }
   // One NaN would take down the whole physics world.
   if (!n.every((x) => Number.isFinite(x) && Math.abs(x) < 1e9)) return null;
+  const tracksGin = kind === 'worm' || (kind !== 'bong' && !!PROPS[kind].liquid);
   if (a.length === 19) {
-    const ok = kind === 'bong' ? n[15] > 0 && n[15] <= 1 : kind === 'lighter' && ([1, 2, 3].includes(n[15]) || (n[15] >= 4 && n[15] < 6));
+    const ok = kind === 'bong' || tracksGin ? n[15] > 0 && n[15] <= 1 : kind === 'lighter' && ([1, 2, 3].includes(n[15]) || (n[15] >= 4 && n[15] < 6));
     if (!ok) return null;
   }
   const len = Math.hypot(n[7], n[8], n[9], n[10]);
@@ -342,7 +350,7 @@ function unpack(a: unknown): PropRec | null {
     q: [n[7] / len, n[8] / len, n[9] / len, n[10] / len],
     v: [n[11], n[12], n[13]],
     wear: Math.min(1, Math.max(0, n[14])),
-    damage: n[15], skewer,
+    ...(tracksGin ? { gin: n[15] } : { damage: n[15] }), skewer,
   };
 }
 
@@ -370,7 +378,7 @@ export function sendProps(recs: PropRec[]): void {
  * or thrown, given a velocity (table units/s).
  */
 export function spawn(kind: string, at: { x: number; y: number }, throwing = { x: 0, y: 0 }): void {
-  if (!seated()) return;
+  if (!seated() || !available(kind)) return;
   if (props.size >= MAX_PROPS) removeProps([props.keys().next().value!]);
   const turn = Math.random() * Math.PI * 2;
   const rec: PropRec = {
@@ -383,10 +391,16 @@ export function spawn(kind: string, at: { x: number; y: number }, throwing = { x
   engineHooks.props?.([rec.id]);
   sendProps([rec]);
   if (kind === 'water') engineHooks.ice?.(rec.id);
+  for (const id of ['citrus', 'flight', 'cellar'] as const) {
+    const { needs } = feats[id];
+    if (!needs.includes(kind)) continue;
+    const here = new Set([...props.values()].filter(p => p.p[2] >= 0 && !onFloor({ x: p.p[0] * 100, y: -p.p[1] * 100 })).map(p => p.kind));
+    if (needs.every(k => here.has(k))) actions.unlock(id);
+  }
 }
 
 /** Put down what something else has turned into, right where that is. */
-export function place(made: Pick<PropRec, 'id' | 'kind' | 'fill' | 'wear' | 'p' | 'q' | 'v'>[], keep?: string): void {
+export function place(made: Pick<PropRec, 'id' | 'kind' | 'fill' | 'wear' | 'gin' | 'p' | 'q' | 'v'>[], keep?: string): void {
   if (!seated()) return;
   const over = props.size + made.length - MAX_PROPS;
   if (over > 0) removeProps([...props.keys()].filter(id => id !== keep).slice(0, over));
@@ -442,6 +456,42 @@ export function sendBlast(ids: string[], at: number[][]): void {
 /** Anything whose middle is past the edge of the wood is on the floor. */
 export const onFloor = (c: { x: number; y: number }): boolean =>
   c.x < 60 || c.y < 60 || c.x > TABLE - 60 || c.y > TABLE - 60;
+
+// Independent of realistic mode so a spell cast before the first prop is
+// shared with newcomers too. Keep the off timestamp to reject stale replies.
+const hasTableState = () => !!(useRealism.getState().modeTs || useTableSpell.getState().n);
+
+function takeSpell(spell?: TableSpell): void {
+  if (!spell || typeof spell.enabled !== 'boolean' || !Number.isSafeInteger(spell.n)
+    || spell.n > 1e15 || spell.n <= useTableSpell.getState().n) return;
+  useTableSpell.setState({ enabled: spell.enabled, n: heard(spell.n) });
+}
+
+// Every seat answers independently. Unlike the physics snapshot, each
+// answer can bring unique progress and tell us which goals to replay.
+function shareParty(): void {
+  if (seated()) send({ k: 'party', personal: useEarned.getState(), party: useParty.getState() });
+}
+
+export function pinGoal(pin: Feat | null): void {
+  if (!seated()) return;
+  useParty.setState({ pin, n: tick() });
+  shareParty();
+}
+
+export function shareHint(id: Feat): void {
+  if (!seated() || useParty.getState().hints.includes(id)) return;
+  useParty.setState(s => ({ hints: union(s.hints, [id]) }));
+  shareParty();
+}
+
+export function setTableSpell(enabled: boolean): void {
+  if (!seated() || enabled === useTableSpell.getState().enabled) return;
+  const spell = { enabled, n: tick() };
+  useTableSpell.setState(spell);
+  send({ k: 'omniscience', spell });
+  actions.logNote(enabled ? 'cast Omniscience for the whole table' : 'ended Omniscience for the table');
+}
 
 export function setMode(mode: Mode): void {
   if (!seated() || mode === useRealism.getState().mode) return;
@@ -597,10 +647,12 @@ export function scatterAsh(x: number, y: number, amount: number): void {
 }
 
 /** A napkin went over here. */
-export function wipeRings(x: number, y: number, reach: number): void {
+export function wipeRings(x: number, y: number, reach: number): boolean {
   const { rings } = useRealism.getState();
   const left = rings.filter((o) => Math.hypot(o.x - x, o.y - y) > reach);
-  if (left.length < rings.length) useRealism.setState({ rings: left });
+  if (left.length === rings.length) return false;
+  useRealism.setState({ rings: left });
+  return true;
 }
 
 /** Mop up every puddle, put out every fire, and make every card good as new. */
@@ -634,7 +686,7 @@ export function sendFling(fling: Fling): void {
 function everything(): Extract<Msg, { k: 'full' }> {
   const s = useRealism.getState();
   return {
-    k: 'full', mode: s.mode, ts: s.modeTs, p: [...props.values()].map(pack),
+    k: 'full', spell: useTableSpell.getState(), mode: s.mode, ts: s.modeTs, p: [...props.values()].map(pack),
     gone: [...gone].slice(-200), cuts: s.cuts, scorches: s.scorches, rings: s.rings, dried,
     // Clocks differ; how long it's been burning doesn't.
     facts: [...facts].map(([key, [n, what]]) => [key, n, what, key.startsWith('fire:') && what ? Date.now() - (s.fires[key.slice(5)] ?? Date.now()) : 0]),
@@ -662,6 +714,7 @@ function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
     if (o.ash) ashMark(o.x, o.y, o.ash);
     else addRing({ x: o.x, y: o.y, r: o.r, wet: o.wet });
   }
+  takeSpell(m.spell);
   takeMode(m.mode, m.ts);
 }
 
@@ -690,6 +743,7 @@ function sumOf(m: Extract<Msg, { k: 'full' }>): number {
     ...m.cuts.map((c) => c.id),
     ...(Array.isArray(m.scorches) ? m.scorches : []).map((c) => `${c.id}/${c.n}`),
     `${m.mode}/${m.ts}/${m.dried}`,
+    m.spell?.n ? `spell/${m.spell.n}/${m.spell.enabled}` : '',
   ].filter(Boolean).sort().join('|');
   let h = 2166136261;
   for (let i = 0; i < all.length; i++) h = Math.imul(h ^ all.charCodeAt(i), 16777619);
@@ -699,7 +753,7 @@ function sumOf(m: Extract<Msg, { k: 'full' }>): number {
 const quiet = (ms: number): boolean => Date.now() - stirred > ms && ![...props.values()].some((r) => r.state !== RESTING && PROPS[r.kind].group !== 'pet' && !dieOf(r.id));
 
 setInterval(() => {
-  if (!room || !seated() || !useRealism.getState().modeTs || !quiet(2500)) return;
+  if (!room || !seated() || !hasTableState() || !quiet(2500)) return;
   const sum = sumOf(everything());
   // Not all at once, and not again if somebody has just said the same.
   if (Date.now() - summed.at < (sum === summed.sum ? SUM_MS + Math.random() * 10_000 : 2000) || Math.random() < 0.4) return;
@@ -762,7 +816,7 @@ function save(): void {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     try {
-      if (useRealism.getState().modeTs) sessionStorage.setItem(cacheKey(), JSON.stringify(everything()));
+      if (hasTableState()) sessionStorage.setItem(cacheKey(), JSON.stringify(everything()));
     } catch {
       /* full or blocked: a refresh clears the table, no harm done */
     }
@@ -778,12 +832,14 @@ fxHooks.ready = (roomCode) => {
     props.clear();
     gone = new Set();
     room = roomCode;
+    useTableSpell.setState({ enabled: false, n: 0 });
     facts.clear();
     dried = 0;
     waiting = null;
     useRealism.setState({ mode: 'off', modeTs: 0, cuts: [], scorches: [], rings: [], stains: {}, fires: {} });
   }
   ask();
+  shareParty();
   // Nobody answered: I'm alone here, so my own copy is the table.
   if (restoreTimer) clearTimeout(restoreTimer);
   restoreTimer = setTimeout(() => {
@@ -802,11 +858,20 @@ fxHooks.receive = (ev) => {
   if (!m || m.tab === TAB) return;
   if (m.k !== 'hello' && m.k !== 'sum' && m.k !== 'puff' && (m.k !== 'props' || (Array.isArray(m.p) && m.p.some((a) => Array.isArray(a) && settles(a))))) stirred = Date.now();
   switch (m.k) {
+    case 'party': {
+      if (!m.tab || !m.party || !Array.isArray(m.personal)) return;
+      if (ev.by === myId()) return;
+      const player = useGame.getState().players.find(p => p.playerId === ev.by);
+      heard(m.party.n);
+      joinParty(ev.by, m.personal, m.party, player?.name ?? 'A player');
+      return;
+    }
     case 'hello': {
+      shareParty();
       // Both just back? Then one of us has to be the one who was here.
       if (m.spills && Date.now() - asked < 2500 && TAB < (m.tab ?? '')) asked = 0;
       // One answer is enough: wait a moment and stand down if a peer is faster.
-      if (!useRealism.getState().modeTs || replyTimer) return;
+      if (!hasTableState() || replyTimer) return;
       const to = m.spills && m.tab ? m.tab : null;
       replyTimer = setTimeout(() => {
         replyTimer = null;
@@ -836,6 +901,9 @@ fxHooks.receive = (ev) => {
       }
       break;
     }
+    case 'omniscience':
+      takeSpell(m.spell);
+      break;
     case 'mode':
       takeMode(m.mode, m.ts);
       break;

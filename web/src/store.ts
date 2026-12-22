@@ -3,6 +3,7 @@
  * code path for optimistic local actions, live events, and (minus log
  * derivation) snapshot replay — so every client converges.
  */
+import { discover, peerPresent } from './achievements';
 import { create } from 'zustand';
 import {
   type CardState,
@@ -305,6 +306,11 @@ export const useGame = create<GameStore>((set, get) => ({
         patch.players = ev.seats;
         break;
       case 'log':
+        if (deriveLog && ev.entry.achievement) {
+          const mine = state.session?.playerId === ev.by;
+          const name = state.players.find(p => p.playerId === ev.by)?.name ?? 'Someone';
+          discover(ev.entry.achievement.id, name, mine, state.session?.seat != null);
+        }
         patch.log = [...state.log.slice(-499), ev.entry];
         break;
       case 'draft':
@@ -345,6 +351,7 @@ export const useGame = create<GameStore>((set, get) => ({
         break;
       }
       case 'presence':
+        peerPresent(ev.by);
         set({ presence: { ...state.presence, [ev.by]: Date.now() } });
         break;
     }

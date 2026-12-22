@@ -5,6 +5,7 @@ import type { CtxMenuItem } from '../uiStore';
 import { newGuid } from '@playmat/shared';
 import * as actions from '../actions';
 import { useGame } from '../store';
+import { available } from '../achievements';
 import { TABLE, liveView, screenToWorld, seatAngle, viewRotation } from '../view';
 import { PROPS } from './catalog';
 import { clearTable, douse, dryEverything, engineHooks, flipTable, newId, onFloor, place, setMode, spawn, useRealism } from './sync';
@@ -49,12 +50,13 @@ export function tableCoin(): void {
 
 const put = (group: string, at?: Spot, soft = false): CtxMenuItem[] =>
   Object.entries(PROPS)
-    .filter(([, p]) => p.group === group && !!p.soft === soft && !p.shelved)
+    .filter(([kind, p]) => p.group === group && !!p.soft === soft && available(kind))
     .map(([kind, p]) => ({ label: p.label, keepOpen: true, action: () => spawn(kind, at ? inside(at) : nearMiddle()) }));
 
 /** Six cups in a triangle, pointing at whoever put them there, with a splash in
  * each. */
 function rack(at?: Spot): void {
+  if (!available('rack')) return;
   const spot = at ?? nearMiddle();
   const a = ((seatAngle(useGame.getState().session?.seat) + 90) * Math.PI) / 180;
   const well = (v: number) => Math.min(TABLE - 600, Math.max(600, v));
@@ -67,8 +69,12 @@ function rack(at?: Spot): void {
     const y = well(spot.y) + Math.sin(a) * along + Math.cos(a) * across;
     return { id: newId(), kind: 'solo', fill: 0.3, wear: 0, p: [x / 100, -y / 100, 2.7], q: [0, 0, 0, 1], v: [0, 0, 0] };
   })));
+  actions.unlock('rack');
 }
-const rackItem = (at?: Spot): CtxMenuItem => ({ label: '🔺 Rack of six Solo cups', action: () => rack(at) });
+const misc = (at?: Spot): CtxMenuItem[] => [
+  ...put('pet', at), ...put('gear', at), ...put('tool', at),
+  ...(available('rack') ? [{ label: '🔺 Rack of six Solo cups', action: () => rack(at) }] : []),
+];
 
 const running = () => {
   const { mode, unavailable } = useRealism.getState();
@@ -83,14 +89,14 @@ export function putHereItems(at: Spot): CtxMenuItem[] {
     { label: 'Put a soft drink here', children: put('drink', at, true) },
     { label: 'Put a smokeable here', children: put('smoke', at) },
     { label: 'Put a snack here', children: put('food', at) },
-    { label: 'Put something else here', children: [...put('pet', at), ...put('gear', at), ...put('tool', at), rackItem(at)] },
-  ];
+    { label: 'Put something else here', children: misc(at) },
+  ].filter(item => item.children.length);
 }
 
 /** With a mouse, a submenu each: they're quick, and leave the table in view.
  * On a phone, all on one page under headings, to save going in and out. */
 const section = (label: string, items: CtxMenuItem[]): CtxMenuItem[] =>
-  isSheet() ? [{ head: true, label }, ...items.map((i) => ({ ...i, cell: true }))] : [{ label, children: items }];
+  !items.length ? [] : isSheet() ? [{ head: true, label }, ...items.map((i) => ({ ...i, cell: true }))] : [{ label, children: items }];
 
 /** The topbar's snack menu. */
 export function snackItems(): CtxMenuItem[] {
@@ -108,7 +114,7 @@ export function snackItems(): CtxMenuItem[] {
     ...section('Soft drinks', put('drink', undefined, true)),
     ...section('Snacks', put('food')),
     ...section('Smokeables', put('smoke')),
-    ...section('Miscellaneous', [...put('pet'), ...put('gear'), ...put('tool'), rackItem()]),
+    ...section('Miscellaneous', misc()),
     ...(isSheet() ? [{ head: true, label: 'The table' }] : [{ sep: true, label: '' }, ...urgent]),
     { label: 'Mop up, sand the table, fix the cards', action: () => {
       dryEverything();

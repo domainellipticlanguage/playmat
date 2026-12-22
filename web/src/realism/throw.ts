@@ -6,9 +6,10 @@
  * published once — undo, control changes and late joiners all just work. Only
  * the slide is realistic mode's business.
  */
+import { unlock } from '../actions';
 import { useGame } from '../store';
 import { REACH, TABLE, liveView, screenToWorld } from '../view';
-import { engineHooks, sendFling, useRealism } from './sync';
+import { engineHooks, onFloor, sendFling, useRealism } from './sync';
 
 /** Table units/s at release, and units/s² lost to the table. */
 const MAX_SPEED = 10_500;
@@ -30,6 +31,16 @@ window.addEventListener(
 export function throwCards<T extends { guid: string; x: number; y: number }>(moves: T[]): T[] {
   const { mode, unavailable } = useRealism.getState();
   if (mode === 'off' || unavailable) return moves;
+  const landed = slide(moves);
+  const { cards } = useGame.getState();
+  if (landed.some(m => {
+    const card = cards[m.guid];
+    return card && !card.die && !onFloor(card) && onFloor(m);
+  })) unlock('floor');
+  return landed;
+}
+
+function slide<T extends { guid: string; x: number; y: number }>(moves: T[]): T[] {
   const now = performance.now();
   const recent = trail.filter((p) => now - p.t < 90);
   trail = [];

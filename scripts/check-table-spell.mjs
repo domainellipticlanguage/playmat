@@ -1,0 +1,89 @@
+// Run against a fresh local Vite server and local-server, with separate
+// browser contexts so the test can't pass through shared local storage.
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+
+const browser = await chromium.launch();
+const trophy = page => page.getByRole('button', { name: 'Achievements' });
+async function join(name, code, spectator = false, saved = []) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(process.env.PLAYMAT_URL ?? 'http://localhost:5173/');
+  await page.waitForFunction(() => window.__playmat);
+  const room = await page.evaluate(async ({ name, code, spectator, saved }) => {
+    const { earn } = await import('/src/achievements.ts');
+    saved.forEach(earn);
+    const { startSession, enterRoom, createRoom } = await import('/src/connection.ts');
+    const session = code ? await enterRoom(code, name, spectator) : { ...await createRoom(name), name };
+    await startSession(session);
+    window.__playmat.useUI.getState().openModal({ kind: 'none' });
+    return session.roomCode;
+  }, { name, code, spectator, saved });
+  await trophy(page).click();
+  return { page, room };
+}
+
+async function checkTable(page) {
+  await page.getByText('Table Omniscience', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(async () => {
+    const { available, earn } = await import('/src/achievements.ts');
+    return [available('stout'), earn('pizza')];
+  }), [true, false]);
+}
+
+try {
+  const { page: alice, room } = await join('Alice', null, false, ['cheese']);
+  const { page: bob } = await join('Bob', room, false, ['pretzel']);
+  const saved = page => page.evaluate(() => JSON.parse(localStorage.getItem('playmat.achievements.v1') ?? '[]').sort());
+  const perform = (page, id) => page.evaluate(async id => (await import('/src/actions.ts')).unlock(id), id);
+  for (const page of [alice, bob]) {
+    await page.getByText('Shared 1', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(async () => {
+      const { available } = await import('/src/achievements.ts');
+      return [available('chip'), available('water')];
+    }), [true, true]);
+  }
+  assert.deepEqual(await saved(alice), ['cheese']);
+  assert.deepEqual(await saved(bob), ['pretzel']);
+  const flood = page => page.locator('article').filter({ hasText: 'Flooded Strand' });
+  await flood(alice).getByText('Pin for table').click();
+  await flood(alice).getByText('Hint', { exact: true }).click();
+  await flood(bob).getByText('Unpin').waitFor();
+  await flood(bob).getByText('An Island is just a spill away.').waitFor();
+  await perform(bob, 'spill');
+  await alice.getByText('Earned 2').waitFor();
+  assert.deepEqual(await saved(alice), ['cheese', 'spill']);
+  assert.equal(await alice.locator('.feat-focus').count(), 0);
+  await perform(alice, 'cheese');
+  await bob.getByText('Earned 3').waitFor();
+  assert.deepEqual(await saved(bob), ['cheese', 'pretzel', 'spill']);
+  await bob.getByText('Cast a spell').click();
+  await bob.getByLabel('Secret phrase').fill('I have no maximum hand size');
+  await bob.getByRole('button', { name: 'Cast', exact: true }).click();
+  await bob.getByText('Share with table').waitFor();
+  await alice.getByText('Cast a spell').click();
+  await alice.getByLabel(/Cast for everyone/).check();
+  await alice.getByLabel('Secret phrase').fill('I have no maximum hand size');
+  await alice.getByText('Cast for table', { exact: true }).click();
+  await checkTable(bob);
+  const { page: guest } = await join('Observer', room, true);
+  await checkTable(guest);
+  assert.equal(await guest.getByText('End for everyone').count(), 0);
+  await bob.getByText('End for everyone').click();
+  await bob.getByText('End cheat mode').waitFor();
+  for (const page of [alice, guest]) {
+    await page.getByText('Cast a spell').waitFor();
+    assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('stout')), false);
+  }
+  await bob.getByText('End cheat mode').click();
+  await perform(alice, 'chip');
+  await guest.getByText('Shared 4').waitFor();
+  assert.deepEqual(await saved(guest), []);
+  await bob.getByText('Earned 4').waitFor();
+  await bob.close();
+  await alice.getByText('Shared 1', { exact: true }).waitFor();
+  assert.deepEqual(await saved(alice), ['cheese', 'chip', 'spill']);
+  console.log('Table union, hint, pin, replay, permanent credit, spectator and spells passed.');
+} finally {
+  await browser.close();
+}

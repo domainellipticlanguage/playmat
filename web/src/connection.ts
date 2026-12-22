@@ -20,6 +20,7 @@ import { logWire } from './debug';
 import { EventsClient } from './transport';
 import { persisted, type StoredSession } from './session';
 import { useGame } from './store';
+import { resetParty } from './achievements';
 
 /**
  * Where realistic mode plugs in (it registers itself; see realism/sync.ts).
@@ -167,7 +168,8 @@ export function sendEphemeral(ev: EphemeralEvent): void {
 }
 
 export async function startSession(session: StoredSession): Promise<void> {
-  stopSession();
+  disconnect();
+  resetParty(session.seat === null);
   // Undo entries republish states as whoever recorded them — never carry
   // them into a different seat.
   void import('./actions').then((a) => a.clearUndo());
@@ -288,6 +290,11 @@ function adoptExistingSetup(): void {
 }
 
 export function stopSession(): void {
+  disconnect();
+  resetParty();
+}
+
+function disconnect(): void {
   if (presenceTimer) clearInterval(presenceTimer);
   if (pruneTimer) clearInterval(pruneTimer);
   presenceTimer = pruneTimer = null;

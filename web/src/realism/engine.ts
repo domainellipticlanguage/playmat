@@ -23,7 +23,8 @@ import { Fire, type Source } from './fire';
 import { Fluid } from './fluid';
 import { drink, toke } from './buzz';
 import { bulkOf, wholeOf, type Cloth } from './cloth';
-import { TWIST, buildModel, disposeModel, type Model } from './models';
+import { SLICE, TWIST, buildModel, disposeModel, type Model } from './models';
+import { bisects, canDiscover } from '../achievements';
 import { carveCardLive, carveLive } from './carve';
 import { MAX_CUTS, cutsOf, halfAngle, middle, wormWear } from './soft';
 import { BACK, BAT, EAT, LEG_UP, LOAF, PAW, REACH, SIT, SOBER, STAND, drunkOf, poseOf, washing, wearOf, wiredOf } from './cat';
@@ -65,6 +66,10 @@ interface Prop {
   soakingUntil: number;
   /** Shot at the table, to come up off it: how fast it's falling. */
   bank?: number;
+  /** Ignition timestamp at the last table bounce, invalidated on pickup. */
+  burningBounce?: number;
+  bounced?: boolean;
+  inCup?: boolean;
   /** Joints: how near to catching light, where its body was last cut off, how
    * long it's been pressed on something, and when it went out. */
   warm?: number;
@@ -155,10 +160,12 @@ interface Whim {
   puddle: Puddle | null;
   /** When it last sobered up a bit. */
   soberAt: number;
+  recovering?: boolean;
 }
 
 /** Where something was spilled, in table units, and how strong it was. */
 interface Puddle {
+  gin: number;
   x: number;
   y: number;
   proof: number;
@@ -287,6 +294,7 @@ interface Hold {
 }
 
 interface Drop {
+  gin?: number;
   /** Nozzle position at emission, even if the spritzer has since moved. */
   sprayFrom?: THREE.Vector3;
   source: string;
@@ -336,6 +344,9 @@ function hitPhase(e: { rec: PropRec; hitAt: number }, now: number): number {
   const draw = DRAW * slowDraw(e);
   return since < draw ? (since / draw) * DRAW : since - draw + DRAW;
 }
+// The folded flag travels with the prop. Only a fully extended blade can cut.
+const bladeOpen = (e: Prop) => e.model.blade?.rotation.z === 0 && e.rec.wear < 0.5;
+
 /** How high a die is carried: clear of the others. */
 const LIFT = 1.6;
 
@@ -352,7 +363,7 @@ const SPILL_FIZZ_MS = 8_000;
 
 /** What it sounds like when it hits something. Snacks don't. */
 const SOUNDS: Partial<Record<Shape, Noise>> = {
-  bottle: 'glass', gin: 'glass', spritzer: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', shot: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
+  bottle: 'glass', nip: 'glass', gin: 'glass', spritzer: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', shot: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
   lighter: 'plastic', knife: 'metal', pong: 'pong', soda: 'plastic', solo: 'plastic', bowl: 'glass', ashtray: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin', jello: 'squish', jelloshot: 'squish',
 };
 /** A cat would. (It can't get at what's still in a cup.) */
@@ -361,7 +372,7 @@ const edible = (kind: string): boolean => kind === 'jello' || (PROPS[kind].group
 const SMALL = new Set(['bud', 'ground']);
 const CHEWY = new Set(['jello', 'worm', 'fish', 'marshmallow']);
 /** Goes to pieces on the floor. */
-const BREAKS = new Set<Shape>(['bottle', 'gin', 'spritzer', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl', 'ashtray']);
+const BREAKS = new Set<Shape>(['bottle', 'nip', 'gin', 'spritzer', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl', 'ashtray']);
 
 /** A lighter's plastic catches here, and from then on it's a fuse. */
 const ALIGHT = 0.6;
@@ -471,7 +482,7 @@ export class Engine {
   private labels: { sprite: THREE.Sprite; until: number }[] = [];
   private hold: Hold | null = null;
   /** What my knife is in, and the cut so far that hasn't been sent. */
-  private cutting: { on?: { guid: string; side: string }; pts: number[]; since: number } | null = null;
+  private cutting: { on?: { guid: string; side: string }; pts: number[]; start: number[]; centered: boolean; since: number } | null = null;
   private view: ViewTransform = { k: 0.3, theta: 0, cx: 0, cy: 0 };
   private readonly eye = new THREE.Vector3();
   private readonly right = new THREE.Vector3(1, 0, 0);
@@ -610,7 +621,7 @@ export class Engine {
     };
     engineHooks.spills = async () => {
       if (!this.fluid) return null;
-      const from = this.puddles.map((s) => [s.x, s.y, s.proof, s.much, s.spirit].map((v) => Math.round(v * 100) / 100));
+      const from = this.puddles.map((s) => [s.x, s.y, s.proof, s.much, s.spirit, s.gin].map((v) => Math.round(v * 100) / 100));
       return { wet: await this.fluid.pack(), from };
     };
     engineHooks.spilled = (s) => this.spilled(s);
@@ -642,7 +653,10 @@ export class Engine {
     this.cleanup.push(useUI.subscribe((s, was) => {
       if (s.dragging && s.dragging !== was.dragging && performance.now() < this.dustyUntil) {
         const c = useGame.getState().cards[s.dragging];
-        if (c && !c.die) stain('dust', [s.dragging]);
+        if (c && !c.die) {
+          stain('dust', [s.dragging]);
+          actions.unlock('dust');
+        }
       }
     }));
     for (const id of props.keys()) this.take(id);
@@ -760,6 +774,7 @@ export class Engine {
           .setSoftCcdPrediction(1)
       );
       this.harden(body, model, model.hulls);
+      if (model.blade && rec.wear >= 0.5) body.collider(1).setEnabled(false);
       if (model.cloth) body.setGravityScale(0, false);
       if (model.ball) {
         // Or it would roll for ever.
@@ -842,6 +857,16 @@ export class Engine {
     return vessel && 1 - 2 * (x ** 2 + y ** 2) > 0.9 ? Math.sqrt(radius ** 2 - half ** 2) : radius;
   }
 
+  /** Only paper on the felt under the centre of the foot counts. A napkin
+   * draped over a drink can cover the same spot from above. */
+  private coasterAt(x: number, y: number): boolean {
+    for (const e of this.entities.values()) {
+      const cloth = e.model.cloth;
+      if (cloth?.touching && e.rec.state !== HELD && cloth.under(x, y, 0.3)) return true;
+    }
+    return false;
+  }
+
   private placeFor(at: readonly [number, number, number], model: Model): { x: number; y: number; z: number } {
     // How far it reaches across the table, as opposed to in any direction.
     const reach = (m: Model, upright: boolean) => (m.vessel && upright ? Math.sqrt(m.radius ** 2 - m.half ** 2) + 0.3 : m.radius);
@@ -856,7 +881,8 @@ export class Engine {
     // small discrepancies in the first contact enough leverage to tip it.
     const z = model.half + (model.vessel ? 0.025 : 0.5);
     const [x, y] = at;
-    if (!under(x, y).length) return { x, y, z };
+    const obstacles = under(x, y);
+    if (!obstacles.length || (model.vessel && obstacles.every(o => o.e.model.cloth) && this.coasterAt(x, y))) return { x, y, z };
 
     if (model.vessel) {
       const edge = TABLE / 100 - 1.5;
@@ -880,6 +906,7 @@ export class Engine {
       const up = UP.clone().applyQuaternion(tmpQ.set(q.x, q.y, q.z, q.w).invert());
       let height = o.e.model.hulls.length ? 0 : o.e.model.half;
       for (const hull of o.e.model.hulls) {
+        if (o.e.model.blade && !bladeOpen(o.e) && hull === o.e.model.hulls[1]) continue;
         for (let i = 0; i < hull.length; i += 3) height = Math.max(height, up.x * hull[i] + up.y * hull[i + 1] + up.z * hull[i + 2]);
       }
       top = Math.max(top, o.p.z + height);
@@ -1113,9 +1140,11 @@ export class Engine {
     const p = e.body.translation();
     const glass = this.glassAround(p, e);
     const vessel = glass?.model.vessel;
+    const entered = e.inside !== glass;
     e.inside = glass;
     e.iceLevel = glass?.rec.fill;
     if (!glass || !vessel || glass.rec.fill < 0.01) return;
+    if (entered && glass.rec.kind === 'rum') actions.unlock('rocks');
     const axis = UP.clone().applyQuaternion(glass.shownQ);
     // As the glass tips, water flowing out carries surface ice toward
     // the lip. Past horizontal there is no surface to hold it up.
@@ -1152,6 +1181,18 @@ export class Engine {
     const p = e.body.translation();
     const glass = this.glassAround(p, e);
     const { vessel } = glass?.model ?? {};
+    if (e.model.ball) {
+      if (!e.inCup && glass) {
+        if (glass.rec.kind === 'solo' && e.body.linvel().z < 0) {
+          actions.unlock('sink');
+          if (e.bounced) actions.unlock('bank');
+          if (e.burningBounce && useRealism.getState().fires[e.rec.id] === e.burningBounce) actions.unlock('fireball');
+        }
+        e.bounced = false;
+        e.burningBounce = undefined;
+      }
+      e.inCup = !!glass;
+    }
     const was = this.wading.has(e);
     const r = e.model.ball ?? e.model.half;
     const under = glass && vessel && glass.rec.fill > 0.02 ? glass.shownP.z + vessel.zEmpty + glass.rec.fill * (vessel.zFull - vessel.zEmpty) - (p.z - r) : 0;
@@ -1278,6 +1319,10 @@ export class Engine {
       const x = Math.round(e.shownP.x * 100);
       const y = Math.round(-e.shownP.y * 100);
       const sides = e.model.faces!.length;
+      if (e.rolling && sides === 20) {
+        if (value === 20) actions.unlock('natural');
+        if (value === 1) actions.unlock('fumble');
+      }
       if (e.rolling || value !== c.die.value || Math.hypot(x - c.x, y - c.y) > 4) {
         actions.landDie(guid, { x, y }, value, sides, e.rolling ? 'thrown' : 'knocked');
       }
@@ -1399,9 +1444,10 @@ export class Engine {
     if (this.flippedUntil && now > this.flippedUntil) this.tableBack();
 
     for (const e of this.entities.values()) {
+      if (e.model.blade) this.swingBlade(e, e.model.blade, dt);
       if (e.model.mallow) {
         const knife = e.rec.skewer && this.entities.get(e.rec.skewer[0]);
-        this.mount(e, knife?.rec.kind === 'knife' ? knife : undefined, e.rec.skewer?.[1]);
+        this.mount(e, knife && bladeOpen(knife) ? knife : undefined, e.rec.skewer?.[1]);
         if (e.mount) continue;
       }
       if (this.mine(e)) {
@@ -1493,7 +1539,15 @@ export class Engine {
       this.knock(e, Math.hypot(w.x - v.x, w.y - v.y, w.z - v.z + GRAVITY * dt), true);
     }
 
-    for (const [e, v] of before) if (e.bank != null) this.rebound(e, v);
+    for (const [e, v] of before) {
+      if (e.bank != null) this.rebound(e, v);
+      if (!e.model.ball || e === this.hold?.prop) continue;
+      const p = e.body.translation();
+      if (v.z < -4 && e.body.linvel().z > 0 && p.z <= e.model.half + 0.8 && this.overTable(p) && !this.glassAround(p, e)) {
+        e.bounced = true;
+        e.burningBounce = useRealism.getState().fires[e.rec.id];
+      }
+    }
 
     for (const d of this.drops) {
       d.v.z -= GRAVITY * 0.55 * dt;
@@ -1541,7 +1595,10 @@ export class Engine {
       });
       if (e.whim && poseOf(e.rec.wear) >= EAT) this.munch(e, now);
       const { cloth } = e.model;
-      if (cloth?.touching && e.rec.state !== RESTING && useRealism.getState().rings.length) wipeRings(cloth.touch.x * 100, -cloth.touch.y * 100, 130 * Math.sqrt(cloth.touching));
+      if (cloth?.touching && e.rec.state !== RESTING && useRealism.getState().rings.length) {
+        const removed = wipeRings(cloth.touch.x * 100, -cloth.touch.y * 100, 130 * Math.sqrt(cloth.touching));
+        if (removed && this.mine(e)) actions.unlock('mop');
+      }
 
       if (this.mine(e)) {
         if (e.whim?.mode === 'left') {
@@ -1565,6 +1622,9 @@ export class Engine {
             continue;
           }
           this.publish(e, state, now);
+          if (e.model.vessel && PROPS[e.rec.kind].group === 'drink' && e.rec.fill > 0
+            && Math.abs(p.z - e.model.half) < 0.15 && 1 - 2 * (q.x ** 2 + q.y ** 2) > 0.97
+            && this.coasterAt(p.x, p.y)) actions.unlock('coaster');
           e.echoAt = now + 700;
           if (die) {
             this.landed(e, die, e.rolling ? this.showRoll(e, e.shownQ, e.rec.p) : this.reading(e.model, e.shownQ).value);
@@ -1586,8 +1646,11 @@ export class Engine {
         const it = PROPS[e.rec.kind].noun;
         const die = dieOf(e.rec.id);
         if (this.flippedUntil) continue;
+        if (e.model.vessel && BREAKS.has(PROPS[e.rec.kind].shape)) actions.unlock('smash');
+        if (e.model.vessel && now - e.battedAt < 3000) actions.unlock('paw');
         if (e.model.vessel) actions.logNote(`${now - e.battedAt < 3000 ? 'watched a cat push' : 'knocked'} ${it} off the table${BREAKS.has(PROPS[e.rec.kind].shape) ? ', and it smashed' : ''}`);
         else if (die) {
+          if (e.rolling) actions.unlock('exile');
           if (e.rolling) actions.logNote(`threw ${it} clean off the table`);
           e.rolling = false;
           e.shownP.copy(this.pickUp(e, put));
@@ -1753,6 +1816,7 @@ export class Engine {
     if (mine) {
       if (over <= 0.02 || up > 0.97) return;
       out = Math.min(fill, Math.min(1, over * 1.4) * vessel.flow * dt);
+      if (out && e.rec.kind === 'water' && !this.flippedUntil) actions.unlock('spill');
       e.rec = { ...e.rec, fill: fill - out < 0.004 ? 0 : fill - out };
       props.set(e.rec.id, e.rec);
     } else {
@@ -1772,6 +1836,7 @@ export class Engine {
       e.pourDebt -= each;
       const j = () => (Math.random() - 0.5) * 0.34;
       this.drops.push({
+        gin: e.rec.kind === 'gin' ? 1 : e.rec.gin,
         source: e.rec.id, mixer: e.rec.kind === 'water' ? 1 : dilution, previous: lip.clone(),
         p: lip.clone().add(tmpV.set(j(), j(), j())),
         v: v.clone().multiplyScalar(0.8).addScaledVector(axis, 2 + Math.max(0, over) * 2.5 * Math.max(0.2, lying)).add(tmpV.set(j() * 5, j() * 5, j() * 3)),
@@ -1825,6 +1890,7 @@ export class Engine {
     const jet = new THREE.Vector3(30, 0, elevation ? elevation * 90 - 60 : -17).applyQuaternion(e.shownQ);
     const amount = 520;
     e.pourDebt = Math.min(e.pourDebt + out * volume, amount * 32);
+    if (mine && active) actions.unlock('siphon');
     while (e.pourDebt >= amount && this.drops.length < MAX_DROPS) {
       e.pourDebt -= amount;
       const jitter = () => (Math.random() - 0.5) * 3.8;
@@ -1846,8 +1912,8 @@ export class Engine {
     }
     if (!this.fluid) return;
     this.fluid.unpack(wet);
-    this.puddles = from.slice(0, 60).filter((s) => Array.isArray(s) && s.length === 5 && s.every((v) => Number.isFinite(v)))
-      .map(([x, y, proof, much, spirit]) => ({ x, y, proof, much, spirit, lit: 0, spots: [], fizzAt: -Infinity }));
+    this.puddles = from.slice(0, 60).filter((s) => Array.isArray(s) && (s.length === 5 || s.length === 6) && s.every((v) => Number.isFinite(v)))
+      .map(([x, y, proof, much, spirit, gin = 0]) => ({ x, y, proof, much, spirit, gin: THREE.MathUtils.clamp(gin, 0, 1), lit: 0, spots: [], fizzAt: -Infinity }));
     this.wake();
   }
 
@@ -1877,14 +1943,25 @@ export class Engine {
         if (start <= 0 || tmpV.copy(d.previous).lerp(d.p, start / (start - end)).distanceToSquared(center) > r2) continue;
         if (!d.mine) return false;
         this.claim(e);
+        if (d.sprayFrom) {
+          if (e.rec.fill > 0) actions.unlock('mix');
+        } else {
+          actions.unlock('pour');
+          if (e.rec.kind === 'solo' && this.entities.get(d.source)?.rec.kind === 'can') actions.unlock('toast');
+        }
         const caught = Math.min(d.amount, (1 - e.rec.fill) * volume);
         const fill = Math.min(1, e.rec.fill + caught / volume);
-        const wear = THREE.MathUtils.lerp(e.rec.wear, d.mixer, caught / (fill * volume));
-        e.rec = { ...e.rec, fill, wear };
+        const ratio = caught / (fill * volume);
+        const wear = THREE.MathUtils.lerp(e.rec.wear, d.mixer, ratio);
+        const gin = THREE.MathUtils.lerp(e.rec.gin ?? 0, d.gin ?? 0, ratio);
+        e.rec = { ...e.rec, fill, wear, gin };
         props.set(e.rec.id, e.rec);
         e.echoAt = now;
         if (d.fizz) e.fizzAt = now;
-        if (!d.spirit && useRealism.getState().fires[e.rec.id]) douse([e.rec.id]);
+        if (!d.spirit && useRealism.getState().fires[e.rec.id]) {
+          if (d.sprayFrom) actions.unlock('rescue');
+          douse([e.rec.id]);
+        }
         d.amount -= caught;
         if (d.amount < 0.001) return false;
         break;
@@ -1897,6 +1974,7 @@ export class Engine {
           if (!cat.model.cat!.sprayHit(d.previous, d.p)) continue;
           this.claim(cat);
           this.bolt(cat, cat.whim!, d.sprayFrom, now);
+          actions.unlock('washAway');
           cat.body.wakeUp();
           this.wake();
         }
@@ -1904,7 +1982,10 @@ export class Engine {
       // Spray can hit a burning prop even when someone holds it in the air.
       if (d.mine && d.mixer > 0.5 && targets.length) {
         for (const e of targets) {
-          if (d.p.distanceToSquared(e.shownP) < (e.model.radius + 0.12) ** 2 && useRealism.getState().fires[e.rec.id]) douse([e.rec.id]);
+          if (d.p.distanceToSquared(e.shownP) < (e.model.radius + 0.12) ** 2 && useRealism.getState().fires[e.rec.id]) {
+            if (d.sprayFrom) actions.unlock('rescue');
+            douse([e.rec.id]);
+          }
         }
       }
       d.previous.copy(d.p);
@@ -1915,6 +1996,11 @@ export class Engine {
       if (d.p.z > 0.02 || (!on && d.p.z > FLOOR)) return true;
       // Already past the table's edge and under it? Then it missed.
       if (!on || d.p.z < -2) return false;
+      if (d.mine && d.proof > 0 && this.entities.get(d.source)?.rec.kind === 'rum' && canDiscover('marum')) {
+        const hit = this.cardUnder({ x, y });
+        const { cards, pool } = useGame.getState();
+        if (hit && cardName(pool, hit.guid, cards[hit.guid].faceDown) === 'Marath, Will of the Wild') actions.unlock('marum');
+      }
       if (d.spirit && (d.lit || this.alight(d.p.x, d.p.y))) {
         this.flare(d, x, y, now);
         return false;
@@ -1936,14 +2022,15 @@ export class Engine {
   }
 
   /** Some of this is lying here now. */
-  private pool(x: number, y: number, d: Pick<Drop, 'amount' | 'absorb' | 'proof' | 'spirit' | 'fizz' | 'mine'>, now: number): void {
+  private pool(x: number, y: number, d: Pick<Drop, 'amount' | 'gin' | 'absorb' | 'proof' | 'spirit' | 'fizz' | 'mine'>, now: number): void {
     const old = this.puddles.find((s) => Math.hypot(s.x - x, s.y - y) < 120);
     if (old) {
       old.proof = Math.max(old.proof, d.proof);
       old.spirit = (old.spirit * old.much + d.spirit * d.amount) / (old.much + d.amount);
+      old.gin = THREE.MathUtils.lerp(old.gin, d.gin ?? 0, d.amount / (old.much + d.amount));
       old.much += d.amount;
       if (d.fizz) old.fizzAt = now;
-    } else if (this.puddles.push({ x, y, proof: d.proof, much: d.amount, spirit: d.spirit, lit: 0, spots: [], fizzAt: d.fizz ? now : -Infinity }) > 60) this.puddles.shift();
+    } else if (this.puddles.push({ x, y, gin: d.gin ?? 0, proof: d.proof, much: d.amount, spirit: d.spirit, lit: 0, spots: [], fizzAt: d.fizz ? now : -Infinity }) > 60) this.puddles.shift();
     if (!this.fluid && d.mine) {
       const color = d.absorb.map((a) => Math.exp(-a));
       this.soak((a, b) => (Math.hypot(a - x, b - y) < 60 ? color : null));
@@ -1965,6 +2052,7 @@ export class Engine {
   private touchOff(x: number, y: number): boolean {
     const p = this.burnable(x, y);
     if (!p) return false;
+    actions.unlock('wildfire');
     this.light([spillFire(p.x, p.y)]);
     return true;
   }
@@ -2112,18 +2200,23 @@ export class Engine {
       const spirit = this.spiritAt(c.x + spots[at][0], c.y + spots[at][1]);
       booze.push(spirit > BURNABLE ? Math.round(spirit * 100) / 100 : 0);
     }
+    if (hit.length) actions.unlock('wet');
     if (hit.length) stain('wet', hit, booze);
   }
 
-  /** How strong the puddle here is, going by the nearest place some fell. */
-  private spiritAt(x: number, y: number): number {
+  /** Approximate a wet spot's composition by the nearest place liquid fell. */
+  private nearestPuddle(x: number, y: number): Puddle | undefined {
     let near = Infinity;
-    let spirit = 0;
+    let puddle: Puddle | undefined;
     for (const s of this.puddles) {
       const d = Math.hypot(s.x - x, s.y - y);
-      if (d < near) [near, spirit] = [d, s.spirit];
+      if (d < near) [near, puddle] = [d, s];
     }
-    return spirit;
+    return puddle;
+  }
+
+  private spiritAt(x: number, y: number): number {
+    return this.nearestPuddle(x, y)?.spirit ?? 0;
   }
 
   /** My spill, my call on which cards got wet (see sync.ts). */
@@ -2146,6 +2239,7 @@ export class Engine {
         if (!e.model.cloth?.touching || !this.mine(e) || e.rec.state === RESTING) continue;
         const { x, y } = e.model.cloth.touch;
         const wiped = Object.keys(stains).filter((g) => cards[g]?.zone === 'battlefield' && Math.hypot(cards[g].x - x * 100, cards[g].y + y * 100) < CARD_W * 0.7);
+        if (wiped.some(g => stains[g]?.wet || stains[g]?.dust)) actions.unlock('clean');
         if (wiped.length) stain('clean', wiped);
       }
     }
@@ -2205,6 +2299,9 @@ export class Engine {
     const { hits, pack } = PROPS[e.rec.kind];
     if (hitPhase(e, performance.now()) < 1) return;
     if (spent(e.rec)) return;
+    if (e.whim) actions.unlock('pet');
+    if (e.rec.kind === 'joint') actions.unlock('joint');
+    if (e.rec.kind === 'bowl') actions.unlock('bowl');
     sendPuff(e.rec.id);
     if (!hits) return;
     toke(e.rec.kind);
@@ -2241,6 +2338,7 @@ export class Engine {
     this.claim(into);
     if (e.rec.kind === 'bud') into.grindUntil = performance.now() + 1500;
     else {
+      actions.unlock('pack');
       this.pack(into);
       play('crunch', 0.35, this.pan(into.shownP.x, into.shownP.y));
     }
@@ -2262,6 +2360,7 @@ export class Engine {
       }
       return;
     }
+    if (this.mine(e)) actions.unlock('grind');
     e.grindUntil = undefined;
     if (e.rec.state !== HELD) e.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     const { x, y, z } = e.shownP;
@@ -2533,6 +2632,8 @@ export class Engine {
     e.meltAt = now;
     const wear = Math.min(1, e.rec.wear + elapsed / 180000 + (heat ? dt / 5 : 0) + (now < (e.lickedUntil ?? 0) ? dt / 9 : 0));
     if (wear >= 1) {
+      if (sources.some(s => s.of && this.entities.get(s.of)?.lit && props.get(s.of)?.kind === 'lighter'
+        && Math.hypot(s.x - at.x, s.y - at.y) < 175 + s.r)) actions.unlock('ice');
       removeProps([e.rec.id]);
       return;
     }
@@ -2566,6 +2667,7 @@ export class Engine {
         return Math.hypot(a.x + dx * t - s.x, a.y + dy * t - s.y) < 42 + s.r;
       });
       const left = Math.max(0, fill - dt / (burning ? 4 : 7));
+      if (burning && damage !== 3) actions.unlock('jet');
       const next = burning && left ? 3 : 2;
       e.rec = { ...e.rec, damage: next, fill: left, wear: left ? e.rec.wear : Math.min(e.rec.wear, WARPED) };
       props.set(id, e.rec);
@@ -2701,6 +2803,7 @@ export class Engine {
       const glass = this.glassAround(e.shownP, e);
       if (glass && glass.rec.fill > 0.05 && !PROPS[glass.rec.kind].spirit) return this.quench(e);
       e.shrunk = (e.shrunk ?? gone) + dt / PLASTIC_SECS;
+      if (to >= SHRUNK) actions.unlock('husk');
       become(to >= SHRUNK ? 5 + SHRUNK : 4 + Math.min(SHRUNK, Math.max(gone, e.shrunk)));
       if (e.rec.state === RESTING) this.sear(`case:${e.rec.id}`, { x: e.shownP.x * 100, y: -e.shownP.y * 100 }, { w: 120, h: 90 }, PLASTIC_SECS * 0.7, now, { most: 0.8 });
       if (Math.floor(shrivelled(e.rec) * 30) !== Math.floor(gone * 30) || !shrivelling(e.rec)) this.publish(e, e.rec.state, now);
@@ -2758,6 +2861,8 @@ export class Engine {
     for (const e of this.entities.values()) {
       if (e.rec.state === RESTING && going.some((o) => o.shownP.distanceTo(e.shownP) < reach)) this.claim(e);
     }
+    actions.unlock('blast');
+    if (going.length > 1) actions.unlock('chain');
     actions.logNote(going.length > 1 ? `blew up ${going.length} lighters` : 'blew up a lighter');
     // Up in the air, it does the table less harm.
     const down = going.filter((e) => e.shownP.z > 0 && e.shownP.z < 3 && !onFloor({ x: e.shownP.x * 100, y: -e.shownP.y * 100 }));
@@ -3002,6 +3107,7 @@ export class Engine {
   }
 
   private setAsh(tray: Prop, amount: number): void {
+    if (amount > tray.rec.wear) actions.unlock('ash');
     this.claim(tray);
     tray.rec = { ...tray.rec, wear: Math.min(1, amount) };
     this.publish(tray, tray.rec.state, performance.now());
@@ -3032,6 +3138,7 @@ export class Engine {
     joint.body.setRotation(q, true);
     joint.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     joint.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    actions.unlock('rest');
     joint.stillFor = 0;
     if (joint.rec.fill < 0.5 && joint.rec.wear > (joint.ashedAt ?? 0)) {
       joint.ashedAt = joint.rec.wear;
@@ -3212,13 +3319,14 @@ export class Engine {
         top = c.z ?? 0;
         // A soggy one has to dry out first. It's never quite the same again.
         if (fireproof(stains[g])) {
-          target = { id: g, need: 3, go: () => stain('parch', [g]) };
+          target = { id: g, need: 3, go: () => { stain('parch', [g]); actions.unlock('parch'); } };
           continue;
         }
         // Cards take a moment: carrying a lighter past shouldn't do it.
         target = {
           id: g, need: stains[g]?.booze ? 0.35 : 1,
           go: () => {
+            actions.unlock('burn');
             this.light([g]);
             actions.logNote(`set ${cardName(pool, g, c.faceDown)} on fire`);
           },
@@ -3448,6 +3556,8 @@ export class Engine {
   }
 
   private grab(e: Prop, point: THREE.Vector3, ev: PointerEvent, at: { x: number; y: number }, how?: Shot): Hold {
+    e.bounced = false;
+    e.burningBounce = undefined;
     if (e.rec.skewer) this.thread(e, undefined);
     this.claim(e);
     const hand = point;
@@ -3464,7 +3574,7 @@ export class Engine {
       this.hold.yaw = Math.atan2(facing.y, facing.x);
       this.hold.low = 0;
     }
-    if (e.model.mallow || e.rec.kind === 'knife') this.hold.shake = new Shake(at.x, at.y, ev.timeStamp);
+    if (e.model.mallow || bladeOpen(e)) this.hold.shake = new Shake(at.x, at.y, ev.timeStamp);
     if (e.model.ice) {
       const glass = this.glassAround(e.shownP, e);
       if (glass) this.hold.liftPast = glass.shownP.z + glass.model.vessel!.zLip + e.model.radius;
@@ -3518,7 +3628,7 @@ export class Engine {
   private steerHeld(h: Hold, dt: number): void {
     const { body, model } = h.prop;
     if (h.sling) return this.steerSling(h, h.sling, dt);
-    if (PROPS[h.prop.rec.kind].shape === 'knife') return this.steerKnife(h, dt);
+    if (bladeOpen(h.prop)) return this.steerKnife(h, dt);
     if (model.ball || model.ice || model.worm || model.cloth) return this.steerBall(h);
     if (h.yaw != null) h.yaw += h.tipping * dt * 2.6;
     else h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
@@ -3598,6 +3708,20 @@ export class Engine {
     const com = body.localCom();
     const reach = tmpV.set(com.x, com.y, com.z).sub(h.grip).applyQuaternion(turn);
     body.setLinvel(w.clone().cross(reach).add(pull), true);
+  }
+
+  /** Fold into the slot between the scales. Disable the extended collision
+   * shape throughout the swing so the tip can't knock things off the table. */
+  private swingBlade(e: Prop, blade: THREE.Group, dt: number): void {
+    const target = e.rec.wear >= 0.5 ? -Math.PI : 0;
+    if (blade.rotation.z === target) return;
+    const step = Math.PI * dt / 0.28;
+    const remaining = target - blade.rotation.z;
+    blade.rotation.z = Math.abs(remaining) <= step ? target : blade.rotation.z + Math.sign(remaining) * step;
+    const edge = e.body.collider(1);
+    if (edge.isEnabled() !== bladeOpen(e)) edge.setEnabled(bladeOpen(e));
+    if (blade.rotation.z === target) play('metal', 0.32, this.pan(e.shownP.x, e.shownP.y));
+    else this.busyUntil = Math.max(this.busyUntil, performance.now() + 100);
   }
 
   /** A knife is held firmly, at one angle, with its point just in the table. */
@@ -4025,11 +4149,21 @@ export class Engine {
     const swig = (much: number) => () => {
       const left = this.entities.get(id)?.rec.fill ?? 0;
       if (!(left > 0)) return;
+      if (much < 1) {
+        switch (e.rec.kind) {
+          case 'water': actions.unlock('sip'); break;
+          case 'cola': actions.unlock('cola'); break;
+          case 'solo': actions.unlock('solo'); break;
+          case 'lager': actions.unlock('lager'); break;
+          case 'fireball': actions.unlock('cinnamon'); break;
+        }
+      }
+      if (much === 1 && e.rec.kind === 'everclear' && useRealism.getState().fires[id]) actions.unlock('shot');
       drink(e.rec.kind, Math.min(left, much) * (1 - mixer(e)));
       refill(left - much)();
     };
     const worn = (wear: number) => change(() => {
-      e.rec = { ...e.rec, wear, fill: 1 };
+      e.rec = { ...e.rec, wear, fill: 1, gin: undefined };
       props.set(id, e.rec);
     });
     const { puff } = PROPS[e.rec.kind];
@@ -4040,23 +4174,38 @@ export class Engine {
       this.claim(joint);
       this.setJoint(joint, { fill: 1 });
     };
-    const loaded = e.rec.kind === 'knife' ? this.onBlade(e) : [];
+    const folded = e.rec.wear >= 0.5;
     const bong = PROPS[e.rec.kind].shape === 'bong';
     useUI.getState().openCtxMenu({
       x, y,
       items: [
-        ...(loaded.length ? [{ label: 'Slide marshmallows off', action: () => {
-          for (const m of this.onBlade(e)) this.thread(m, undefined);
-        } }] : []),
+        ...(e.model.blade ? [{
+          label: folded ? 'Unfold blade' : 'Fold Blade',
+          action: change(() => {
+            if (!folded) for (const m of this.onBlade(e)) this.thread(m, undefined);
+            e.rec = { ...e.rec, wear: folded ? 0 : 1 };
+          }),
+        }] : []),
         ...(e.model.ball ? aimItems('pong') : []),
-        ...(e.model.ball ? [{ label: 'Bounce it', keepOpen: true, action: change(() => e.body.setLinvel({ x: 0, y: 0, z: 48 }, true)) }] : []),
+        ...(e.model.ball ? [{ label: 'Bounce it', keepOpen: true, action: change(() => {
+          e.body.setLinvel({ x: 0, y: 0, z: 48 }, true);
+          actions.unlock('bounce');
+        }) }] : []),
         ...(e.rec.kind === 'jelloshot' ? [{ label: 'Crush the cup', action: () => this.entities.has(id) && this.unwrap(e, true) }] : []),
         ...(e.model.bite ? [{ label: 'Take a bite', keepOpen: true, action: () => {
           if (!this.entities.has(id)) return;
           drink(e.rec.kind, 1 / 3);
+          if (e.rec.kind === 'pizza' && e.rec.fill === 1) actions.unlock('slice');
+          if (e.rec.kind === 'pizza' && e.rec.fill <= 1 / e.model.bites!) actions.unlock('crust');
+          if (e.rec.kind === 'pizza' && Math.round((1 - e.rec.fill) * e.model.bites!) + 1 === SLICE) actions.unlock('pizza');
+          if (e.rec.kind === 'jello' && cutsOf(e.rec.wear) === 3 && e.rec.fill < 0.5) actions.unlock('lightweight');
           this.nibble(e);
         } }] : []),
-        ...(puff && !spent(e.rec) && (!e.model.leak || e.rec.fill > 0) ? [{ label: puff, keepOpen: true, action: () => this.takeHit(e) }] : []),
+        ...(puff && !spent(e.rec) && (!e.model.leak || e.rec.fill > 0) ? [{ label: puff, keepOpen: true, action: () => {
+          if (!this.entities.has(id)) return;
+          if (e.rec.kind === 'lighter') actions.unlock('flick');
+          this.takeHit(e);
+        } }] : []),
         // (Or grind some bud and drop it in. Nothing says so: it's there to be found.)
         ...(smoked(e.rec) ? [{ label: 'Pack it again', action: change(() => this.pack(e)) }] : []),
         ...(e.model.paperwork && e.rec.fill < 0.5 ? [{ label: 'Stub it out', action: stub(e) }] : []),
@@ -4074,10 +4223,14 @@ export class Engine {
                 { label: bong ? 'Drink the bong water' : 'Take a sip', action: swig(0.15) },
                 ...(bong ? [] : [{ label: 'Chug it', action: swig(1) }]),
               ]),
-              bong ? { label: 'Fresh water', action: worn(0) } : e.rec.kind === 'water' ? { label: 'Refill with ice', action: change(() => {
+              bong ? { label: 'Fresh water', action: () => {
+                if (this.entities.has(id) && e.rec.wear > 0) actions.unlock('fresh');
+                worn(0)();
+              } } : e.rec.kind === 'water' ? { label: 'Refill with ice', action: change(() => {
+                if (!e.rec.fill) actions.unlock('refill');
                 const inside = [...this.entities.values()].filter(o => o.model.ice && this.glassAround(o.shownP, o) === e);
                 removeProps(inside.map(o => o.rec.id));
-                e.rec = { ...e.rec, fill: 1, wear: 0 };
+                e.rec = { ...e.rec, fill: 1, wear: 0, gin: undefined };
                 this.addIce(e);
               }) } : { label: 'Refill', action: worn(0) },
               {
@@ -4108,6 +4261,13 @@ export class Engine {
             ? { label: 'Slurp it down', action: swig(1) }
             : { label: edible(e.rec.kind) ? 'Eat it' : 'Take it away', action: () => {
                 const now = this.entities.get(id);
+                if (now?.rec.kind === 'pretzel') actions.unlock('pretzel');
+                if (now?.rec.kind === 'chip') actions.unlock('chip');
+                if (now?.rec.kind === 'cheeto') {
+                  this.dustyUntil = performance.now() + 60_000;
+                  actions.unlock('cheese');
+                }
+                if (now?.rec.kind === 'jello' && cutsOf(now.rec.wear) === 3) actions.unlock('lightweight');
                 if (now?.model.bite) drink(now.rec.kind, now.rec.fill);
                 removeProps([id]);
               } },
@@ -4205,6 +4365,7 @@ export class Engine {
           const snacks = h.prop.model.mallow ? [h.prop] : this.onBlade(h.prop);
           const lit = snacks.filter(o => fires[o.rec.id]);
           if (lit.length) {
+            actions.unlock('shake');
             douse(lit.map(o => o.rec.id));
             play('fizzle', 0.6, this.pan(h.prop.shownP.x, h.prop.shownP.y));
           }
@@ -4314,7 +4475,8 @@ export class Engine {
     }
     e.body.setEnabled(!knife);
     if (knife) {
-      const x = slot ? 1.78 : 0.61;
+      // Space the centers one marshmallow length apart so the ends touch.
+      const x = knife.model.tip!.x - 0.14 - (slot ? 0 : 2 * e.model.half);
       const collider = this.world.createCollider(
         RAPIER.ColliderDesc.ball(0.61).setTranslation(x, 0, 0).setCollisionGroups(knife.model.layer!).setDensity(0.08).setFriction(0.65), knife.body);
       e.mount = { knife, slot, collider, x };
@@ -4347,6 +4509,8 @@ export class Engine {
         if (Math.abs(point.z - e.shownP.z) > 0.9 || Math.hypot(point.x - e.shownP.x, point.y - e.shownP.y) > 0.88) continue;
         if (loaded.length) this.thread(loaded[0], knife, 0);
         this.thread(e, knife, 1);
+        actions.unlock('skewer');
+        if (loaded.length) actions.unlock('double');
         actions.logNote('skewered a marshmallow');
         return true;
       }
@@ -4365,6 +4529,7 @@ export class Engine {
     // Give a freshly extinguished sweet time to get clear of the flame.
     e.roastSince ??= now;
     const wear = Math.min(1, e.rec.wear + dt * 0.085);
+    if (e.rec.wear < 0.3 && wear >= 0.3) actions.unlock('roast');
     e.rec = { ...e.rec, wear };
     props.set(e.rec.id, e.rec);
     if (wear - (e.told ?? 0) > 0.025) {
@@ -4399,6 +4564,7 @@ export class Engine {
         this.goOff(e);
         return true;
       }
+      if (damage < 2 && breach) actions.unlock('pierce');
       if (damage < 2) actions.logNote(breach ? 'pierced a lighter' : 'scratched a lighter');
       this.publish(e, e.rec.state, now);
     }
@@ -4410,9 +4576,10 @@ export class Engine {
   /** The knife in my hand cuts whatever its point is in. */
   private whittle(now: number): void {
     const e = this.hold?.prop;
-    const out = !!e && PROPS[e.rec.kind].shape === 'knife';
+    const out = !!e && bladeOpen(e);
     if (out !== useRealism.getState().knifeOut) useRealism.setState({ knifeOut: out });
     if (!out && this.scoringKnife) {
+      this.snipping = this.slicing = this.blade = null;
       for (const o of this.entities.values()) o.scoring = false;
     }
     this.scoringKnife = out;
@@ -4426,11 +4593,19 @@ export class Engine {
     if (!card && !(p.x > 62 && p.y > 62 && p.x < TABLE - 62 && p.y < TABLE - 62)) return this.liftKnife();
     const at = card ? card.at : p;
     if (this.cutting?.on?.guid !== card?.guid || this.cutting?.on?.side !== card?.side) this.liftKnife();
-    const c = (this.cutting ??= { on: card ? { guid: card.guid, side: card.side } : undefined, pts: [at.x, at.y], since: now });
+    const c = (this.cutting ??= { on: card ? { guid: card.guid, side: card.side } : undefined, pts: [at.x, at.y], start: [at.x, at.y], centered: false, since: now });
     const n = c.pts.length;
     if (Math.hypot(at.x - c.pts[n - 2], at.y - c.pts[n - 1]) < (c.on ? 2.5 : 5)) return;
     if (!c.on) carveLive([c.pts[n - 2], c.pts[n - 1], at.x, at.y]);
     c.pts.push(at.x, at.y);
+    if (c.on) {
+      c.centered ||= Math.hypot(at.x / CARD_W - 0.5, at.y / CARD_H - 0.5) < 0.14;
+      if (bisects(c.start, [at.x, at.y], c.centered, CARD_W, CARD_H)) {
+        const { cards, pool } = useGame.getState();
+        const card = cards[c.on.guid];
+        if (card && cardName(pool, c.on.guid, card.faceDown) === 'Black Lotus') actions.unlock('lotus');
+      }
+    }
     // Sent in pieces as it goes, so the table watches you do it.
     if (now - c.since > 250 || c.pts.length > 400) {
       carve(c.pts, c.on);
@@ -4591,7 +4766,8 @@ export class Engine {
       const px = at.x * 100;
       const py = -at.y * 100;
       // On a card, the sleeve gets it.
-      if (ms > RING_MS && !this.covered(px, py)) {
+      if (ms > RING_MS && !this.covered(px, py) && !this.coasterAt(at.x, at.y)) {
+        if (this.mine(e) && !leaving) actions.unlock('ring');
         addRing({ x: Math.round(px), y: Math.round(py), r: Math.round(vessel.base * 100), wet: Math.min(1, ms / FULL_RING_MS) });
       }
     } else if (!at && !leaving && e.rec.state === RESTING && e.rec.fill > 0.05) {
@@ -4764,7 +4940,12 @@ export class Engine {
     e.rec = { ...e.rec, fill: THREE.MathUtils.clamp(was - proof / 2, 0, 1) };
     props.set(e.rec.id, e.rec);
     w.soberAt = now;
+    // A strong spill can take two laps of energy drink to undo.
+    if (was <= 0.25 || e.rec.fill <= 0.25) w.recovering = true;
+    if (w.recovering && was < SOBER && proof < 0 && e.rec.fill >= SOBER) actions.unlock('recovery');
+    if (e.rec.fill >= SOBER) w.recovering = false;
     if (was > 0.25 && e.rec.fill <= 0.25) actions.logNote('watched a cat get drunk');
+    if (was < 0.75 && e.rec.fill >= 0.75) actions.unlock('wired');
     if (was < 0.75 && e.rec.fill >= 0.75) actions.logNote('watched a cat get wired on energy drink');
   }
 
@@ -4832,8 +5013,8 @@ export class Engine {
     }
     const lumps = [...this.entities.values()].flatMap((o) => {
       const reach = o.model.radius + 0.3;
-      if (o === e || o.model.cloth || o.model.worm || (o.rec.state === HELD && o.rec.kind === 'knife') || o.shownP.distanceTo(cloth.mid) > reach + cloth.radius + 1) return [];
-      return [{ p: o.shownP, q: o.shownQ, v: this.velocity(o), reach, bulk: bulkOf(o.model) }];
+      if (o === e || o.model.cloth || o.model.worm || (o.rec.state === HELD && bladeOpen(o)) || o.shownP.distanceTo(cloth.mid) > reach + cloth.radius + 1) return [];
+      return [{ p: o.shownP, q: o.shownQ, v: this.velocity(o), reach, bulk: bulkOf(o.model, !!o.model.blade && !bladeOpen(o)) }];
     });
     const home = mine || held || e.rec.p[2] < -1 ? null : tmpV2.set(...e.rec.p);
     // Put down on top of whichever others are there, the latest uppermost.
@@ -4885,6 +5066,12 @@ export class Engine {
       this.sipped.set(o, now);
       this.publish(o, o.rec.state, now);
     };
+    if (this.mine(e)) {
+      const source = drink ? drink.rec : this.nearestPuddle(e.shownP.x * 100, -e.shownP.y * 100);
+      const gin = (e.rec.gin ?? 0) + sip * (source?.gin ?? 0);
+      if (gin) e.rec = { ...e.rec, gin };
+      if (sip >= e.rec.fill && gin >= 0.5 - 1e-6) actions.unlock('swell');
+    }
     take(e, sip);
     if (drink) take(drink, sip * 0.2);
   }
@@ -4915,6 +5102,7 @@ export class Engine {
     e.loose = out.z < -0.1 && pull > 0.5 ? loose + Math.min(8, pull) ** 2 * dt : Math.max(0, loose - 2 * dt);
     if (e.loose < 0.8) return;
     const p = e.body.translation();
+    actions.unlock('loose');
     e.loose = 0;
     e.rec = { ...e.rec, fill: 0 };
     this.publish(e, e.rec.state, performance.now());
@@ -4930,6 +5118,7 @@ export class Engine {
   /** Out of its cup: squeezed, so there's a crushed cup too, or with the cup
    * burned away. */
   private unwrap(e: Prop, crushed: boolean): void {
+    if (crushed && e.rec.fill > 0.5) actions.unlock('crush');
     const eaten = e.rec.fill < 0.5;
     const { x, y, z } = e.shownP;
     const { id } = e.rec;
@@ -4954,6 +5143,7 @@ export class Engine {
       const i = worm && e.rec.state !== HELD ? worm.crossed(was, p) : null;
       if (!worm || i === null) continue;
       const { id, fill } = e.rec;
+      actions.unlock('worm');
       const cut = worm.from + i;
       const ends = [worm.fit(0, i), worm.fit(i)];
       const apart = ends[0].at.clone().sub(ends[1].at).setZ(0).normalize();
@@ -4961,7 +5151,7 @@ export class Engine {
       place(ends.map(({ at, yaw }, k) => {
         const s = k ? -1 : 1;
         return {
-          id: `${id}.${k}`, kind: 'worm', fill, wear: k ? wormWear(cut, worm.to) : wormWear(worm.from, cut),
+          id: `${id}.${k}`, kind: 'worm', fill, gin: e.rec.gin, wear: k ? wormWear(cut, worm.to) : wormWear(worm.from, cut),
           p: [at.x + apart.x * s * 0.12, at.y + apart.y * s * 0.12, Math.max(at.z, e.model.half + 0.02)],
           q: [0, 0, Math.sin(yaw / 2), Math.cos(yaw / 2)], v: [apart.x * s * 4, apart.y * s * 4, 0],
         };
@@ -4986,6 +5176,7 @@ export class Engine {
     const pieces = e?.model.cloth?.snip(was!.id, was!.from, was!.to);
     if (!e || !pieces) return false;
     const { q, fill, wear } = e.rec;
+    actions.unlock('snip');
     const apart = pieces[1].at.clone().sub(pieces[0].at).setZ(0).normalize();
     removeProps([e.rec.id]);
     place(pieces.map(({ id, at }, k) => ({
@@ -5018,6 +5209,7 @@ export class Engine {
       const ahead = new THREE.Vector3(1, 0, 0).applyQuaternion(e.shownQ);
       const yaw = Math.atan2(ahead.y, ahead.x);
       const over = 1 - 2 * (e.shownQ.x ** 2 + e.shownQ.y ** 2) < 0;
+      if (!cuts) actions.unlock('halves');
       const h = halfAngle(cuts);
       const off = cuts ? middle(h) : 0;
       const apex = { x: e.shownP.x - Math.cos(yaw) * off, y: e.shownP.y - Math.sin(yaw) * off };
@@ -5228,6 +5420,7 @@ export class Engine {
     const to = new THREE.Vector3(Math.cos(a), Math.sin(a), 0);
     if (Math.random() < 0.85) to.add(tmpV.set(c - ball.shownP.x, -c - ball.shownP.y, 0).multiplyScalar(2 / c)).normalize();
     const hard = 5 + Math.random() * 6;
+    actions.unlock('play');
     this.claim(ball);
     ball.body.wakeUp();
     ball.body.setLinvel({ x: to.x * hard, y: to.y * hard, z: Math.random() < 0.4 ? 8 + Math.random() * 8 : 1 }, true);
@@ -5294,7 +5487,10 @@ export class Engine {
       const fish = prey.rec.kind === 'fish';
       removeProps([prey.rec.id]);
       // Bliss. Everyone gets to hear it.
-      if (fish) return sendPuff(e.rec.id);
+      if (fish) {
+        actions.unlock('fish');
+        return sendPuff(e.rec.id);
+      }
       return this.wash(e);
     }
     if (now > w.until && w.mode === 'lap' && w.puddle) {
@@ -5318,6 +5514,7 @@ export class Engine {
         const m = this.muzzle(e);
         if (Math.hypot(m.x - at.x, m.y - at.y) < 0.9) {
           this.claim(prey);
+          if (!prey.lickedUntil) actions.unlock('lick');
           prey.lickedUntil = now + 80;
         }
       }
@@ -5431,6 +5628,7 @@ export class Engine {
   private flip(mine: boolean): void {
     const now = performance.now();
     if (this.flippedUntil) return;
+    if (mine && [...this.entities.values()].some(e => e.whim && e.rec.state !== HELD && e.shownP.z > 0 && this.overTable(e.shownP))) actions.unlock('flip');
     this.flippedUntil = now + GONE_MS;
     if (this.hold) this.letGo(false);
     this.ground.setEnabled(false);

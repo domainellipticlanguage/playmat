@@ -62,12 +62,14 @@ export interface Lump {
 export interface Bulk { round: Pt[] | null; min: THREE.Vector3; max: THREE.Vector3 }
 
 const bulks = new WeakMap<Model, Bulk>();
-export function bulkOf(m: Model): Bulk {
-  const had = bulks.get(m);
+const foldedBulks = new WeakMap<Model, Bulk>();
+export function bulkOf(m: Model, folded = false): Bulk {
+  const cache = folded ? foldedBulks : bulks;
+  const had = cache.get(m);
   if (had) return had;
   const [min, max] = [new THREE.Vector3().setScalar(Infinity), new THREE.Vector3().setScalar(-Infinity)];
   const ring = new Map<number, number>();
-  for (const h of m.hulls) {
+  for (const h of folded ? m.hulls.slice(0, 1) : m.hulls) {
     for (let i = 0; i < h.length; i += 3) {
       const v = new THREE.Vector3(h[i], h[i + 1], h[i + 2]);
       min.min(v);
@@ -82,7 +84,7 @@ export function bulkOf(m: Model): Bulk {
     for (let i = 0; i <= 8; i++) ring.set(-m.ball + (i / 4) * m.ball, m.ball * Math.sin((i / 8) * Math.PI));
   }
   const b: Bulk = { min, max, round: m.vessel || m.ball ? [...ring].sort((a, c) => a[0] - c[0]).map(([z, r]) => [r, z]) : null };
-  bulks.set(m, b);
+  cache.set(m, b);
   return b;
 }
 
@@ -268,7 +270,7 @@ export class Cloth {
   }
 
   /** The place on the sheet that's uppermost at a spot on the table. */
-  under(x: number, y: number): Pt | null {
+  under(x: number, y: number, maxHeight = Infinity): Pt | null {
     const { tris, on, p } = this;
     let top = -Infinity;
     let found: Pt | null = null;
@@ -278,7 +280,7 @@ export class Cloth {
       const w = within(x, y, at(ids[0]), at(ids[1]), at(ids[2]));
       if (!w || Math.min(...w) < 0) continue;
       const z = ids.reduce((n, i, k) => n + p[i * 3 + 2] * w[k], 0);
-      if (z <= top) continue;
+      if (z > maxHeight || z <= top) continue;
       top = z;
       found = [0, 1].map((k) => ids.reduce((n, i, j) => n + on[i][k] * w[j], 0)) as Pt;
     }

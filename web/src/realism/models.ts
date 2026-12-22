@@ -60,6 +60,8 @@ export interface Model {
   leak?: (damage: number, length: number, fuel: number, shrivelled: number) => void;
   /** Where it's lit, and where its flame or smoke comes from. */
   tip?: THREE.Vector3;
+  /** Rotates around the handle hinge. Zero is fully open. */
+  blade?: THREE.Group;
   /** The bit that glows when somebody takes a hit. */
   ember?: THREE.MeshStandardMaterial;
   /** Joint: where the paper ends, and burning it back to somewhere. */
@@ -280,7 +282,12 @@ function liquidMaterial(body: string, foam: string | null): THREE.ShaderMaterial
   });
 }
 
-const PROFILES: Record<'bottle' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
+const PROFILES: Record<'bottle' | 'nip' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'bong', { out: Profile; hulls: [number, number][]; inner: Profile }> = {
+  nip: {
+    out: [[0, 0.09], [0.59, 0], [0.68, 0.12], [0.68, 1.94], [0.64, 2.1], [0.37, 2.36], [0.32, 2.5], [0.32, 3.2], [0.36, 3.22], [0.36, 3.34], [0.26, 3.34]],
+    hulls: [[0, 6], [5, 11]],
+    inner: [[0, 0.16], [0.6, 0.16], [0.6, 1.94], [0.56, 2.06], [0.26, 2.36], [0.25, 3.3], [0, 3.3]],
+  },
   bottle: {
     out: [[0, 0.12], [1.05, 0], [1.12, 0.06], [1.15, 0.25], [1.15, 4.3], [1.05, 4.9], [0.72, 5.5], [0.5, 6.1], [0.44, 7.2], [0.52, 7.24], [0.52, 7.5], [0.46, 7.6], [0.38, 7.6]],
     hulls: [[0, 6], [5, 13]],
@@ -658,7 +665,37 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     body.renderOrder = 3;
     body.receiveShadow = false;
     object.add(body);
-    if (shape === 'bottle') {
+    if (shape === 'nip') {
+      const art = canvasTexture(512, 384, g => {
+        g.fillStyle = '#ffda79';
+        g.fillRect(0, 0, 512, 384);
+        g.strokeStyle = '#8a1c0c';
+        g.lineWidth = 10;
+        g.strokeRect(9, 9, 494, 366);
+        g.textAlign = 'center';
+        g.fillStyle = '#27120c';
+        g.font = 'bold 78px Georgia';
+        g.fillText('FIREBALL', 256, 95, 445);
+        g.fillStyle = '#bd250e';
+        g.fill(new Path2D('M130 260 Q180 218 142 145 Q205 202 201 122 Q235 182 300 170 Q377 158 373 232 Q354 307 275 275 Q192 238 130 260'));
+        g.fillStyle = '#ffb229';
+        g.beginPath();
+        g.arc(304, 222, 43, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = '#441c09';
+        g.font = 'bold 48px Georgia';
+        g.fillText('X', 304, 238);
+        g.font = 'bold 28px Georgia';
+        g.fillText('SORCERY  •  CINNAMON  •  50 mL', 256, 340, 432);
+      });
+      art.wrapS = THREE.RepeatWrapping;
+      art.repeat.x = 2;
+      const paper = mesh(new THREE.CylinderGeometry(0.69, 0.69, 1.5, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 1.06 - half), solid('#ffffff', 0.7, { map: art }));
+      paper.renderOrder = 4;
+      object.add(paper);
+      const foil = solid('#bc1a12', 0.32, { side: THREE.DoubleSide });
+      object.add(mesh(lathe([[0.33, 2.58], [0.35, 2.66], [0.35, 3.1], [0.37, 3.13], [0.37, 3.2]], half, 32), foil));
+    } else if (shape === 'bottle') {
       const art = label(spec.brand!, spec.glass === '#1f5c2c' ? '#d9e3c4' : '#efe3c2', spec.glass === '#1f5c2c' ? '#8d1f14' : '#2d4a21');
       const paper = mesh(new THREE.CylinderGeometry(1.165, 1.165, 2.5, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.75, { map: art }));
       paper.renderOrder = 4;
@@ -714,7 +751,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
 
   const [lipR, lipZ] = shape === 'can' ? [0.75, 4.6] : out[out.length - 1];
   const cup = CUPS[shape];
-  const zTop = { bottle: 6.2, gin: 5.0, spritzer: 5.14, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, solo: 3.1, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
+  const zTop = { nip: 2.56, bottle: 6.2, gin: 5.0, spritzer: 5.14, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, solo: 3.1, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
   return {
     ...extra,
     nozzle,
@@ -740,8 +777,8 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       base: out.find(([, z]) => z === 0)![0], zBase: -half, zLip: lipZ - half, lipR,
       r: shape === 'wine' ? 1.2 : inner[inner.length >> 1][0],
       zEmpty: inner[0][1] - half, zFull: zTop - half,
-      volume: { bottle: 330_000, gin: 600_000, spritzer: 650_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, solo: 330_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
-      flow: { bottle: 0.28, gin: 0.34, spritzer: 0.16, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, solo: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
+      volume: { nip: 50_000, bottle: 330_000, gin: 600_000, spritzer: 650_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, solo: 330_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
+      flow: { nip: 0.55, bottle: 0.28, gin: 0.34, spritzer: 0.16, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, solo: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
       foot: shape === 'bong' ? 1.55 : undefined,
       cup: cup && { z: cup[0][1] - half, wall: cup.map(([r, z]) => [r, z - half]), r: Math.max(...cup.map(([r]) => r)) },
     },
@@ -860,7 +897,7 @@ function chip(): Model {
 }
 
 /** Bites in the slice, and then in its crust. */
-const SLICE = 5;
+export const SLICE = 5;
 const CRUST = 3;
 
 function pizza(): Model {
@@ -1411,33 +1448,90 @@ function pong(): Model {
   return { object, half: r, radius: r, hulls: [], ball: r, density: 0.1, bounce: 0.86, friction: 0.35 };
 }
 
-function knife(): Model {
+function knife(folded: boolean): Model {
+  // The origin is the hinge. Opening the blade leaves the handle in place.
   const object = new THREE.Group();
-  const steel = (c: string, r: number) => solid(c, r, { metalness: 0.95 });
-  const part = (w: number, d: number, h: number, x: number, r: number, m: THREE.Material) =>
-    object.add(mesh(new RoundedBoxGeometry(w, d, h, 3, r).translate(x, 0, 0), m));
-  // Handle: brass at both ends, dark wood between, riveted.
-  part(2.15, 0.52, 0.34, -1.05, 0.15, solid('#5a2f17', 0.45));
-  part(0.4, 0.54, 0.36, -2.0, 0.13, steel('#c9a24a', 0.3));
-  part(0.42, 0.54, 0.36, -0.12, 0.08, steel('#c9a24a', 0.3));
-  for (const x of [-1.55, -0.65]) {
-    object.add(mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.37, 14).rotateX(Math.PI / 2).translate(x, 0, 0), steel('#d8b65e', 0.25)));
+  const blade = new THREE.Group();
+  object.add(blade);
+  blade.rotation.z = folded ? -Math.PI : 0;
+  const steel = (color: string, roughness: number) => solid(color, roughness, { metalness: 0.86, envMapIntensity: 0.48 });
+  const shell = solid('#087553', 0.32, { envMapIntensity: 0.42 });
+  const liner = steel('#bfc8cf', 0.32);
+  const inlay = solid('#fff9df', 0.32);
+  const dark = steel('#424b51', 0.48);
+
+  const tipX = 2.5;
+  const rear = 0.05 - tipX; // Leave clearance for the folded tip before the ring mount.
+  // Capsule-shaped scales on either side of a slot wide enough for the blade.
+  function scale(z: number, width: number, depth: number, material: THREE.Material) {
+    const r = width / 2;
+    const shape = new THREE.Shape();
+    shape.moveTo(rear, -r);
+    shape.lineTo(0, -r);
+    shape.absarc(0, 0, r, -Math.PI / 2, Math.PI / 2, false);
+    shape.lineTo(rear, r);
+    shape.absarc(rear, 0, r, Math.PI / 2, 1.5 * Math.PI, false);
+    const bevel = material === shell ? 0.052 : 0.008;
+    const geometry = new THREE.ExtrudeGeometry(shape, {
+      depth, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 4,
+    }).translate(0, 0, z - depth / 2);
+    if (material === shell) {
+      // A shallow crown across the polished plastic catches a strip of light.
+      const { position, normal } = geometry.attributes;
+      for (let i = 0; i < normal.count; i++) {
+        const x = position.getX(i);
+        const dx = x - THREE.MathUtils.clamp(x, rear, 0);
+        normal.setXYZ(i, normal.getX(i) + dx, normal.getY(i) + position.getY(i), normal.getZ(i));
+      }
+      geometry.normalizeNormals();
+    }
+    object.add(mesh(geometry, material));
   }
-  // Blade: spine toward +y, edge toward -y, clipped to a point.
-  const at = (dz: number, inset: number) => {
+  for (const side of [-1, 1]) {
+    scale(side * 0.085, 0.68, 0.026, liner);
+    scale(side * 0.17, 0.61, 0.036, shell);
+    // Ivory shield and cross, readable from either side of the table.
+    const shield = new THREE.Shape();
+    shield.moveTo(-0.18, 0.18);
+    shield.lineTo(0.18, 0.18);
+    shield.quadraticCurveTo(0.21, -0.13, 0, -0.22);
+    shield.quadraticCurveTo(-0.21, -0.13, -0.18, 0.18);
+    shield.holes.push(new THREE.Path(shield.getPoints().map(p => p.multiplyScalar(0.83))));
+    const face = mesh(new THREE.ShapeGeometry(shield), inlay);
+    face.position.set(-0.42, 0, side * 0.241);
+    if (side < 0) face.rotation.x = Math.PI;
+    object.add(face);
+    for (const [w, h] of [[0.244, 0.069], [0.069, 0.244]]) {
+      object.add(mesh(new THREE.BoxGeometry(w, h, 0.005).translate(-0.42, 0, side * 0.245), inlay));
+    }
+  }
+  // Back spring, split ring and the narrow end of the tweezers.
+  object.add(mesh(new RoundedBoxGeometry(-rear - 0.32, 0.065, 0.12, 2, 0.02).translate((rear - 0.32) / 2, 0.307, 0), dark));
+  object.add(mesh(new THREE.TorusGeometry(0.185, 0.034, 8, 32).translate(rear - 0.45, 0, 0), liner));
+  object.add(mesh(new RoundedBoxGeometry(0.34, 0.16, 0.12, 2, 0.045).translate(rear - 0.26, 0, 0), liner));
+  object.add(mesh(new RoundedBoxGeometry(0.23, 0.1, 0.034, 2, 0.016).translate(rear - 0.15, 0.13, 0.225), liner));
+
+  // Drop point, polished bevel and nail nick.
+  const profile = (depth: number, inset: number) => {
     const s = new THREE.Shape();
-    s.moveTo(0.05, 0.2);
-    s.lineTo(1.25, 0.2);
-    s.quadraticCurveTo(1.7, 0.16, 2.15, -0.04);
-    s.quadraticCurveTo(1.8, -0.24 + inset, 1.35, -0.26 + inset);
-    s.lineTo(0.05, -0.24 + inset);
-    return new THREE.ExtrudeGeometry(s, { depth: dz, bevelEnabled: false, curveSegments: 12 }).translate(0, 0, -dz / 2);
+    s.moveTo(-0.06, 0.2);
+    s.lineTo(tipX - 0.9, 0.2);
+    s.quadraticCurveTo(tipX - 0.45, 0.16, tipX, -0.04);
+    s.quadraticCurveTo(tipX - 0.35, -0.24 + inset, tipX - 0.8, -0.26 + inset);
+    s.lineTo(0.4, -0.24 + inset);
+    s.lineTo(0.32, -0.16);
+    s.lineTo(-0.06, -0.16);
+    return new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: false, curveSegments: 12 }).translate(0, 0, -depth / 2);
   };
-  object.add(mesh(at(0.05, 0), steel('#a9b0b6', 0.3)));
-  object.add(mesh(at(0.09, 0.14), steel('#7d848b', 0.42)));
+  blade.add(mesh(profile(0.05, 0), steel('#eef4ff', 0.22)));
+  blade.add(mesh(profile(0.09, 0.12), steel('#8593a1', 0.48)));
+  blade.add(mesh(new THREE.SphereGeometry(1, 24, 10).scale(0.31, 0.038, 0.053).translate(tipX / 2, 0.12, 0), dark));
   return {
-    object, tip: new THREE.Vector3(2.15, -0.04, 0), layer: 0x0008fffb, half: 0.18, radius: 2.1,
-    hulls: [boxHull(1.1, 0.27, 0.18).map((v, i) => (i % 3 ? v : v - 1.1)), boxHull(1.0, 0.22, 0.05).map((v, i) => (i % 3 ? v : v + 1.05))],
+    object, blade, tip: new THREE.Vector3(tipX, -0.04, 0), layer: 0x0008fffb, half: 0.24, radius: 0.67 - rear,
+    hulls: [
+      shifted(boxHull(0.34 - rear / 2, 0.34, 0.24), rear / 2, 0, 0),
+      shifted(boxHull((tipX - 0.35) / 2, 0.22, 0.05), (tipX + 0.31) / 2, 0, 0),
+    ],
     density: 2.5, bounce: 0.15, friction: 0.5,
   };
 }
@@ -1719,11 +1813,12 @@ function ground(): Model {
   return { object, half: 0.17, radius: 0.7, hulls: [boxHull(0.5, 0.45, 0.17)], density: 0.1, bounce: 0, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, knife, pong, fish, grinder, ashtray, bud, ground };
+const FOOD: Partial<Record<Shape, () => Model>> = { marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, pong, fish, grinder, ashtray, bud, ground };
 
 /** `id`: which cat. */
 export function buildModel(kind: string, id = '', wear = 0): Model {
   const { shape } = PROPS[kind];
+  if (shape === 'knife') return knife(wear >= 0.5);
   if (shape === 'ice') return iceCube();
   if (shape === 'napkin') return napkin(id);
   if (shape === 'worm') return worm(id, wear);

@@ -1,6 +1,6 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
-export type Shape = 'bottle' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'marshmallow' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
+export type Shape = 'bottle' | 'nip' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'marshmallow' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
   | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'ashtray' | 'bud' | 'ground' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice';
 
 export interface Liquid {
@@ -21,6 +21,7 @@ export const LIQUIDS = {
   stout: { absorb: [1.7, 2.3, 2.8], body: '#1c0d06', foam: '#d9b98c', fizz: true },
   wine: { absorb: [0.55, 2.6, 1.9], body: '#5c0a1e', foam: null },
   rum: { absorb: [0.5, 1.35, 2.6], body: '#6a2400', foam: null },
+  cinnamon: { absorb: [0.18, 1.12, 2.65], body: '#cb5b0c', foam: null },
   everclear: { absorb: [0.06, 0.04, 0.03], body: '#d5e2e8', foam: null },
   gin: { absorb: [0.07, 0.04, 0.03], body: '#cfe0e8', foam: null },
   cola: { absorb: [1.1, 1.9, 2.6], body: '#2a0f06', foam: null, fizz: true },
@@ -53,8 +54,6 @@ export interface PropKind {
   glass?: string;
   /** No alcohol: gets its own menu. */
   soft?: boolean;
-  /** Left off the menus for now (they were too long). Still works. */
-  shelved?: boolean;
   /** Strong enough to burn: how blue the flame is, 0 to 1. */
   spirit?: number;
   /** How far gone a cat is after one go at a puddle of it, 0 to 1; the other
@@ -73,15 +72,16 @@ export interface PropKind {
 
 export const PROPS: Record<string, PropKind> = {
   lager: { label: '🍺 Bottle of lager', noun: 'a lager', shape: 'bottle', liquid: 'lager', brand: ['Llanowar', 'LAGER'], glass: '#6b3410', group: 'drink', proof: 0.25 },
-  ipa: { label: '🍺 Bottle of IPA', noun: 'an IPA', shape: 'bottle', liquid: 'ipa', brand: ['Goblin', 'I.P.A.'], glass: '#1f5c2c', group: 'drink', shelved: true, proof: 0.3 },
-  can: { label: '🥫 Can of red ale', noun: 'a red ale', shape: 'can', liquid: 'red', brand: ['Shivan', 'RED ALE'], group: 'drink', shelved: true, proof: 0.25 },
-  pils: { label: '🍺 Pint of pilsner', noun: 'a pint of pilsner', shape: 'pint', liquid: 'lager', group: 'drink', shelved: true, proof: 0.25 },
-  stout: { label: '🍺 Pint of stout', noun: 'a pint of stout', shape: 'pint', liquid: 'stout', group: 'drink', shelved: true, proof: 0.25 },
+  ipa: { label: '🍺 Bottle of IPA', noun: 'an IPA', shape: 'bottle', liquid: 'ipa', brand: ['Goblin', 'I.P.A.'], glass: '#1f5c2c', group: 'drink', proof: 0.3 },
+  can: { label: '🥫 Can of red ale', noun: 'a red ale', shape: 'can', liquid: 'red', brand: ['Shivan', 'RED ALE'], group: 'drink', proof: 0.25 },
+  pils: { label: '🍺 Pint of pilsner', noun: 'a pint of pilsner', shape: 'pint', liquid: 'lager', group: 'drink', proof: 0.25 },
+  stout: { label: '🍺 Pint of stout', noun: 'a pint of stout', shape: 'pint', liquid: 'stout', group: 'drink', proof: 0.25 },
   stein: { label: '🍻 Stein', noun: 'an entire stein', shape: 'stein', liquid: 'ipa', group: 'drink', proof: 0.3 },
   rum: { label: '🥃 Tumbler of rum', noun: 'a tumbler of rum', shape: 'tumbler', liquid: 'rum', group: 'drink', proof: 0.5, burns: 30, spirit: 0.6 },
   gin: { label: '🍸 Bottle of gin', noun: 'a bottle of gin', shape: 'gin', liquid: 'gin', brand: ['Juniper Order', 'GIN'], glass: '#a9d3dc', group: 'drink', proof: 0.5, spirit: 0.75 },
+  fireball: { label: '🔥 Fireball Nips', noun: 'a Fireball nip', shape: 'nip', liquid: 'cinnamon', group: 'drink', proof: 0.45 },
   everclear: { label: '🔥 Shot of Everclear', noun: 'a shot of Everclear', shape: 'shot', liquid: 'everclear', group: 'drink', proof: 0.9, burns: 22, spirit: 1 },
-  wine: { label: '🍷 Glass of red wine', noun: 'a glass of red wine', shape: 'wine', liquid: 'wine', group: 'drink', shelved: true, proof: 0.35 },
+  wine: { label: '🍷 Glass of red wine', noun: 'a glass of red wine', shape: 'wine', liquid: 'wine', group: 'drink', proof: 0.35 },
   solo: { label: '🥤 Red Solo cup', noun: 'a red Solo cup', shape: 'solo', liquid: 'lager', group: 'drink', proof: 0.2 },
   cola: { label: '🥤 Can of cola', noun: 'a cola', shape: 'can', liquid: 'cola', brand: ['Mox', 'COLA'], paint: ['#b3121d', '#ffffff'], group: 'drink', soft: true },
   orange: { label: '🍊 Bottle of orange soda', noun: 'an orange soda', shape: 'soda', liquid: 'orange', brand: ['Niv-Fizzet', 'ORANGE'], paint: ['#ee7410', '#fff6d8'], group: 'drink', soft: true },
@@ -114,7 +114,7 @@ export const PROPS: Record<string, PropKind> = {
   coin: { label: '🪙 Coin', noun: 'a coin', shape: 'coin', group: 'dice' },
   d20: { label: '🎲 d20', noun: 'a d20', shape: 'd20', group: 'dice' },
   cat: { label: '🐈 Cat', noun: 'a cat', shape: 'cat', group: 'pet', puff: 'Pet it' },
-  knife: { label: '🔪 Pocket knife', noun: 'a pocket knife', shape: 'knife', group: 'gear' },
+  knife: { label: '🔪 Swiss Army knife', noun: 'a Swiss Army knife', shape: 'knife', group: 'gear' },
   pong: { label: '🏓 Ping pong ball', noun: 'a ping pong ball', shape: 'pong', group: 'gear', burns: 4 },
   napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool', burns: 6 },
 };

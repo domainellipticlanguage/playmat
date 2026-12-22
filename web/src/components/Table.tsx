@@ -1,3 +1,4 @@
+import { Achievements } from './Achievements';
 import { useEffect, useRef, useState } from 'react';
 import { inDeck, newGuid, type ZoneName } from '@playmat/shared';
 import { useGame } from '../store';
@@ -395,6 +396,7 @@ export function Table() {
           </>
         )}
         <span className="spacer" />
+        <Achievements />
         <button className="small" onClick={() => setShowLog((v) => !v)}>Log</button>
         <button className="small" onClick={() => ui.openModal({ kind: 'prefs' })} title="Preferences">⚙</button>
         <button className="small" onClick={leaveTable} title="Leave table (your seat stays reserved)">

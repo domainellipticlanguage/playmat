@@ -1015,3 +1015,43 @@ describe('dice, markers and ballots', () => {
     expect(log.some((t) => t.includes('secret'))).toBe(false);
   });
 });
+
+describe('achievement announcements', () => {
+  const reset = async () => {
+    const { useEarned, useNotices, resetParty } = await import('./achievements');
+    resetParty();
+    useEarned.setState([], true);
+    useNotices.setState([], true);
+  };
+  afterEach(reset);
+
+  it('publishes once, ignores echoes and awards the last prize only on completion', async () => {
+    const { ids, useNotices, available } = await import('./achievements');
+    expect(available('wine')).toBe(false);
+    actions.unlock('pizza');
+    actions.unlock('pizza');
+    expect(published).toHaveLength(1);
+    useGame.getState().applyStateEvent(published[0]);
+    expect(useNotices.getState()).toEqual([{ id: 'pizza', name: 'Me', mine: true, complete: false }]);
+    expect(available('wine')).toBe(true);
+    expect(available('stout')).toBe(false);
+    ids.forEach(actions.unlock);
+    expect(useNotices.getState().filter(n => n.complete)).toHaveLength(1);
+    expect(available('fireball')).toBe(true);
+    expect(available('stout')).toBe(true);
+    expect(available('ipa')).toBe(true);
+    expect(useGame.getState().log.at(-1)?.text).toContain('completed every achievement');
+  });
+
+  it('saves live peer discoveries but never replays history', async () => {
+    const { useNotices, useEarned } = await import('./achievements');
+    const ev: StateEvent = { t: 'log', g: '', by: FOE, seq: 1,
+      entry: { kind: 'note', text: 'Foe unlocked “Fireball”', ts: 1, achievement: { id: 'fireball', complete: false } } };
+    useGame.getState().applyStateEvent(ev, { deriveLog: false });
+    expect(useNotices.getState()).toHaveLength(0);
+    expect(useEarned.getState()).toEqual([]);
+    useGame.getState().applyStateEvent({ ...ev, seq: 2 });
+    expect(useNotices.getState()).toEqual([{ id: 'fireball', name: 'Foe', mine: false, complete: false }]);
+    expect(useEarned.getState()).toEqual(['fireball']);
+  });
+});

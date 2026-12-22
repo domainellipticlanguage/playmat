@@ -8,7 +8,7 @@ import { PROPS } from './catalog';
 import { engineHooks } from './sync';
 
 /** How much is in one, next to a bottle of beer. */
-const SIZE: Partial<Record<string, number>> = { shot: 0.4, wine: 0.7, tumbler: 0.8, stein: 2, pint: 1.3, gin: 3, solo: 1, jelloshot: 0.5, jello: 0.6 };
+const SIZE: Partial<Record<string, number>> = { nip: 0.45, shot: 0.4, wine: 0.7, tumbler: 0.8, stein: 2, pint: 1.3, gin: 3, solo: 1, jelloshot: 0.5, jello: 0.6 };
 /** Seven beers or so and that's as drunk as it gets. */
 const STRENGTH = 0.55;
 

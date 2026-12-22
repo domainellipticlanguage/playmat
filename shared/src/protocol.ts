@@ -258,6 +258,7 @@ export interface PoolCard {
 export const inDeck = (p: PoolCard): boolean => !p.isToken && !p.outside;
 
 export interface LogEntry {
+  achievement?: { id: string; complete: boolean };
   kind:
     | 'roll'
     | 'coin'
