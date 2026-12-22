@@ -101,10 +101,19 @@ function status() {
   return { running: running.sha, news, changed: changed.length > 0, keepsTables: !changed.some(forRooms) };
 }
 
-const BUTTON = `<button id="stable-refresh" style="position:fixed;right:150px;top:7px;z-index:2147483647;font:12px system-ui;padding:5px 10px;border-radius:14px;border:1px solid #555;background:#161616;color:#999;cursor:pointer;opacity:.75"></button>
+const BUTTON = `<button id="stable-refresh" style="right:12px;top:7px;white-space:nowrap;z-index:2147483647;font:12px system-ui;padding:5px 10px;border-radius:14px;border:1px solid #555;background:#161616;color:#999;cursor:pointer;opacity:.75"></button>
 <script>(() => {
   const b = document.getElementById('stable-refresh');
   let busy = false;
+  // In the top bar, in line with the app's own buttons so that it can't cover
+  // any. In the corner where there's no bar. React comes and goes around it.
+  const settle = () => {
+    const spacer = document.querySelector('.topbar .spacer');
+    if (spacer ? spacer.nextSibling !== b : b.parentNode !== document.body) spacer ? spacer.after(b) : document.body.append(b);
+    b.style.position = spacer ? 'static' : 'fixed';
+  };
+  settle();
+  setInterval(settle, 300);
   const look = async () => {
     if (busy) return;
     const s = await fetch('/__stable').then((r) => r.json()).catch(() => null);
