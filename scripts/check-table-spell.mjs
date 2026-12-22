@@ -78,19 +78,6 @@ try {
     assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), false);
   }
   await bob.getByText('End cheat mode').click();
-  await alice.getByText('Cast a spell').click();
-  await alice.getByLabel('Secret phrase').fill('Basics');
-  await alice.getByRole('button', { name: 'Cast', exact: true }).click();
-  await alice.getByText('Share with table').click();
-  for (const page of [alice, bob, guest]) {
-    await page.getByText('Table Back to Basics', { exact: true }).waitFor();
-    assert.deepEqual(await page.evaluate(async () => {
-      const { available, earn } = await import('/src/achievements.ts');
-      return [available('rack'), available('knife'), available('wine'), available('queso'), earn('pizza')];
-    }), [true, true, false, false, false]);
-  }
-  await bob.getByText('End for everyone').click();
-  await alice.getByText('End cheat mode').click();
   await bob.getByText('Cast a spell').waitFor();
   await perform(alice, 'chip');
   await guest.getByText('Shared 4').waitFor();
@@ -119,13 +106,29 @@ try {
     }), [true, false, false]);
   }
   assert.deepEqual(await saved(carol), ['pizza', 'sip']);
+  // Basics skips the room ahead, and there's still more to earn.
+  if (!await alice.getByLabel('Secret phrase').isVisible()) await alice.getByText('Cast a spell').click();
+  await alice.getByLabel('Secret phrase').fill('Basics');
+  await alice.getByRole('button', { name: 'Cast', exact: true }).click();
+  await alice.getByText('Skipped ahead 32 achievements').waitFor();
+  for (const page of [alice, bob, carol, guest]) {
+    await page.getByText('Table · 33/').waitFor();
+    assert.deepEqual(await page.evaluate(async () => {
+      const { available } = await import('/src/achievements.ts');
+      return [available('rack'), available('knife'), available('wine'), available('queso')];
+    }), [true, true, false, false]);
+  }
+  assert.deepEqual(await saved(carol), ['pizza', 'sip']);
+  await perform(alice, 'pizza');
+  for (const page of [alice, bob, carol, guest]) await page.getByText('Table · 34/').waitFor();
+  assert.deepEqual(await saved(bob), ['cheese', 'chip', 'pizza', 'pretzel', 'spill']);
   // Nor does a refresh with nobody else around.
   for (const page of [bob, carol, guest]) await page.close();
   await alice.reload();
   await alice.waitForFunction(() => window.__playmat?.useGame.getState().synced);
   await alice.waitForTimeout(2000); // for the room's own copy to be restored
   await alice.evaluate(async () => (await import('/src/realism/sync.ts')).useRealism.setState({ mode: 'on' }));
-  assert.ok((await trophy(alice).innerText()).includes('1/'));
+  assert.ok((await trophy(alice).innerText()).includes('34/'));
   // For good, from the preferences.
   await alice.keyboard.press('Escape'); // the deck picker
   await alice.locator('.modal-backdrop').waitFor({ state: 'detached' });

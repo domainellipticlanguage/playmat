@@ -126,18 +126,27 @@ it('can earn the entire original menu without unlocking any later items', async 
   expect(new Set(earned.map(id => feats[id].reward))).toEqual(originals);
 });
 
-it('Back to Basics temporarily selects only the old menu without revealing or saving progress', async () => {
+it('Back to Basics skips ahead to the original menu, with the rest still to be earned', async () => {
   vi.resetModules();
-  const { available, earn, originals, setCheat, useEarned } = await import('./achievements');
+  const { available, earn, originals, parseSpell, setCheat, skipAhead, startOver, discover, tableGoals, useEarned } = await import('./achievements');
   const { PROPS } = await import('./realism/catalog');
-  earn('pizza');
-  expect(setCheat('  BACK to   basics ')).toBe(true);
-  expect(new Set([...Object.keys(PROPS), 'rack'].filter(k => available(k)))).toEqual(originals);
-  expect(earn('disarm')).toBe(false);
-  setCheat(null);
-  expect(useEarned.getState()).toEqual(['pizza']);
+  const menu = () => new Set([...Object.keys(PROPS), 'rack'].filter(k => available(k)));
+  expect(parseSpell('  BACK to   basics ')).toBe('basics');
+  expect(setCheat('basics')).toBe(false);
+  earn('sip');
+  expect(skipAhead()).toBe(32);
+  expect(menu()).toEqual(originals);
+  expect(useEarned.getState()).toHaveLength(33);
+  expect(skipAhead()).toBe(0);
+  expect(earn('pizza')).toBe(true);
   expect(available('wine')).toBe(true);
-  expect(available('knife')).toBe(false);
+  // It works the same in a room that's been reset.
+  startOver(10);
+  expect(menu()).toEqual(new Set());
+  expect(skipAhead()).toBe(33);
+  expect(menu()).toEqual(originals);
+  discover('pizza', 'Alice', true, true);
+  expect(tableGoals()).toHaveLength(34);
 });
 
 it('resets a room without touching saves, whoever comes along later', async () => {

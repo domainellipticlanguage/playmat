@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useGame } from '../store';
-import { pinGoal, resetAchievements, shareHint, setTableSpell } from '../realism/sync';
-import { type Notice, useParty, union, useTableSpell, tableSpell, spellName, parseSpell, available, feats, ids, itemName, prize, rewards, setCheat, useCheat, useEarned, useNotices } from '../achievements';
+import { castBasics, pinGoal, resetAchievements, shareHint, setTableSpell } from '../realism/sync';
+import { type Notice, useParty, union, useTableSpell, tableSpell, parseSpell, available, feats, ids, itemName, prize, rewards, setCheat, useCheat, useEarned, useNotices } from '../achievements';
 import './achievements.css';
 
 function Spellbook() {
@@ -9,10 +9,10 @@ function Spellbook() {
   const table = useTableSpell(tableSpell);
   const seated = useGame(s => s.session?.seat != null);
   const [shared, setShared] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [result, setResult] = useState('');
   const spell = table ?? personal;
   if (spell) return <div className="feat-cheat" role="status">
-    <strong>{table && 'Table '}{spellName(spell)}</strong> · {spell === 'classic' ? 'Original menu only.' : 'All items and goals revealed.'}
+    <strong>{table && 'Table '}Omniscience</strong> · All items and goals revealed.
     {' '}Progress paused {table ? 'for everyone' : 'in this tab'}.
     {table ? seated && <button className="small" onClick={() => setTableSpell(null)}>End for everyone</button> : <>
       {seated && <button className="small" onClick={() => setTableSpell(spell)}>Share with table</button>}
@@ -28,18 +28,23 @@ function Spellbook() {
       e.preventDefault();
       const input = e.currentTarget.elements.namedItem('spell') as HTMLInputElement;
       const valid = parseSpell(input.value);
-      setFailed(!valid);
-      if (valid) {
+      setResult(valid && (seated || valid === 'all') ? '' : 'Countered. Try another phrase.');
+      if (valid === 'basics') {
+        if (seated) {
+          const skipped = castBasics();
+          setResult(skipped ? `Back to Basics. Skipped ahead ${skipped} achievements: the original items are unlocked.` : 'Back to Basics. You already have all the original items.');
+        }
+      } else if (valid) {
         if (seated && shared) setTableSpell(valid);
         else setCheat(input.value);
         setShared(false);
       }
       input.value = '';
     }}>
-      <input name="spell" placeholder="Secret phrase" aria-label="Secret phrase" autoComplete="off" required onChange={() => setFailed(false)} />
+      <input name="spell" placeholder="Secret phrase" aria-label="Secret phrase" autoComplete="off" required onChange={() => setResult('')} />
       <button className="small">{seated && shared ? 'Cast for table' : 'Cast'}</button>
     </form>
-    {failed && <p role="status">Countered. Try another phrase.</p>}
+    {result && <p role="status">{result}</p>}
   </details>;
 }
 
@@ -93,7 +98,7 @@ export function Achievements() {
       setBookOpen(true);
       book.current?.showModal();
     }}>
-      🏆 {spell === 'classic' ? 'Classic' : table ? 'Table ∞' : cheat ? '∞' : goals.length + '/' + ids.length}
+      🏆 {table ? 'Table ∞' : cheat ? '∞' : goals.length + '/' + ids.length}
       {pin && <span className="feat-focus"> ⚑ {feats[pin].name}</span>}
     </button>
     <dialog className="feat-book" ref={book} aria-labelledby="feat-title" onClose={() => setBookOpen(false)}
@@ -137,7 +142,7 @@ export function Achievements() {
                 <p>{hint}</p>
                 <details><summary>Reveal goal</summary><p>{task}</p></details>
               </details>}
-              {prize(id) && <small>{spell === 'classic' ? 'Reward' : done || sharedOnly || cheat ? 'Unlocked' : 'Unlocks'} · {prize(id)}</small>}
+              {prize(id) && <small>{done || sharedOnly || cheat ? 'Unlocked' : 'Unlocks'} · {prize(id)}</small>}
               {seated && (!done || pin === id) && <button className="small feat-pin" aria-pressed={pin === id}
                 onClick={() => pinGoal(pin === id ? null : id)}>{pin === id ? 'Unpin' : 'Pin for table'}</button>}
             </article>;

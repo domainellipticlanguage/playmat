@@ -20,7 +20,7 @@
  *   noticed (see `sumOf`).
  */
 import { create } from 'zustand';
-import { available, eraseSaved, feats, joinParty, startOver, spellName, tableSpell, type Spell, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
+import { available, eraseSaved, feats, joinParty, skipAhead, startOver, tableSpell, type Spell, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
 import { useGame } from '../store';
 import { fxHooks, sendEphemeral } from '../connection';
 import * as actions from '../actions';
@@ -465,7 +465,7 @@ const hasTableState = () => !!(useRealism.getState().modeTs || useTableSpell.get
 function takeSpell(spell?: TableSpell): void {
   if (!spell || typeof spell.enabled !== 'boolean' || !Number.isSafeInteger(spell.n)
     || spell.n > 1e15 || spell.n <= useTableSpell.getState().n) return;
-  useTableSpell.setState({ enabled: spell.enabled, classic: spell.classic === true, n: heard(spell.n) });
+  useTableSpell.setState({ enabled: spell.enabled, n: heard(spell.n) });
 }
 
 // Every seat answers independently. Unlike the physics snapshot, each
@@ -498,13 +498,21 @@ export function eraseAchievements(): void {
   shareParty();
 }
 
+export function castBasics(): number {
+  if (!seated()) return 0;
+  const skipped = skipAhead();
+  shareParty();
+  if (skipped) actions.logNote(`cast Back to Basics: ${skipped} achievements skipped, original items unlocked`);
+  return skipped;
+}
+
 export function setTableSpell(mode: Spell | null): void {
   const previous = tableSpell(useTableSpell.getState());
   if (!seated() || mode === previous) return;
-  const spell = { enabled: !!mode, classic: mode === 'classic', n: tick() };
+  const spell = { enabled: !!mode, n: tick() };
   useTableSpell.setState(spell);
   send({ k: 'omniscience', spell });
-  actions.logNote(mode ? `cast ${spellName(mode)} for the whole table` : `ended ${spellName(previous!)} for the table`);
+  actions.logNote(mode ? 'cast Omniscience for the whole table' : 'ended Omniscience for the table');
 }
 
 export function setMode(mode: Mode): void {
@@ -757,7 +765,7 @@ function sumOf(m: Extract<Msg, { k: 'full' }>): number {
     ...m.cuts.map((c) => c.id),
     ...(Array.isArray(m.scorches) ? m.scorches : []).map((c) => `${c.id}/${c.n}`),
     `${m.mode}/${m.ts}/${m.dried}`,
-    m.spell?.n ? `spell/${m.spell.n}/${m.spell.enabled}/${!!m.spell.classic}` : '',
+    m.spell?.n ? `spell/${m.spell.n}/${m.spell.enabled}` : '',
   ].filter(Boolean).sort().join('|');
   let h = 2166136261;
   for (let i = 0; i < all.length; i++) h = Math.imul(h ^ all.charCodeAt(i), 16777619);

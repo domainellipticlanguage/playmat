@@ -135,13 +135,14 @@ export const originals = new Set([
   'grinder', 'bud', 'ashtray', 'cat', 'knife', 'pong', 'napkin', 'rack',
 ]);
 
-export type Spell = 'classic' | 'all';
-export const spellName = (spell: Spell) => spell === 'classic' ? 'Back to Basics' : 'Omniscience';
-export function parseSpell(phrase: string): Spell | null {
+/** Omniscience lasts until it's ended, with progress paused meanwhile. Back to
+ * Basics is over at once: see `skipAhead`. */
+export type Spell = 'all';
+export function parseSpell(phrase: string): Spell | 'basics' | null {
   switch (phrase.trim().toLowerCase().replace(/\s+/g, ' ')) {
     case 'omniscience': return 'all';
     case 'basics':
-    case 'back to basics': return 'classic';
+    case 'back to basics': return 'basics';
     default: return null;
   }
 }
@@ -149,21 +150,20 @@ export function parseSpell(phrase: string): Spell | null {
 const cheatKey = 'playmat.omniscience';
 export const useCheat = create<Spell | null>(() => {
   try {
-    const saved = sessionStorage.getItem(cheatKey);
-    return saved === 'on' ? 'all' : saved === 'classic' ? 'classic' : null;
+    return sessionStorage.getItem(cheatKey) === 'on' ? 'all' : null;
   } catch { return null; }
 });
-export const useTableSpell = create<{ enabled: boolean; classic?: boolean; n: number }>(() => ({ enabled: false, n: 0 }));
+export const useTableSpell = create<{ enabled: boolean; n: number }>(() => ({ enabled: false, n: 0 }));
 export function tableSpell(state: ReturnType<typeof useTableSpell.getState>): Spell | null {
-  return state.enabled ? state.classic ? 'classic' : 'all' : null;
+  return state.enabled ? 'all' : null;
 }
 const activeSpell = () => tableSpell(useTableSpell.getState()) ?? useCheat.getState();
 
 export function setCheat(phrase: string | null): boolean {
   const spell = phrase === null ? null : parseSpell(phrase);
-  if (phrase !== null && !spell) return false;
+  if (spell === 'basics' || (phrase !== null && !spell)) return false;
   useCheat.setState(spell, true);
-  try { sessionStorage.setItem(cheatKey, spell === 'all' ? 'on' : spell ?? 'off'); } catch { /* Session only. */ }
+  try { sessionStorage.setItem(cheatKey, spell ? 'on' : 'off'); } catch { /* Session only. */ }
   return true;
 }
 
@@ -276,8 +276,7 @@ export function discover(id: string, name: string, mine: boolean, seated: boolea
 }
 
 export function available(kind: string, earned = tableGoals(), spell: Spell | null = activeSpell()): boolean {
-  if (spell === 'classic') return originals.has(kind);
-  if (spell === 'all') return true;
+  if (spell) return true;
   if (kind === 'honors') return earned.length === ids.length;
   const need = rewards.get(kind);
   return !!need && earned.includes(need);
@@ -285,10 +284,26 @@ export function available(kind: string, earned = tableGoals(), spell: Spell | nu
 
 export function earn(id: Feat): boolean {
   if (activeSpell() || useEarned.getState().includes(id)) return false;
-  const earned = [...new Set([...useEarned.getState(), ...read(), id])];
+  save([id]);
+  return true;
+}
+
+function save(more: Feat[]) {
+  const earned = [...new Set([...useEarned.getState(), ...read(), ...more])];
   useEarned.setState(earned, true);
   try { localStorage.setItem(key, JSON.stringify(earned)); } catch { /* Keep this session's progress. */ }
-  return true;
+}
+
+/** Back to Basics: every goal behind the original menu counts as done, for me
+ * and for the room, and the rest are still there to be earned. Returns how
+ * many of them the room didn't have yet. */
+export function skipAhead(): number {
+  if (activeSpell()) return 0;
+  const before = tableGoals().length;
+  const basics = ids.filter(id => originals.has(feats[id].reward ?? ''));
+  save(basics);
+  useParty.setState(({ shared, pin }) => ({ shared: union(shared, basics), ...(pin && basics.includes(pin) && { pin: null }) }));
+  return tableGoals().length - before;
 }
 
 export interface Notice { id: Feat; name: string; complete: boolean; mine: boolean; joined?: boolean }
