@@ -62,7 +62,7 @@ it('temporarily opens the entire menu without changing the save', async () => {
   earn('sip');
   expect(setCheat('no')).toBe(false);
   expect(available('honors')).toBe(false);
-  expect(setCheat('  I have NO maximum  hand size ')).toBe(true);
+  expect(setCheat('  OmniScience ')).toBe(true);
   expect(available('rack')).toBe(true);
   expect(available('honors')).toBe(true);
   expect(earn('pizza')).toBe(false);
@@ -97,7 +97,7 @@ it('allows demonstrations once per group, with no spectator or cheat credit', as
   expect(canDiscover('sip')).toBe(true);
   discover('sip', 'Alice', true, true);
   expect(canDiscover('sip')).toBe(false);
-  setCheat('I have no maximum hand size');
+  setCheat('Omniscience');
   discover('pizza', 'Bob', false, true);
   setCheat(null);
   expect(useEarned.getState()).toEqual(['sip']);

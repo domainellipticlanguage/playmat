@@ -41,7 +41,7 @@ try {
   await page.getByText('Reveal goal', { exact: true }).first().click();
   assert.equal(await goal.isVisible(), true);
   await page.getByText('Cast a spell').click();
-  await page.getByLabel('Secret phrase').fill('I have no maximum hand size');
+  await page.getByLabel('Secret phrase').fill('Omniscience');
   await page.getByRole('button', { name: 'Cast', exact: true }).click();
   assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), true);
   await page.getByText('End cheat mode').click();

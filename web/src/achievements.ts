@@ -139,7 +139,8 @@ export type Spell = 'classic' | 'all';
 export const spellName = (spell: Spell) => spell === 'classic' ? 'Back to Basics' : 'Omniscience';
 export function parseSpell(phrase: string): Spell | null {
   switch (phrase.trim().toLowerCase().replace(/\s+/g, ' ')) {
-    case 'i have no maximum hand size': return 'all';
+    case 'omniscience': return 'all';
+    case 'basics':
     case 'back to basics': return 'classic';
     default: return null;
   }

@@ -60,12 +60,12 @@ try {
   await bob.getByText('Earned 3').waitFor();
   assert.deepEqual(await saved(bob), ['cheese', 'pretzel', 'spill']);
   await bob.getByText('Cast a spell').click();
-  await bob.getByLabel('Secret phrase').fill('I have no maximum hand size');
+  await bob.getByLabel('Secret phrase').fill('Omniscience');
   await bob.getByRole('button', { name: 'Cast', exact: true }).click();
   await bob.getByText('Share with table').waitFor();
   await alice.getByText('Cast a spell').click();
   await alice.getByLabel(/Cast for everyone/).check();
-  await alice.getByLabel('Secret phrase').fill('I have no maximum hand size');
+  await alice.getByLabel('Secret phrase').fill('Omniscience');
   await alice.getByText('Cast for table', { exact: true }).click();
   await checkTable(bob);
   const { page: guest } = await join('Observer', room, true);
@@ -79,7 +79,7 @@ try {
   }
   await bob.getByText('End cheat mode').click();
   await alice.getByText('Cast a spell').click();
-  await alice.getByLabel('Secret phrase').fill('Back to Basics');
+  await alice.getByLabel('Secret phrase').fill('Basics');
   await alice.getByRole('button', { name: 'Cast', exact: true }).click();
   await alice.getByText('Share with table').click();
   for (const page of [alice, bob, guest]) {
