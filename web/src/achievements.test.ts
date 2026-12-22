@@ -175,3 +175,23 @@ it('resets a room without touching saves, whoever comes along later', async () =
   joinParty('alice', ['sip', 'cheese'], party, 'Alice');
   expect([...tableGoals()].sort()).toEqual(['cheese', 'sip']);
 });
+
+it('erases my save for good, but not what others have or what a reset room has found', async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) });
+  vi.resetModules();
+  const { discover, earn, eraseSaved, startOver, joinParty, resetParty, tableGoals, useParty, useEarned } = await import('./achievements');
+  resetParty(false, 'ROOM');
+  discover('sip', 'Alice', true, true);
+  joinParty('bob', ['pretzel'], useParty.getState(), 'Bob');
+  eraseSaved();
+  expect(useEarned.getState()).toEqual([]);
+  expect(tableGoals()).toEqual(['pretzel']);
+  earn('chip');
+  expect(store.get('playmat.achievements.v1')).toBe('["chip"]');
+  startOver(10);
+  discover('cheese', 'Alice', true, true);
+  eraseSaved();
+  expect(useEarned.getState()).toEqual([]);
+  expect(tableGoals()).toEqual(['cheese']);
+});

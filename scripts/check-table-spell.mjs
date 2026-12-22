@@ -100,7 +100,6 @@ try {
   assert.deepEqual(await saved(alice), ['cheese', 'chip', 'spill']);
   // A reset is for the whole room, and leaves everybody's saves alone.
   await alice.getByText('Reset for this room', { exact: true }).click();
-  if (process.env.FEAT_SCREENSHOT) await alice.screenshot({ path: process.env.FEAT_SCREENSHOT });
   await alice.getByRole('button', { name: 'Reset for everyone' }).click();
   for (const page of [alice, bob, guest]) await page.getByText('Table · 0/').waitFor();
   assert.deepEqual(await saved(alice), ['cheese', 'chip', 'spill']);
@@ -127,6 +126,17 @@ try {
   await alice.waitForTimeout(2000); // for the room's own copy to be restored
   await alice.evaluate(async () => (await import('/src/realism/sync.ts')).useRealism.setState({ mode: 'on' }));
   assert.ok((await trophy(alice).innerText()).includes('1/'));
+  // For good, from the preferences.
+  await alice.keyboard.press('Escape'); // the deck picker
+  await alice.locator('.modal-backdrop').waitFor({ state: 'detached' });
+  await alice.getByTitle('Preferences').click();
+  if (process.env.FEAT_SCREENSHOT) await alice.screenshot({ path: process.env.FEAT_SCREENSHOT });
+  await alice.getByRole('button', { name: 'Erase…' }).click();
+  await alice.getByRole('button', { name: 'Yes, do it' }).click();
+  assert.deepEqual(await saved(alice), []);
+  await alice.reload();
+  await alice.waitForFunction(() => window.__playmat);
+  assert.deepEqual(await saved(alice), []);
   console.log('Table union, hint, pin, replay, reset, permanent credit, spectator and spells passed.');
 } finally {
   await browser.close();

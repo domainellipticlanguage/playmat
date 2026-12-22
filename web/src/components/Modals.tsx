@@ -12,6 +12,8 @@ import { customPoolCards, fetchArchidektDeck, parseArchidektUrl, type ArchidektC
 import { persisted } from '../session';
 import { CardView } from './CardView';
 import { PlaymatImage } from './Battlefield';
+import { ids as goals, useEarned } from '../achievements';
+import { eraseAchievements } from '../realism/sync';
 import { matRect, seatAngle } from '../view';
 import { libraryGuids, useHand, useZone } from '../zones';
 
@@ -1400,6 +1402,7 @@ function PrefsModal({ onClose }: { onClose: () => void }) {
   const setPrefs = useGame((s) => s.setPrefs);
   const session = useGame((s) => s.session);
   const pool = useGame((s) => s.pool);
+  const earned = useEarned().length;
   const seat = session?.seat ?? 0;
   const myColor = paletteColor(prefs.playerColor, seat);
   const hasCommander = Object.values(pool).some(
@@ -1588,6 +1591,22 @@ function PrefsModal({ onClose }: { onClose: () => void }) {
           onChange={(e) => setPrefs({ defaultLife: Number(e.target.value) || 40 })}
         />
       </label>
+      {earned > 0 && (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          Achievements saved in this browser: {earned}/{goals.length}
+          <button
+            className="small danger"
+            onClick={() => useUI.getState().openModal({
+              kind: 'confirm',
+              title: 'Erase your saved achievements?',
+              body: `All ${earned} are gone for good, and can’t be brought back. Nobody else’s are touched, and theirs still count while you play together. To start a room over without losing anything, use “Reset for this room” in the achievements window.`,
+              onConfirm: eraseAchievements,
+            })}
+          >
+            Erase…
+          </button>
+        </div>
+      )}
       <div style={{ textAlign: 'right' }}>
         <button className="primary" onClick={onClose}>Done</button>
       </div>

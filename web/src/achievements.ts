@@ -223,6 +223,19 @@ export function startOver(era: number) {
   useParty.setState({ ...emptyParty(), n: era, era });
 }
 
+/** Erase this browser's save for good. A reset room keeps its own progress;
+ * elsewhere, what other players have saved still counts. */
+export function eraseSaved() {
+  useEarned.setState([], true);
+  useNotices.setState([], true);
+  const { era, shared } = useParty.getState();
+  if (!era) useParty.setState({ shared: shared.filter(id => [...peers.values()].some(p => p.saved.has(id))) });
+  try {
+    localStorage.setItem(key, '[]');
+    if (!era) localStorage.removeItem(roomKey);
+  } catch { /* Nothing was saved. */ }
+}
+
 export function joinParty(player: string, personal: Feat[], party: Party, name: string) {
   const before = tableGoals();
   const own = known(personal);
