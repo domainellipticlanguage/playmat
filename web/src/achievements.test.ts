@@ -140,31 +140,38 @@ it('Back to Basics temporarily selects only the old menu without revealing or sa
   expect(available('knife')).toBe(false);
 });
 
-it('starts over without peers handing the old progress back', async () => {
-  const setItem = vi.fn();
-  vi.stubGlobal('localStorage', { getItem: () => '[]', setItem });
+it('resets a room without touching saves, whoever comes along later', async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
   vi.resetModules();
-  const { discover, forgetAll, joinParty, resetParty, tableGoals, useParty, useEarned, canDiscover } = await import('./achievements');
-  joinParty('bob', ['pretzel'], useParty.getState(), 'Bob');
+  const { discover, startOver, joinParty, resetParty, tableGoals, useParty, useEarned, canDiscover, available } = await import('./achievements');
+  resetParty(false, 'ROOM');
   discover('sip', 'Alice', true, true);
-  // Goals someone else demonstrated are in Bob's save too, so use a party
-  // that remembers more than anyone present has saved.
-  const old = { ...useParty.getState(), shared: ['sip', 'pizza', 'pretzel'] as const, hints: ['ice'] as const, pin: 'ice' as const, n: 5 };
-  const before = { ...old, shared: [...old.shared], hints: [...old.hints] };
-  joinParty('bob', ['pretzel'], before, 'Bob');
-  expect(tableGoals()).toContain('pizza');
-  forgetAll(10);
-  expect(setItem).toHaveBeenLastCalledWith('playmat.achievements.v1', '[]');
-  expect(useEarned.getState()).toEqual([]);
-  expect(tableGoals()).toEqual(['pretzel']);
-  // Bob answers before hearing of it, then a newcomer hears of it from me.
+  joinParty('bob', ['pretzel'], useParty.getState(), 'Bob');
+  const before = { ...useParty.getState(), hints: ['ice' as const], pin: 'ice' as const };
+  startOver(10);
+  expect(tableGoals()).toEqual([]);
+  expect(useEarned.getState()).toEqual(['sip']);
+  expect(available('cola')).toBe(false);
+  // Bob hasn't heard yet; Carol has, and has seen it all before.
   joinParty('bob', ['pretzel'], { ...before, n: 20 }, 'Bob');
-  expect(tableGoals()).toEqual(['pretzel']);
-  expect(useParty.getState()).toMatchObject({ hints: [], pin: null });
+  joinParty('carol', ['chip', 'sip'], { shared: [], hints: [], pin: null, n: 0, era: 10 }, 'Carol');
+  expect(useParty.getState()).toMatchObject({ shared: [], hints: [], pin: null });
+  // What's already saved can be found again, and new finds are saved as ever.
   expect(canDiscover('sip')).toBe(true);
-  const fresh = useParty.getState();
-  resetParty();
-  joinParty('carol', ['chip'], before, 'Carol');
-  joinParty('alice', [], fresh, 'Alice');
-  expect([...tableGoals()].sort()).toEqual(['chip', 'pretzel']);
+  discover('sip', 'Alice', true, true);
+  discover('cheese', 'Bob', false, true);
+  expect(available('cola')).toBe(true);
+  expect(useEarned.getState()).toEqual(['sip', 'cheese']);
+  // Back after a refresh, with nobody else there; then in some other room.
+  const party = useParty.getState();
+  resetParty(false, 'ROOM');
+  expect([...tableGoals()].sort()).toEqual(['cheese', 'sip']);
+  expect(useParty.getState().era).toBe(10);
+  resetParty(false, 'OTHER');
+  expect(useParty.getState().era).toBe(0);
+  // A newcomer to the room takes the table's word over their own save.
+  useEarned.setState(['pizza'], true);
+  joinParty('alice', ['sip', 'cheese'], party, 'Alice');
+  expect([...tableGoals()].sort()).toEqual(['cheese', 'sip']);
 });

@@ -96,20 +96,37 @@ try {
   await guest.getByText('Shared 4').waitFor();
   assert.deepEqual(await saved(guest), []);
   await bob.getByText('Earned 4').waitFor();
-  // Starting over sticks, though Bob's browser remembers what Alice had.
-  await alice.getByText('Reset achievements', { exact: true }).click();
+  await alice.getByText('Shared 1', { exact: true }).waitFor();
+  assert.deepEqual(await saved(alice), ['cheese', 'chip', 'spill']);
+  // A reset is for the whole room, and leaves everybody's saves alone.
+  await alice.getByText('Reset for this room', { exact: true }).click();
   if (process.env.FEAT_SCREENSHOT) await alice.screenshot({ path: process.env.FEAT_SCREENSHOT });
-  await alice.getByText('Erase my achievements').click();
-  await alice.getByText('Earned 0').waitFor();
-  await alice.getByText('Shared 4').waitFor();
-  assert.deepEqual(await saved(alice), []);
+  await alice.getByRole('button', { name: 'Reset for everyone' }).click();
+  for (const page of [alice, bob, guest]) await page.getByText('Table · 0/').waitFor();
+  assert.deepEqual(await saved(alice), ['cheese', 'chip', 'spill']);
   assert.deepEqual(await saved(bob), ['cheese', 'chip', 'pretzel', 'spill']);
-  await perform(alice, 'chip');
-  await alice.getByText('Earned 1').waitFor();
-  await alice.getByText('Shared 3').waitFor();
-  await bob.close();
-  await alice.getByText('Shared 3', { exact: true }).waitFor();
-  assert.deepEqual(await saved(alice), ['chip']);
+  await perform(bob, 'pretzel');
+  for (const page of [alice, bob]) await page.getByText('Earned 1', { exact: true }).waitFor();
+  assert.deepEqual(await saved(alice), ['cheese', 'chip', 'pretzel', 'spill']);
+  // A veteran arriving later doesn't open it all up again.
+  const { page: carol } = await join('Carol', room, false, ['pizza', 'sip']);
+  await carol.getByText('Table · 1/').waitFor();
+  await carol.waitForTimeout(1500);
+  for (const page of [alice, bob, carol]) {
+    await page.getByText('Table · 1/').waitFor();
+    assert.deepEqual(await page.evaluate(async () => {
+      const { available } = await import('/src/achievements.ts');
+      return [available('chip'), available('wine'), available('cola')];
+    }), [true, false, false]);
+  }
+  assert.deepEqual(await saved(carol), ['pizza', 'sip']);
+  // Nor does a refresh with nobody else around.
+  for (const page of [bob, carol, guest]) await page.close();
+  await alice.reload();
+  await alice.waitForFunction(() => window.__playmat?.useGame.getState().synced);
+  await alice.waitForTimeout(2000); // for the room's own copy to be restored
+  await alice.evaluate(async () => (await import('/src/realism/sync.ts')).useRealism.setState({ mode: 'on' }));
+  assert.ok((await trophy(alice).innerText()).includes('1/'));
   console.log('Table union, hint, pin, replay, reset, permanent credit, spectator and spells passed.');
 } finally {
   await browser.close();

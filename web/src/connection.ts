@@ -169,7 +169,7 @@ export function sendEphemeral(ev: EphemeralEvent): void {
 
 export async function startSession(session: StoredSession): Promise<void> {
   disconnect();
-  resetParty(session.seat === null);
+  resetParty(session.seat === null, session.roomCode);
   // Undo entries republish states as whoever recorded them — never carry
   // them into a different seat.
   void import('./actions').then((a) => a.clearUndo());

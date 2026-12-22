@@ -47,8 +47,8 @@ export function Achievements() {
   const book = useRef<HTMLDialogElement>(null);
   const saved = useEarned();
   const seated = useGame(s => s.session?.seat != null);
-  const { shared, pin, hints } = useParty();
-  const earned = seated ? saved : [];
+  const { shared, pin, hints, era } = useParty();
+  const earned = !seated ? [] : era ? shared : saved;
   const goals = union(earned, shared);
   const personal = useCheat();
   const table = useTableSpell(tableSpell);
@@ -106,7 +106,7 @@ export function Achievements() {
         <progress max={ids.length} value={goals.length} aria-label="Table achievements" />
         <div className="feat-counts">
           <strong>Table · {goals.length}/{ids.length}</strong>
-          <span>{seated ? `Saved here · ${earned.length}/${ids.length}` : 'Spectating'}</span>
+          <span>{seated ? `${era ? 'Room was reset · ' : ''}Saved here · ${saved.length}/${ids.length}` : 'Spectating'}</span>
         </div>
         {pin && <button className="small feat-pin" onClick={() => setSearch(feats[pin].name)}>⚑ Table goal · {feats[pin].name}</button>}
         <Spellbook />
@@ -144,15 +144,15 @@ export function Achievements() {
           })}
           {!visible.length && <p>{search.trim() ? 'No matching achievements.' : 'No goals in this group.'}</p>}
         </div>
-        {seated && (earned.length > 0 || hints.length > 0) && <details className="feat-reset">
-          <summary>Reset achievements</summary>
-          <p>Erases everything you’ve earned, in this browser, for good. Hints and the pinned goal clear for the table. What other players have saved stays theirs, and still counts here while you play together.</p>
+        {seated && (goals.length > 0 || hints.length > 0) && <details className="feat-reset">
+          <summary>Reset for this room</summary>
+          <p>Everyone here starts again from zero, and items lock until you earn them together. Nobody loses what they’ve saved: it counts again in your next room.</p>
           <button className="small danger" onClick={e => {
             e.currentTarget.closest('details')!.open = false;
             resetAchievements();
             setFilter('Ready');
             setSearch('');
-          }}>Erase my achievements</button>
+          }}>Reset for everyone</button>
         </details>}
         <footer>✦ {full ? `Planeswalker · ${itemName('honors')} unlocked` : 'New discoveries save for everyone seated. Hints reveal for the table.'}</footer>
       </section>

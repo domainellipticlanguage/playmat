@@ -20,7 +20,7 @@
  *   noticed (see `sumOf`).
  */
 import { create } from 'zustand';
-import { available, feats, forgetAll, joinParty, spellName, tableSpell, type Spell, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
+import { available, feats, joinParty, startOver, spellName, tableSpell, type Spell, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
 import { useGame } from '../store';
 import { fxHooks, sendEphemeral } from '../connection';
 import * as actions from '../actions';
@@ -488,9 +488,9 @@ export function shareHint(id: Feat): void {
 
 export function resetAchievements(): void {
   if (!seated()) return;
-  forgetAll(tick());
+  startOver(tick());
   shareParty();
-  actions.logNote('reset their achievements');
+  actions.logNote('reset the achievements for this room');
 }
 
 export function setTableSpell(mode: Spell | null): void {

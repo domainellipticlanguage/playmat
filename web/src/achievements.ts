@@ -173,7 +173,8 @@ export interface Party {
   hints: Feat[];
   pin: Feat | null;
   n: number;
-  /** When somebody last started over. What was shared before that is void. */
+  /** When the room was last reset, or 0. From then on only what's found in
+   * the room counts there, whatever its players have saved. */
   era: number;
 }
 const emptyParty = (): Party => ({ shared: [], hints: [], pin: null, n: 0, era: 0 });
@@ -187,25 +188,38 @@ export function peerPresent(player: string) {
 const isFeat = (id: unknown): id is Feat => typeof id === 'string' && Object.hasOwn(feats, id);
 const known = (list: unknown) => Array.isArray(list) ? ids.filter(id => list.includes(id)) : [];
 export const union = (a: Feat[], b: Feat[]) => [...new Set([...a, ...b])];
-export const tableGoals = () => spectating ? useParty.getState().shared : union(useEarned.getState(), useParty.getState().shared);
+export const tableGoals = () => spectating || useParty.getState().era ? useParty.getState().shared : union(useEarned.getState(), useParty.getState().shared);
 
-export function resetParty(observer = false) {
+// Nobody else may be around to remind us that the room was reset, or of what
+// has been found since. Only the last such room is kept.
+const roomKey = 'playmat.achievements.room';
+let room = '';
+function recall(): Party {
+  try {
+    const { room: of, party } = JSON.parse(localStorage.getItem(roomKey) ?? '{}');
+    if (room && of === room && Number.isSafeInteger(party.era) && Number.isSafeInteger(party.n)) {
+      return { shared: known(party.shared), hints: known(party.hints), pin: isFeat(party.pin) ? party.pin : null, n: party.n, era: party.era };
+    }
+  } catch { /* Private browsing or a damaged save. */ }
+  return emptyParty();
+}
+useParty.subscribe(party => {
+  if (!room || !party.era) return;
+  try { localStorage.setItem(roomKey, JSON.stringify({ room, party })); } catch { /* This tab only. */ }
+});
+
+export function resetParty(observer = false, code = '') {
   spectating = observer;
   peers.clear();
-  useParty.setState(emptyParty());
+  room = code;
+  useParty.setState(recall());
   useNotices.setState([], true);
 }
 
-// What everyone else has saved still counts after someone starts over.
-const startEra = (era: number) =>
-  useParty.setState({ ...emptyParty(), shared: ids.filter(id => [...peers.values()].some(p => p.saved.has(id))), n: era, era });
-
-/** Forget everything I've earned, here and in this browser's save. */
-export function forgetAll(era: number) {
-  useEarned.setState([], true);
-  try { localStorage.setItem(key, '[]'); } catch { /* Nothing was saved. */ }
+/** Everyone in the room starts from nothing. Nobody's own save is touched. */
+export function startOver(era: number) {
   useNotices.setState([], true);
-  startEra(era);
+  useParty.setState({ ...emptyParty(), n: era, era });
 }
 
 export function joinParty(player: string, personal: Feat[], party: Party, name: string) {
@@ -213,11 +227,11 @@ export function joinParty(player: string, personal: Feat[], party: Party, name: 
   const own = known(personal);
   peers.set(player, { saved: new Set(own), seen: Date.now() });
   const era = Number.isSafeInteger(party.era) && party.era <= 1e15 ? party.era : 0;
-  if (era > useParty.getState().era) startEra(era);
+  if (era > useParty.getState().era) startOver(era);
   const current = useParty.getState();
   // Someone who hasn't heard about the reset yet would bring it all back.
   const stale = era < current.era;
-  const shared = union(current.shared, union(own, stale ? [] : known(party.shared)));
+  const shared = union(current.shared, union(current.era ? [] : own, stale ? [] : known(party.shared)));
   const hints = union(current.hints, stale ? [] : known(party.hints));
   const newer = !stale && Number.isSafeInteger(party.n) && party.n <= 1e15 && party.n > current.n && (party.pin === null || isFeat(party.pin));
   useParty.setState({ shared, hints, ...(newer && { pin: party.pin, n: party.n }) });
@@ -230,7 +244,7 @@ export function joinParty(player: string, personal: Feat[], party: Party, name: 
 // Continuous physics contacts must stop producing notices once everyone has it.
 export function canDiscover(id: Feat): boolean {
   if (activeSpell()) return false;
-  if (!useEarned.getState().includes(id)) return true;
+  if (!useEarned.getState().includes(id) || !tableGoals().includes(id)) return true;
   for (const peer of peers.values()) {
     if (!peer.saved.has(id) && Date.now() - peer.seen < 25_000) return true;
   }
