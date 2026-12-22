@@ -13,7 +13,7 @@ export const feats = {
   cheese: goal('Cheatyface', 'Leave no puff behind.', 'Eat a Cheeto.', ['cheeto'], 'water'),
   dust: goal('Sticky Fingers', 'Orange fingers leave evidence.', 'Handle or eat a Cheeto, then drag a card before wiping your fingers.', ['cheeto'], 'napkin'),
   sip: goal('Opt', 'Start with a small draw.', 'Take a sip of ice water.', ['water'], 'cola'),
-  pretzel: goal('Twisted Image', 'Untie a salty knot.', 'Eat a pretzel.', ['pretzel'], 'chip'),
+  pretzel: goal('Twisted Fates', 'Untie a salty knot.', 'Eat a pretzel.', ['pretzel'], 'chip'),
   spill: goal('Flooded Strand', 'An Island is just a spill away.', 'Spill water from a glass.', ['water'], 'solo'),
   coaster: goal('Circle of Protection', 'Prevent a ring before it forms.', 'Set a drink upright on a napkin.', ['water', 'napkin'], 'pretzel'),
   ring: goal('Sol Ring', 'Give a cold drink eleven seconds of peace.', 'Let a full glass stand on bare felt for over ten seconds, then move it.', ['water'], 'lager'),
