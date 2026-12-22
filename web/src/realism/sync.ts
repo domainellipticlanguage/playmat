@@ -20,11 +20,11 @@
  *   noticed (see `sumOf`).
  */
 import { create } from 'zustand';
-import { available, feats, joinParty, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
+import { available, feats, joinParty, spellName, tableSpell, type Spell, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
 import { useGame } from '../store';
 import { fxHooks, sendEphemeral } from '../connection';
 import * as actions from '../actions';
-import { TABLE } from '../view';
+import { seatAngle, TABLE } from '../view';
 import { MAX_PROPS, PROPS } from './catalog';
 
 export type Mode = 'off' | 'on';
@@ -380,7 +380,8 @@ export function sendProps(recs: PropRec[]): void {
 export function spawn(kind: string, at: { x: number; y: number }, throwing = { x: 0, y: 0 }): void {
   if (!seated() || !available(kind)) return;
   if (props.size >= MAX_PROPS) removeProps([props.keys().next().value!]);
-  const turn = Math.random() * Math.PI * 2;
+  // Face the award plaque toward the player placing the stein.
+  const turn = kind === 'honors' ? -seatAngle(useGame.getState().session?.seat) * Math.PI / 180 : Math.random() * Math.PI * 2;
   const rec: PropRec = {
     id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: PROPS[kind].group === 'pet' ? 0.5 : 1, wear: 0,
     p: [at.x / 100, -at.y / 100, 4.5],
@@ -464,7 +465,7 @@ const hasTableState = () => !!(useRealism.getState().modeTs || useTableSpell.get
 function takeSpell(spell?: TableSpell): void {
   if (!spell || typeof spell.enabled !== 'boolean' || !Number.isSafeInteger(spell.n)
     || spell.n > 1e15 || spell.n <= useTableSpell.getState().n) return;
-  useTableSpell.setState({ enabled: spell.enabled, n: heard(spell.n) });
+  useTableSpell.setState({ enabled: spell.enabled, classic: spell.classic === true, n: heard(spell.n) });
 }
 
 // Every seat answers independently. Unlike the physics snapshot, each
@@ -485,12 +486,13 @@ export function shareHint(id: Feat): void {
   shareParty();
 }
 
-export function setTableSpell(enabled: boolean): void {
-  if (!seated() || enabled === useTableSpell.getState().enabled) return;
-  const spell = { enabled, n: tick() };
+export function setTableSpell(mode: Spell | null): void {
+  const previous = tableSpell(useTableSpell.getState());
+  if (!seated() || mode === previous) return;
+  const spell = { enabled: !!mode, classic: mode === 'classic', n: tick() };
   useTableSpell.setState(spell);
   send({ k: 'omniscience', spell });
-  actions.logNote(enabled ? 'cast Omniscience for the whole table' : 'ended Omniscience for the table');
+  actions.logNote(mode ? `cast ${spellName(mode)} for the whole table` : `ended ${spellName(previous!)} for the table`);
 }
 
 export function setMode(mode: Mode): void {
@@ -743,7 +745,7 @@ function sumOf(m: Extract<Msg, { k: 'full' }>): number {
     ...m.cuts.map((c) => c.id),
     ...(Array.isArray(m.scorches) ? m.scorches : []).map((c) => `${c.id}/${c.n}`),
     `${m.mode}/${m.ts}/${m.dried}`,
-    m.spell?.n ? `spell/${m.spell.n}/${m.spell.enabled}` : '',
+    m.spell?.n ? `spell/${m.spell.n}/${m.spell.enabled}/${!!m.spell.classic}` : '',
   ].filter(Boolean).sort().join('|');
   let h = 2166136261;
   for (let i = 0; i < all.length; i++) h = Math.imul(h ^ all.charCodeAt(i), 16777619);
@@ -832,7 +834,7 @@ fxHooks.ready = (roomCode) => {
     props.clear();
     gone = new Set();
     room = roomCode;
-    useTableSpell.setState({ enabled: false, n: 0 });
+    useTableSpell.setState({ enabled: false, n: 0 }, true);
     facts.clear();
     dried = 0;
     waiting = null;

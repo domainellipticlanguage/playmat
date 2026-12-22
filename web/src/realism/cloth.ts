@@ -269,6 +269,19 @@ export class Cloth {
     return best;
   }
 
+  /** A thick spot of cheese stays where the paper touched the spill. */
+  smear(x: number, y: number): void {
+    const color = this.g.attributes.color;
+    for (let i = 0; i < color.count; i++) {
+      const d = Math.hypot(this.p[i * 3] - x, this.p[i * 3 + 1] - y, this.p[i * 3 + 2]);
+      const amount = 1 - THREE.MathUtils.smoothstep(d, 0.4, 0.95);
+      if (!amount) continue;
+      color.setY(i, color.getY(i) * (1 - 0.58 * amount));
+      color.setZ(i, color.getZ(i) * (1 - 0.93 * amount));
+    }
+    color.needsUpdate = true;
+  }
+
   /** The place on the sheet that's uppermost at a spot on the table. */
   under(x: number, y: number, maxHeight = Infinity): Pt | null {
     const { tris, on, p } = this;

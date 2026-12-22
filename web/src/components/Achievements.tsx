@@ -1,23 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { useGame } from '../store';
 import { pinGoal, shareHint, setTableSpell } from '../realism/sync';
-import { type Notice, useParty, union, useTableSpell, validSpell, available, feats, ids, itemName, prize, rewards, setCheat, useCheat, useEarned, useNotices } from '../achievements';
+import { type Notice, useParty, union, useTableSpell, tableSpell, spellName, parseSpell, available, feats, ids, itemName, prize, rewards, setCheat, useCheat, useEarned, useNotices } from '../achievements';
 import './achievements.css';
 
 function Spellbook() {
   const personal = useCheat();
-  const table = useTableSpell(s => s.enabled);
+  const table = useTableSpell(tableSpell);
   const seated = useGame(s => s.session?.seat != null);
   const [shared, setShared] = useState(false);
   const [failed, setFailed] = useState(false);
-  if (table) return <div className="feat-cheat" role="status">
-    <strong>Table Omniscience</strong> · All items and goals revealed. Progress paused for everyone.
-    {seated && <button className="small" onClick={() => setTableSpell(false)}>End for everyone</button>}
-  </div>;
-  if (personal) return <div className="feat-cheat">
-    <strong>Omniscience</strong> · All items and goals revealed. Progress paused in this tab.
-    {seated && <button className="small" onClick={() => setTableSpell(true)}>Share with table</button>}
-    <button className="small" onClick={() => setCheat(null)}>End cheat mode</button>
+  const spell = table ?? personal;
+  if (spell) return <div className="feat-cheat" role="status">
+    <strong>{table && 'Table '}{spellName(spell)}</strong> · {spell === 'classic' ? 'Original menu only.' : 'All items and goals revealed.'}
+    {' '}Progress paused {table ? 'for everyone' : 'in this tab'}.
+    {table ? seated && <button className="small" onClick={() => setTableSpell(null)}>End for everyone</button> : <>
+      {seated && <button className="small" onClick={() => setTableSpell(spell)}>Share with table</button>}
+      <button className="small" onClick={() => setCheat(null)}>End cheat mode</button>
+    </>}
   </div>;
   return <details className="feat-spell">
     <summary>Cast a spell</summary>
@@ -27,10 +27,10 @@ function Spellbook() {
     <form onSubmit={e => {
       e.preventDefault();
       const input = e.currentTarget.elements.namedItem('spell') as HTMLInputElement;
-      const valid = validSpell(input.value);
+      const valid = parseSpell(input.value);
       setFailed(!valid);
       if (valid) {
-        if (seated && shared) setTableSpell(true);
+        if (seated && shared) setTableSpell(valid);
         else setCheat(input.value);
         setShared(false);
       }
@@ -51,8 +51,9 @@ export function Achievements() {
   const earned = seated ? saved : [];
   const goals = union(earned, shared);
   const personal = useCheat();
-  const table = useTableSpell(s => s.enabled);
-  const cheat = personal || table;
+  const table = useTableSpell(tableSpell);
+  const spell = table ?? personal;
+  const cheat = spell === 'all';
   const notice = useNotices(q => q[0]);
   const [detail, setDetail] = useState<Notice | null>(null);
   const [bookOpen, setBookOpen] = useState(false);
@@ -62,7 +63,7 @@ export function Achievements() {
   const full = goals.length === ids.length;
   const [filter, setFilter] = useState('Ready');
   const [search, setSearch] = useState('');
-  const missing = (kind: string) => !available(kind, goals, cheat);
+  const missing = (kind: string) => !available(kind, goals, spell);
   const groups = {
     Ready: ids.filter(id => !goals.includes(id) && !feats[id].needs.some(missing)),
     Locked: ids.filter(id => !goals.includes(id) && feats[id].needs.some(missing)),
@@ -88,7 +89,7 @@ export function Achievements() {
       setBookOpen(true);
       book.current?.showModal();
     }}>
-      🏆 {table ? 'Table ∞' : cheat ? '∞' : goals.length + '/' + ids.length}
+      🏆 {spell === 'classic' ? 'Classic' : table ? 'Table ∞' : cheat ? '∞' : goals.length + '/' + ids.length}
       {pin && <span className="feat-focus"> ⚑ {feats[pin].name}</span>}
     </button>
     <dialog className="feat-book" ref={book} aria-labelledby="feat-title" onClose={() => setBookOpen(false)}
@@ -113,7 +114,7 @@ export function Achievements() {
         <input type="search" placeholder="Find a goal or item" aria-label="Find a goal or item" value={search}
           onChange={e => setSearch(e.target.value)} />
         {!search && filter === 'Shared' && <p>Other players brought these goals. Repeat one together to save it for everyone seated.</p>}
-        <div className="feat-list" key={filter + cheat}>
+        <div className="feat-list" key={filter + spell}>
           {visible.map(id => {
             const { name, hint, task, needs } = feats[id];
             const done = earned.includes(id);
@@ -132,14 +133,14 @@ export function Achievements() {
                 <p>{hint}</p>
                 <details><summary>Reveal goal</summary><p>{task}</p></details>
               </details>}
-              {prize(id) && <small>{done || sharedOnly || cheat ? 'Unlocked' : 'Unlocks'} · {prize(id)}</small>}
+              {prize(id) && <small>{spell === 'classic' ? 'Reward' : done || sharedOnly || cheat ? 'Unlocked' : 'Unlocks'} · {prize(id)}</small>}
               {seated && (!done || pin === id) && <button className="small feat-pin" aria-pressed={pin === id}
                 onClick={() => pinGoal(pin === id ? null : id)}>{pin === id ? 'Unpin' : 'Pin for table'}</button>}
             </article>;
           })}
           {!visible.length && <p>{search.trim() ? 'No matching achievements.' : 'No goals in this group.'}</p>}
         </div>
-        <footer>✦ {full ? 'Planeswalker · Pint of stout unlocked' : 'New discoveries save for everyone seated. Hints reveal for the table.'}</footer>
+        <footer>✦ {full ? `Planeswalker · ${itemName('honors')} unlocked` : 'New discoveries save for everyone seated. Hints reveal for the table.'}</footer>
       </section>
     </dialog>
     {detail && <AchievementDetail notice={detail} onClose={() => setDetail(null)} />}
@@ -161,7 +162,7 @@ export function Achievements() {
         {prize(notice.id) && <span>Table reward · {prize(notice.id)}</span>}
         {notice.complete && <>
           <b>✦ Planeswalker ✦</b>
-          All {ids.length} achievements · Pint of stout unlocked
+          All {ids.length} achievements · {itemName('honors')} unlocked
           {Array.from({ length: 36 }, (_, i) => <i aria-hidden key={i} style={{ left: (i * 37 % 100) + '%', animationDelay: (i % 9) * 0.16 + 's' }}>✦</i>)}
         </>}
         <small>View details ›</small>
@@ -186,7 +187,7 @@ function AchievementDetail({ notice, onClose }: { notice: Notice; onClose: () =>
       <strong>{mine ? 'You' : name} {notice.joined ? 'shared' : 'unlocked'} this achievement for the table</strong>
       <p>{goal.task}</p>
       {prize(id) && <div>Reward · {prize(id)}</div>}
-      {complete && <footer>✦ Planeswalker · All {ids.length} achievements · Pint of stout unlocked</footer>}
+      {complete && <footer>✦ Planeswalker · All {ids.length} achievements · {itemName('honors')} unlocked</footer>}
     </section>
   </dialog>;
 }

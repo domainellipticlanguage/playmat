@@ -1034,11 +1034,11 @@ describe('achievement announcements', () => {
     useGame.getState().applyStateEvent(published[0]);
     expect(useNotices.getState()).toEqual([{ id: 'pizza', name: 'Me', mine: true, complete: false }]);
     expect(available('wine')).toBe(true);
-    expect(available('stout')).toBe(false);
+    expect(available('honors')).toBe(false);
     ids.forEach(actions.unlock);
     expect(useNotices.getState().filter(n => n.complete)).toHaveLength(1);
     expect(available('fireball')).toBe(true);
-    expect(available('stout')).toBe(true);
+    expect(available('honors')).toBe(true);
     expect(available('ipa')).toBe(true);
     expect(useGame.getState().log.at(-1)?.text).toContain('completed every achievement');
   });

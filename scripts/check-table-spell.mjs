@@ -27,7 +27,7 @@ async function checkTable(page) {
   await page.getByText('Table Omniscience', { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(async () => {
     const { available, earn } = await import('/src/achievements.ts');
-    return [available('stout'), earn('pizza')];
+    return [available('honors'), earn('pizza')];
   }), [true, false]);
 }
 
@@ -73,9 +73,23 @@ try {
   await bob.getByText('End cheat mode').waitFor();
   for (const page of [alice, guest]) {
     await page.getByText('Cast a spell').waitFor();
-    assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('stout')), false);
+    assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), false);
   }
   await bob.getByText('End cheat mode').click();
+  await alice.getByText('Cast a spell').click();
+  await alice.getByLabel('Secret phrase').fill('Back to Basics');
+  await alice.getByRole('button', { name: 'Cast', exact: true }).click();
+  await alice.getByText('Share with table').click();
+  for (const page of [alice, bob, guest]) {
+    await page.getByText('Table Back to Basics', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(async () => {
+      const { available, earn } = await import('/src/achievements.ts');
+      return [available('rack'), available('knife'), available('wine'), available('queso'), earn('pizza')];
+    }), [true, true, false, false, false]);
+  }
+  await bob.getByText('End for everyone').click();
+  await alice.getByText('End cheat mode').click();
+  await bob.getByText('Cast a spell').waitFor();
   await perform(alice, 'chip');
   await guest.getByText('Shared 4').waitFor();
   assert.deepEqual(await saved(guest), []);

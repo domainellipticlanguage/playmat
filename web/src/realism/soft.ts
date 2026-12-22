@@ -388,7 +388,7 @@ export function jello(id: string, wear: number): Model {
 const CUP: [number, number][] = [[0, 0.03], [0.82, 0], [0.86, 0.04], [1.09, 1.42], [1.13, 1.45], [1.09, 1.48]];
 
 /** Pleated, the way little ones are. */
-function cupPaper(half: number): THREE.BufferGeometry {
+export function cupPaper(half: number): THREE.BufferGeometry {
   const pts: THREE.Vector2[] = [];
   for (let k = 1; k < CUP.length; k++) {
     const n = k === 3 ? 12 : 1;

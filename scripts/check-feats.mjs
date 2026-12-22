@@ -33,7 +33,7 @@ try {
   await page.getByText('Cast a spell').click();
   await page.getByLabel('Secret phrase').fill('I have no maximum hand size');
   await page.getByRole('button', { name: 'Cast', exact: true }).click();
-  assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('stout')), true);
+  assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), true);
   await page.getByText('End cheat mode').click();
   await page.keyboard.press('Escape');
 
@@ -128,6 +128,7 @@ try {
     const { place } = await import('/src/realism/sync.ts');
     const { useEarned } = await import('/src/achievements.ts');
     const engine = await Engine.create(document.body, document.createElement('canvas'));
+    const { JUMP, poseOf } = await import('/src/realism/cat.ts');
     place([{ id: 'cat', kind: 'cat', p: [12, -12, 1], q: [0, 0, 0, 1], wear: 0, fill: 0.5, v: [0, 0, 0] }]);
     const cat = engine.entities.get('cat');
     const spray = (mine, offset) => {
@@ -143,6 +144,22 @@ try {
     if (useEarned.getState().includes('washAway')) throw Error('Other player or missed spray counted');
     spray(true, 0);
     if (!useEarned.getState().includes('washAway')) throw Error('Direct spray missed');
+    engine.drops = []; // The synthetic hit has no continuing spray.
+    const run = id => {
+      let jumped = false;
+      for (let i = 0; i < 360; i++) {
+        const e = engine.entities.get(id);
+        if (!e) return jumped;
+        engine.step(1 / 120);
+        engine.settle(1 / 120, performance.now());
+        if (poseOf(e.rec.wear) === JUMP && e.shownP.z > 2.5 && (id !== 'cat' || e.shownP.x > 20)) jumped = true;
+      }
+      return false;
+    };
+    if (!run('cat')) throw Error('Sprayed cat did not jump off the far edge');
+    place([{ id: 'flipCat', kind: 'cat', p: [12, -12, 1.5], q: [0, 0, 0, 1], wear: 0, fill: 0.5, v: [0, 0, 0] }]);
+    engine.flip(true);
+    if (!run('flipCat')) throw Error('Cat failed to leap clear of flip');
     engine.dispose();
   });
   assert.match(await page.locator('.feat-toast').innerText(), /Wash Away/);
@@ -213,28 +230,61 @@ try {
     const { Engine } = await import('/src/realism/engine.ts');
     const { place, useRealism } = await import('/src/realism/sync.ts');
     const engine = await Engine.create(document.body, document.createElement('canvas'));
-    ids.filter(id => id !== 'fireball').forEach(earn);
+    ids.filter(id => id !== 'fireball' && id !== 'stout').forEach(earn);
     const drop = (kind, p, v) => place([{ id: kind, kind, p, v, fill: 1, wear: 0, q: [0, 0, 0, 1] }]);
+    if (!available('stout') || available('honors')) throw Error('Incorrect stein progression');
+    drop('stout', [20, -18, 3], [0, 0, 0]);
+    const { useUI } = window.__playmat;
+    engine.openMenu(engine.entities.get('stout'), 10, 10);
+    useUI.getState().ctxMenu.items.find(i => i.label === 'Take a sip').action();
+    useUI.getState().openCtxMenu(null);
+    if (available('honors')) throw Error('Premature stein');
     drop('solo', [10, -10, 2.46], [0, 0, 0]);
     drop('pong', [5, -10, 4.6], [10, 0, -55]);
     useRealism.setState({ fires: { pong: Date.now() } });
     if (available('fireball')) throw Error('Premature reward');
     for (let i = 0; i < 100; i++) engine.step(1 / 120);
-    if (!available('fireball') || !available('stout')) throw Error('Missing reward');
+    if (!available('fireball') || !available('honors')) throw Error('Missing reward');
+    drop('honors', [20, -10, 2.5], [0, 0, 0]);
+    const stein = engine.entities.get('honors');
+    if (!stein.model.vessel.cup || stein.rec.fill !== 1) throw Error('Missing prize vessel');
     drop('fireball', [15, -10, 2], [0, 0, 0]);
     const volume = engine.entities.get('fireball').model.vessel.volume;
     engine.dispose();
     return volume;
   });
   assert.equal(volume, 50000);
-  assert.match(await page.locator('.finale').innerText(), /Fireball Nips[\s\S]*Planeswalker/);
+  assert.match(await page.locator('.finale').innerText(), /Fireball Nips[\s\S]*Planeswalker[\s\S]*Maine Phase Honors Stein/);
   await page.locator('.finale').press('Enter');
-  assert.match(await page.locator('.feat-detail').innerText(), /Bounce a burning[\s\S]*Fireball Nips[\s\S]*Planeswalker/);
+  assert.match(await page.locator('.feat-detail').innerText(), /Bounce a burning[\s\S]*Fireball Nips[\s\S]*Planeswalker[\s\S]*Maine Phase Honors Stein/);
   await page.getByLabel('Close achievement details').click();
   await seat();
   await page.evaluate(async () => (await import('/src/achievements.ts')).announce('lotus', 'Alice', false, false));
   await page.locator('.feat-toast').click();
   assert.match(await page.locator('.feat-detail').innerText(), /Alice unlocked[\s\S]*Black Lotus/);
+  await seat();
+  await page.evaluate(async () => {
+    const { useRealism } = await import('/src/realism/sync.ts');
+    const card = (guid, x) => ({ guid, x, y: 1200, zone: 'battlefield', ownerId: 'P', controllerId: 'P',
+      tapped: false, faceDown: false, rotIndex: 0, counters: {}, order: 0 });
+    window.__playmat.useGame.setState({ cards: { edge: card('edge', -150), middle: card('middle', 1200) } });
+    useRealism.setState({ mode: 'on' });
+  });
+  await page.locator('.tcard.on-floor').waitFor({ state: 'attached' });
+  await page.evaluate(async () => {
+    const { flipWorld } = await import('/src/realism/flip.ts');
+    const host = document.querySelector('.battlefield-viewport');
+    const floor = host.querySelector('[data-guid="edge"]');
+    const middle = host.querySelector('[data-guid="middle"]');
+    const rect = el => JSON.stringify(el.getBoundingClientRect());
+    const before = [rect(floor), rect(middle)];
+    flipWorld(host);
+    for (const a of host.getAnimations({ subtree: true })) {
+      a.pause();
+      a.currentTime = 420;
+    }
+    if (rect(floor) !== before[0] || rect(middle) === before[1]) throw Error('Wrong cards moved in flip');
+  });
   assert.deepEqual(errors, []);
   console.log('Achievements, persistence, burning bank shot and final rewards passed.');
 } finally {

@@ -1,7 +1,7 @@
 /** What you can put on the table in realistic mode. Looks live in models.ts. */
 
 export type Shape = 'bottle' | 'nip' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'marshmallow' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
-  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'ashtray' | 'bud' | 'ground' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice';
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'ashtray' | 'bud' | 'ground' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice' | 'tortilla' | 'queso' | 'dollop';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -76,6 +76,7 @@ export const PROPS: Record<string, PropKind> = {
   can: { label: '🥫 Can of red ale', noun: 'a red ale', shape: 'can', liquid: 'red', brand: ['Shivan', 'RED ALE'], group: 'drink', proof: 0.25 },
   pils: { label: '🍺 Pint of pilsner', noun: 'a pint of pilsner', shape: 'pint', liquid: 'lager', group: 'drink', proof: 0.25 },
   stout: { label: '🍺 Pint of stout', noun: 'a pint of stout', shape: 'pint', liquid: 'stout', group: 'drink', proof: 0.25 },
+  honors: { label: '🏆 Maine Phase Honors Stein', noun: 'a Maine Phase Honors Stein', shape: 'stein', liquid: 'stout', group: 'drink', proof: 0.25 },
   stein: { label: '🍻 Stein', noun: 'an entire stein', shape: 'stein', liquid: 'ipa', group: 'drink', proof: 0.3 },
   rum: { label: '🥃 Tumbler of rum', noun: 'a tumbler of rum', shape: 'tumbler', liquid: 'rum', group: 'drink', proof: 0.5, burns: 30, spirit: 0.6 },
   gin: { label: '🍸 Bottle of gin', noun: 'a bottle of gin', shape: 'gin', liquid: 'gin', brand: ['Juniper Order', 'GIN'], glass: '#a9d3dc', group: 'drink', proof: 0.5, spirit: 0.75 },
@@ -94,6 +95,9 @@ export const PROPS: Record<string, PropKind> = {
   marshmallow: { label: '☁️ Marshmallow', noun: 'a marshmallow', shape: 'marshmallow', group: 'food', burns: 9 },
   pretzel: { label: '🥨 Pretzel', noun: 'a pretzel', shape: 'pretzel', group: 'food', burns: 14 },
   cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food', burns: 11 },
+  tortilla: { label: '🌽 Tortilla chip', noun: 'a tortilla chip', shape: 'tortilla', group: 'food', burns: 8 },
+  queso: { label: '🧀 Queso dip', noun: 'a cup of queso', shape: 'queso', group: 'food', burns: 12 },
+  dollop: { label: '🧀 Spilled queso', noun: 'a dollop of queso', shape: 'dollop', group: 'scrap' },
   chip: { label: '🥔 Potato chip', noun: 'a chip', shape: 'chip', group: 'food', burns: 7 },
   pizza: { label: '🍕 Slice of pizza', noun: 'a slice of pizza', shape: 'pizza', group: 'food', burns: 20 },
   fish: { label: '🐟 Swedish fish', noun: 'a Swedish fish', shape: 'fish', group: 'food', burns: 12 },

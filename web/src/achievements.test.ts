@@ -33,22 +33,27 @@ it('reaches every goal and menu item with no starting props', async () => {
   const { ids, available, feats, rewards } = await import('./achievements');
   const { PROPS } = await import('./realism/catalog');
   const menu = [...Object.keys(PROPS).filter(k => !['dice', 'scrap'].includes(PROPS[k].group)), 'rack'];
-  expect(menu.filter(k => available(k, [], false))).toEqual([]);
+  expect(menu.filter(k => available(k, [], null))).toEqual([]);
   expect(feats.floor.reward).toBe('cheeto');
   expect(feats.cheese.reward).toBe('water');
   expect(feats.dust.reward).toBe('napkin');
+  // Everything except the final prize must have a use in a goal.
+  const used = new Set(ids.flatMap(id => feats[id].needs));
+  expect(menu.filter(kind => !used.has(kind))).toEqual(['honors']);
+  expect(available('stout', ['toast'], null)).toBe(true);
+  expect(available('honors', ids.filter(id => id !== 'stout'), null)).toBe(false);
   expect(ids.filter(id => feats[id].reward)).toHaveLength(rewards.size);
   expect(feats.bowl.reward).toBe('bud');
   expect(feats.ash.reward).toBe('grinder');
   for (const item of rewards.keys()) expect(menu).toContain(item);
   let earned: typeof ids = [];
   for (;;) {
-    const next = ids.filter(id => !earned.includes(id) && feats[id].needs.every(k => available(k, earned, false)));
+    const next = ids.filter(id => !earned.includes(id) && feats[id].needs.every(k => available(k, earned, null)));
     if (!next.length) break;
     earned = [...earned, ...next];
   }
   expect(ids.filter(id => !earned.includes(id))).toEqual([]);
-  expect(menu.filter(k => !available(k, earned, false))).toEqual([]);
+  expect(menu.filter(k => !available(k, earned, null))).toEqual([]);
 });
 
 it('temporarily opens the entire menu without changing the save', async () => {
@@ -56,10 +61,10 @@ it('temporarily opens the entire menu without changing the save', async () => {
   const { available, setCheat, earn, useEarned } = await import('./achievements');
   earn('sip');
   expect(setCheat('no')).toBe(false);
-  expect(available('stout')).toBe(false);
+  expect(available('honors')).toBe(false);
   expect(setCheat('  I have NO maximum  hand size ')).toBe(true);
   expect(available('rack')).toBe(true);
-  expect(available('stout')).toBe(true);
+  expect(available('honors')).toBe(true);
   expect(earn('pizza')).toBe(false);
   setCheat(null);
   expect(useEarned.getState()).toEqual(['sip']);
@@ -75,11 +80,11 @@ it('celebrates a complete union once without saving borrowed goals or carrying t
   const initial = useParty.getState();
   joinParty('bob', others, initial, 'Bob');
   joinParty('bob', others, initial, 'Bob');
-  expect(available('stout')).toBe(true);
+  expect(available('honors')).toBe(true);
   expect(useNotices.getState().filter(n => n.complete)).toHaveLength(1);
   expect(useEarned.getState()).toEqual(['sip']);
   resetParty();
-  expect(available('stout')).toBe(false);
+  expect(available('honors')).toBe(false);
   expect(available('cola')).toBe(true);
   expect(available('chip')).toBe(false);
 });
@@ -101,4 +106,36 @@ it('allows demonstrations once per group, with no spectator or cheat credit', as
   discover('pretzel', 'Alice', false, false);
   expect(available('chip')).toBe(true);
   expect(useEarned.getState()).toEqual(['sip']);
+});
+
+it('can earn the entire original menu without unlocking any later items', async () => {
+  vi.resetModules();
+  const { originals, available, ids, feats, rewards } = await import('./achievements');
+  const earned: typeof ids = [];
+  for (const kind of originals) {
+    const id = rewards.get(kind)!;
+    expect(feats[id].needs.filter(item => !originals.has(item)), kind).toEqual([]);
+  }
+  for (;;) {
+    const next = ids.find(id => originals.has(feats[id].reward ?? '') && !earned.includes(id)
+      && feats[id].needs.every(k => available(k, earned, null)));
+    if (!next) break;
+    earned.push(next);
+  }
+  expect(earned).toHaveLength(33);
+  expect(new Set(earned.map(id => feats[id].reward))).toEqual(originals);
+});
+
+it('Back to Basics temporarily selects only the old menu without revealing or saving progress', async () => {
+  vi.resetModules();
+  const { available, earn, originals, setCheat, useEarned } = await import('./achievements');
+  const { PROPS } = await import('./realism/catalog');
+  earn('pizza');
+  expect(setCheat('  BACK to   basics ')).toBe(true);
+  expect(new Set([...Object.keys(PROPS), 'rack'].filter(k => available(k)))).toEqual(originals);
+  expect(earn('disarm')).toBe(false);
+  setCheat(null);
+  expect(useEarned.getState()).toEqual(['pizza']);
+  expect(available('wine')).toBe(true);
+  expect(available('knife')).toBe(false);
 });

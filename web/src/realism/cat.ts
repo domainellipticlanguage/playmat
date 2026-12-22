@@ -18,13 +18,14 @@ export const EAT = 4;
 export const PAW = 5;
 export const LEG_UP = 6;
 export const BACK = 7;
+export const JUMP = 8;
 export const poseOf = (wear: number): number => Math.round(wear * 8);
 export const wearOf = (pose: number): number => pose / 8;
 /** A cat's `fill` is its mood: 0 legless, 0.5 itself, 1 wired. */
 export const SOBER = 0.5;
 export const drunkOf = (fill: number): number => Math.max(0, 1 - fill * 2);
 export const wiredOf = (fill: number): number => Math.max(0, fill * 2 - 1);
-export const washing = (pose: number): boolean => pose >= PAW;
+export const washing = (pose: number): boolean => pose >= PAW && pose <= BACK;
 /** From its middle to its mouth, with its head down. */
 export const REACH = 2.1;
 
@@ -43,7 +44,7 @@ const COATS = [
 export interface CatRig {
   sprayHit(from: THREE.Vector3, to: THREE.Vector3): boolean;
   /** Move the body to suit. Speeds in units/s. */
-  update(dt: number, s: { speed: number; pose: number; held: boolean; content: boolean; drunk: number; wired: number }): void;
+  update(dt: number, s: { speed: number; rise?: number; pose: number; held: boolean; content: boolean; drunk: number; wired: number }): void;
 }
 
 export function buildCat(id: string): Model {
@@ -188,6 +189,7 @@ export function buildCat(id: string): Model {
   let back = 0;
   let dangle = 0;
   let stride = 0;
+  let airborne = 0;
   let wag = seed % 7;
   let swipe = 0;
   // Follow the animated back and head, including when the cat lies down.
@@ -210,9 +212,12 @@ export function buildCat(id: string): Model {
       }
       return false;
     },
-    update(dt, { speed, pose, held, content, drunk, wired }) {
+    update(dt, { speed, rise = 0, pose, held, content, drunk, wired }) {
       current = false;
-      const ease = 1 - Math.exp(-dt * 7);
+      const jumping = !held && pose === JUMP;
+      const ease = 1 - Math.exp(-dt * (jumping ? 24 : 7));
+      airborne += ((jumping ? 1 : 0) - airborne) * ease;
+      const climb = THREE.MathUtils.clamp(rise / 22, -1, 1);
       sit += ((!held && (pose === SIT || pose === BAT || washing(pose)) ? 1 : 0) - sit) * ease;
       loaf += ((!held && pose === LOAF ? 1 : 0) - loaf) * ease;
       bat += ((!held && pose === BAT ? 1 : 0) - bat) * ease;
@@ -226,7 +231,7 @@ export function buildCat(id: string): Model {
       wag += dt * (held ? 9 : 2.2 + wired * 9);
       swipe += dt * 9;
 
-      const pitch = sit * 0.78 - eat * 0.22 - legUp * 0.4 - back * 0.2;
+      const pitch = airborne * climb * 0.24 + sit * 0.78 - eat * 0.22 - legUp * 0.4 - back * 0.2;
       // Long strokes; and now and then the wet paw goes over an ear.
       const lick = Math.sin(chew * 0.62);
       const wipe = paw * THREE.MathUtils.smoothstep(Math.sin(chew * 0.11), 0.1, 0.5);
@@ -247,7 +252,7 @@ export function buildCat(id: string): Model {
       closed.visible = content || washing(pose) || (pose === LOAF && drunk > 0.6);
 
       gaze.visible = !closed.visible;
-      const swing = Math.min(1, speed / 3) * 0.6;
+      const swing = Math.min(1, speed / 3) * 0.6 * (1 - airborne);
       front.forEach((g, i) => {
         const up = i === 1 ? bat : 0;
         // Straight down whatever the body's doing, and long enough to reach.
@@ -257,6 +262,9 @@ export function buildCat(id: string): Model {
         g.scale.z = THREE.MathUtils.lerp(g.scale.z, 0.5 + wipe * 0.28, wash);
         g.rotation.y = pitch + Math.sin(stride + i * Math.PI) * swing * (1 - dangle) - up * (1.25 + Math.sin(swipe) * 0.5) - dangle * 0.35
           - wash * (pitch + 1.25 + lick * 0.1 + wipe * (0.55 + Math.sin(chew * 0.5) * 0.25));
+        // Reach forward, then lower the forepaws to meet the floor.
+        g.scale.z = THREE.MathUtils.lerp(g.scale.z, 0.92, airborne);
+        g.rotation.y -= airborne * (0.88 + 0.45 * climb);
         g.rotation.x = wash * wipe * 0.25;
       });
       hind.forEach((g, i) => {
@@ -267,6 +275,8 @@ export function buildCat(id: string): Model {
         const high = i === 1 ? legUp : 0;
         g.scale.z = THREE.MathUtils.lerp(g.scale.z, 1, high);
         g.rotation.y -= high * (1.75 + lick * 0.05);
+        g.scale.z = THREE.MathUtils.lerp(g.scale.z, 0.82 + 0.16 * climb, airborne);
+        g.rotation.y += airborne * (0.98 + 0.32 * climb);
         g.rotation.x = high * 0.45;
       });
       const curl = sit * 0.28 + loaf * 0.36;
@@ -274,7 +284,7 @@ export function buildCat(id: string): Model {
       orientation.identity();
       for (let i = 0; i < rings; i++) {
         if (i < 9) {
-          const pitch = (1 - Math.max(sit, loaf)) * (!i ? 0.55 : i < 5 ? 0.16 : -0.22);
+          const pitch = (1 - Math.max(sit, loaf, airborne)) * (!i ? 0.55 : i < 5 ? 0.16 : -0.22);
           const yaw = curl + Math.sin(wag - i * 0.45) * (i > 4 ? 0.16 : 0.06);
           orientation.multiply(turn.setFromEuler(angles.set(0, pitch, yaw)));
         }

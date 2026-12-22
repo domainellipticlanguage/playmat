@@ -21,6 +21,11 @@ export const feats = {
   refill: goal('Second Sunrise', 'Empty the well and draw again.', 'Refill an empty water glass with ice.', ['water'], 'lime'),
   chip: goal('Crumbling Vestige', 'One crisp is never enough.', 'Eat a potato chip.', ['chip'], 'pizza'),
   cola: goal('Mox Opal', 'A zero-cost soft drink.', 'Take a sip of Mox Cola.', ['cola'], 'orange'),
+  corn: goal('Crack Open', 'Listen for the crunch of a golden triangle.', 'Eat a tortilla chip.', ['tortilla'], 'queso'),
+  dip: goal('Lava Spike', 'Point the golden triangle at the molten core.', 'Dip a tortilla chip in queso.', ['tortilla', 'queso']),
+  doubleCheese: goal('Double Major', 'Add cheese to cheese.', 'Dip a Cheeto in queso.', ['cheeto', 'queso']),
+  fondue: goal('Molten Birth', 'A little lava escapes its paper volcano.', 'Tip a cup of queso until a dollop spills out.', ['queso']),
+  wipeDip: goal('Cleanse', 'A paper solution to a molten mess.', 'Wipe up spilled queso with a napkin.', ['queso', 'napkin']),
   slice: goal('First Strike', 'Start at the point.', 'Take the first bite of a fresh pizza slice.', ['pizza'], 'knife'),
   pizza: goal('Devour 5', 'The last three bites are all bread.', 'Take bites from a pizza slice until only the crust remains.', ['pizza'], 'wine'),
   crust: goal('Leave No Trace', 'Three bites past the cheese.', 'Finish the pizza crust one bite at a time.', ['pizza']),
@@ -35,7 +40,8 @@ export const feats = {
   citrus: goal('Citrus Conclave', 'Three colors of bubbles.', 'Have orange soda, lemon-lime and ginger ale on the table together.', ['orange', 'lime', 'rootbeer'], 'energy'),
   flight: goal('Collected Company', 'Two lagers and a handle.', 'Put a lager bottle, a pint of pilsner and a stein on the table together.', ['lager', 'pils', 'stein'], 'ipa'),
   cellar: goal('Vintage', 'A red, a green bottle and a botanical spirit.', 'Set out wine, IPA and gin together.', ['wine', 'ipa', 'gin'], 'can'),
-  toast: goal('Raise the Alarm', 'Red ale meets red plastic.', 'Pour red ale into a Solo cup.', ['can', 'solo']),
+  toast: goal('Raise the Alarm', 'Red ale meets red plastic.', 'Pour red ale into a Solo cup.', ['can', 'solo'], 'stout'),
+  stout: goal('Dark Ritual', 'Three black mana in a single pint.', 'Take a sip of stout.', ['stout']),
   cinnamon: goal('X Marks the Spot', 'Read the fine print on your prize.', 'Take a sip of Fireball.', ['fireball']),
   // Companions and games
   bounce: goal('Rebound', 'Give that little white sphere some air.', 'Use Bounce it on a ping pong ball.', ['pong'], 'cat'),
@@ -52,6 +58,7 @@ export const feats = {
   recovery: goal('Nine Lives', 'An Amped Raptor can undo a tipsy mistake.', 'Have a drunk cat recover by lapping energy drink.', ['cat', 'energy', 'solo']),
   flip: goal('Cataclysm', 'Upend the world in feline company.', 'Flip the table with a cat on it.', ['cat']),
   // Knife work
+  disarm: goal('Disarm', 'Even a Swiss Army needs to lay down its arms.', 'Fold the blade of the Swiss Army knife.', ['knife']),
   snip: goal('Paper Cut', 'A clean pass from edge to edge.', 'Cut a napkin in two with the Swiss Army knife.', ['knife', 'napkin'], 'marshmallow'),
   worm: goal('Wurmcoil Engine', 'One Wurm dies. Two take its place.', 'Cut a gummy worm in two.', ['knife', 'worm'], 'jelloshot'),
   swell: goal('Ginormous Growth', 'The Juniper Order gives target Wurm +3/+3.', 'Fully swell a gummy worm in a cup or spill. At least half of what it absorbs must be gin.', ['worm', 'gin']),
@@ -85,7 +92,7 @@ export const feats = {
   // Table magic
   wet: goal('Waterlogged Grove', 'Sleeves can only do so much.', 'Soak a battlefield card in a spill.', ['water']),
   marum: goal('Marum, Spill of the Wild', 'This Elemental takes its +1/+1 counters on the rocks.', 'Spill rum on a face-up Marath, Will of the Wild.', ['rum']),
-  clean: goal('Restoration Angel', 'A sleeve deserves a second chance.', 'Wipe a wet or dusty card clean with a napkin.', ['napkin', 'water']),
+  clean: goal('Restoration Angel', 'A sleeve deserves a second chance.', 'Wipe a wet or dusty card clean with a napkin.', ['napkin', 'water'], 'tortilla'),
   parch: goal('Desert Twister', 'Dry a wet sleeve with heat.', 'Hold a lighter to a water-soaked card until it dries.', ['water', 'lighter']),
   burn: goal('Incinerate', 'The battlefield is flammable.', 'Set a battlefield card on fire with the lighter.', ['lighter']),
   natural: goal('Critical Hit', 'The highest face of the largest die.', 'Roll a natural 20 with a physical d20.', []),
@@ -119,20 +126,43 @@ if (typeof window !== 'undefined') window.addEventListener('storage', e => {
   if (e.key === key) useEarned.setState(read(), true);
 });
 
-// The override is local to this tab and never writes to the earned list.
+// The actual menu at ec8c5e8, including the rack but excluding shelved
+// drinks. Keep this explicit so adding a prop never changes the old menu.
+export const originals = new Set([
+  'lager', 'stein', 'rum', 'gin', 'everclear', 'solo', 'cola', 'orange', 'lime',
+  'energy', 'rootbeer', 'clubsoda', 'water', 'marshmallow', 'pretzel', 'cheeto',
+  'chip', 'pizza', 'fish', 'worm', 'jelloshot', 'joint', 'bong', 'bowl', 'lighter',
+  'grinder', 'bud', 'ashtray', 'cat', 'knife', 'pong', 'napkin', 'rack',
+]);
+
+export type Spell = 'classic' | 'all';
+export const spellName = (spell: Spell) => spell === 'classic' ? 'Back to Basics' : 'Omniscience';
+export function parseSpell(phrase: string): Spell | null {
+  switch (phrase.trim().toLowerCase().replace(/\s+/g, ' ')) {
+    case 'i have no maximum hand size': return 'all';
+    case 'back to basics': return 'classic';
+    default: return null;
+  }
+}
+
 const cheatKey = 'playmat.omniscience';
-export const useCheat = create<boolean>(() => {
-  try { return sessionStorage.getItem(cheatKey) === 'on'; } catch { return false; }
+export const useCheat = create<Spell | null>(() => {
+  try {
+    const saved = sessionStorage.getItem(cheatKey);
+    return saved === 'on' ? 'all' : saved === 'classic' ? 'classic' : null;
+  } catch { return null; }
 });
-export const useTableSpell = create(() => ({ enabled: false, n: 0 }));
-const omniscient = () => useCheat.getState() || useTableSpell.getState().enabled;
-export const validSpell = (phrase: string) =>
-  phrase.trim().toLowerCase().replace(/\s+/g, ' ') === 'i have no maximum hand size';
+export const useTableSpell = create<{ enabled: boolean; classic?: boolean; n: number }>(() => ({ enabled: false, n: 0 }));
+export function tableSpell(state: ReturnType<typeof useTableSpell.getState>): Spell | null {
+  return state.enabled ? state.classic ? 'classic' : 'all' : null;
+}
+const activeSpell = () => tableSpell(useTableSpell.getState()) ?? useCheat.getState();
 
 export function setCheat(phrase: string | null): boolean {
-  if (phrase !== null && !validSpell(phrase)) return false;
-  useCheat.setState(phrase !== null, true);
-  try { sessionStorage.setItem(cheatKey, phrase === null ? 'off' : 'on'); } catch { /* Session only. */ }
+  const spell = phrase === null ? null : parseSpell(phrase);
+  if (phrase !== null && !spell) return false;
+  useCheat.setState(spell, true);
+  try { sessionStorage.setItem(cheatKey, spell === 'all' ? 'on' : spell ?? 'off'); } catch { /* Session only. */ }
   return true;
 }
 
@@ -181,7 +211,7 @@ export function joinParty(player: string, personal: Feat[], party: Party, name: 
 // A veteran can demonstrate a goal for someone who hasn't saved it yet.
 // Continuous physics contacts must stop producing notices once everyone has it.
 export function canDiscover(id: Feat): boolean {
-  if (omniscient()) return false;
+  if (activeSpell()) return false;
   if (!useEarned.getState().includes(id)) return true;
   for (const peer of peers.values()) {
     if (!peer.saved.has(id) && Date.now() - peer.seen < 25_000) return true;
@@ -199,15 +229,16 @@ export function discover(id: string, name: string, mine: boolean, seated: boolea
   announce(id, name, !before.includes(id) && before.length === ids.length - 1, mine);
 }
 
-export function available(kind: string, earned = tableGoals(), cheat = omniscient()): boolean {
-  if (cheat) return true;
-  if (kind === 'stout') return earned.length === ids.length;
+export function available(kind: string, earned = tableGoals(), spell: Spell | null = activeSpell()): boolean {
+  if (spell === 'classic') return originals.has(kind);
+  if (spell === 'all') return true;
+  if (kind === 'honors') return earned.length === ids.length;
   const need = rewards.get(kind);
   return !!need && earned.includes(need);
 }
 
 export function earn(id: Feat): boolean {
-  if (omniscient() || useEarned.getState().includes(id)) return false;
+  if (activeSpell() || useEarned.getState().includes(id)) return false;
   const earned = [...new Set([...useEarned.getState(), ...read(), id])];
   useEarned.setState(earned, true);
   try { localStorage.setItem(key, JSON.stringify(earned)); } catch { /* Keep this session's progress. */ }

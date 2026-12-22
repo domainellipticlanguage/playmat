@@ -10,8 +10,8 @@ import { TableCard } from './TableCard';
 import { MARKERS, TableDie, askBallot, dieMenuItems, voteMenuItem } from './TableDie';
 import { paletteColor } from '../colors';
 import { playmatImageUrl } from '../cards';
-import { useRealism } from '../realism/sync';
-import { CarvedTable, RealismLayer, TableRings, TableScorches } from '../realism/RealismLayer';
+import { onFloor, useRealism } from '../realism/sync';
+import { CarvedTable, RealismLayer, useRunning, TableRings, TableScorches } from '../realism/RealismLayer';
 import { putHereItems } from '../realism/menu';
 import { throwCards } from '../realism/throw';
 import { cropAspect, cropBackground, parseArtCrop } from '../art';
@@ -852,7 +852,14 @@ export function Battlefield() {
   // mid-drag. Only local drags — a peer's drag ghost stays in the world.
   // Nor one that's on fire: the flames are drawn over the world, not over this.
   const isLifted = (c: CardState) => !!dragPositions[c.guid] && !fires[c.guid];
-  const lifted = battlefieldCards.filter(isLifted);
+  // The floor follows the camera but stays out of the table flip animation.
+  const realistic = useRunning();
+  const lifted: CardState[] = [], tabletop: CardState[] = [], floor: CardState[] = [];
+  for (const card of battlefieldCards) {
+    if (isLifted(card)) lifted.push(card);
+    else if (realistic && onFloor(card)) floor.push(card);
+    else tabletop.push(card);
+  }
 
   return (
     <div
@@ -928,7 +935,7 @@ export function Battlefield() {
         <TableScorches />
         <CarvedTable />
         <TableRings />
-        {battlefieldCards.filter((c) => !isLifted(c)).map(renderCard)}
+        {tabletop.map(renderCard)}
         {Object.entries(cursors).map(([pid, cur]) => (
           <div
             key={pid}
@@ -940,6 +947,9 @@ export function Battlefield() {
           </div>
         ))}
       </div>
+      {floor.length > 0 && <div className="world floor-cards" style={{ transform: worldTransform }}>
+        {floor.map(renderCard)}
+      </div>}
       <RealismLayer viewport={viewportRef} view={view} />
       {marquee && (
         <div

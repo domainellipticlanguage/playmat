@@ -9,6 +9,7 @@ import { napkin, type Cloth } from './cloth';
 import { Marshmallow, fish, jello, jelloshot, papercup, worm, type Jiggle, type Worm } from './soft';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildCat, type CatRig } from './cat';
+import { Dip, dollop, queso, tortilla, type Queso } from './queso';
 import { LIQUIDS, PROPS, type Shape } from './catalog';
 
 /** [radius, height above the base] */
@@ -52,6 +53,8 @@ export interface Model {
   ball?: number;
   bounce: number;
   friction: number;
+  queso?: Queso;
+  dip?: Dip;
   vessel?: Vessel;
   nozzle?: THREE.Vector3;
   liquid?: THREE.ShaderMaterial;
@@ -489,7 +492,7 @@ const CUPS: Partial<Record<Shape, Profile>> = {
 };
 
 /** A glass isn't a lump: walls, in staves like a barrel's, and a solid base. */
-function hollow(out: Profile, cup: Profile, half: number): Float32Array[] {
+export function hollow(out: Profile, cup: Profile, half: number): Float32Array[] {
   const outer = (z: number): number => {
     const rim = out.filter(([r]) => r > 0.3);
     for (let i = 1; i < rim.length; i++) {
@@ -619,9 +622,105 @@ function siphon(object: THREE.Group, half: number): THREE.Vector3 {
   return tip;
 }
 
+// The ceramic prize shares the glass stein's interior so it can still catch
+// ice, pour, and take a ping pong ball. Only the outside is thrown differently.
+const stoneware: Profile = [
+  [0, 0.06], [1.55, 0], [1.72, 0.03], [1.79, 0.1], [1.79, 0.18], [1.73, 0.26],
+  [1.7, 0.34], [1.71, 0.5], [1.59, 4.31], [1.57, 4.48], [1.61, 4.6],
+  [1.66, 4.7], [1.65, 4.79], [1.58, 4.85], [1.5, 4.85], [1.46, 4.8],
+];
+
+function honorsStein(object: THREE.Group, half: number) {
+  const glaze = canvasTexture(512, 512, g => {
+    g.fillStyle = '#124453';
+    g.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 16000; i++) {
+      const x = i * 173.231 % 512, y = Math.abs(Math.sin(i * 12.31) * 35841) % 512;
+      const size = i < 700 ? 5 : i < 3200 ? 2 : 0.9;
+      g.fillStyle = i % 3 ? '#04183038' : '#77c2b642';
+      g.beginPath();
+      g.ellipse(x, y, size, size * (i % 5 + 1) / 3, i, 0, 2 * Math.PI);
+      g.fill();
+    }
+  });
+  const teal = solid('#ffffff', 0.22, { map: glaze, envMapIntensity: 0.56 });
+  const lip = solid('#654732', 0.25);
+  const body = lathe([...stoneware, [1.47, 0.43], [0, 0.43]], half, 80);
+  object.add(mesh(body, teal));
+  for (const [r, z] of [[1.573, 4.83], [1.762, 0.08]]) {
+    object.add(mesh(new THREE.TorusGeometry(r, 0.035, 10, 80).translate(0, 0, z - half), lip));
+  }
+  const handle = new THREE.CatmullRomCurve3([
+    [1.68, 4.02], [2.19, 4.29], [2.71, 4.13], [2.86, 3.56],
+    [2.67, 2.83], [2.22, 1.86], [1.87, 1.02], [1.73, 0.69],
+  ].map(([x, z]) => new THREE.Vector3(x, 0, z - half)));
+  object.add(mesh(new THREE.TubeGeometry(handle, 54, 0.19, 16), teal));
+  for (const [x, z] of [[1.68, 4], [1.76, 0.7]]) {
+    object.add(mesh(new THREE.SphereGeometry(0.26, 20, 14).scale(0.74, 1.18, 1.28).translate(x, 0, z - half), teal));
+  }
+
+  const plaque = canvasTexture(512, 640, g => {
+    const clay = g.createLinearGradient(0, 0, 512, 640);
+    clay.addColorStop(0, '#edbd81');
+    clay.addColorStop(0.5, '#be7f48');
+    clay.addColorStop(1, '#f5c383');
+    g.fillStyle = clay;
+    g.fillRect(0, 0, 512, 640);
+    for (let i = 0; i < 35000; i++) {
+      g.fillStyle = i % 2 ? '#56270e23' : '#fff5be31';
+      g.fillRect((i * 67.58) % 512, (i * i * 0.7143) % 640, 2, 2);
+    }
+    const ink = '#4e2919';
+    g.strokeStyle = g.fillStyle = ink;
+    g.shadowColor = '#ffdfa1';
+    g.shadowOffsetY = 3;
+    g.lineWidth = 9;
+    g.strokeRect(16, 16, 480, 608);
+    g.lineWidth = 3;
+    g.strokeRect(29, 29, 454, 582);
+    g.textAlign = 'center';
+    const type = (s: string, size: number, y: number) => {
+      g.font = 'bold ' + size + 'px Georgia, serif';
+      g.fillText(s, 256, y, 422);
+    };
+    type('THE UNIVERSITY OF', 36, 86);
+    type('MAINE', 119, 190);
+    type('P H A S E', 56, 251);
+    type('✦  Honors  ✦', 55, 322);
+    // Gilt pages and a dark, debossed spine.
+    for (const side of [-1, 1]) {
+      g.save();
+      g.translate(256, 0);
+      g.scale(side, 1);
+      g.fill(new Path2D('M0 485 Q62 454 148 477 L148 364 L126 364 L126 347 Q60 330 0 357 Z'));
+      g.fillStyle = '#ffdb93';
+      g.fill(new Path2D('M6 456 Q67 425 118 445 L118 356 Q66 339 6 366 Z'));
+      g.strokeStyle = '#976038';
+      for (let y = 378; y <= 434; y += 14) {
+        g.beginPath();
+        g.moveTo(19, y);
+        g.quadraticCurveTo(65, y - 19, 105, y - 11);
+        g.stroke();
+      }
+      g.restore();
+    }
+    type('—  ∞  —', 71, 545);
+    type('PLANESWALKER', 37, 592);
+  });
+  // A raised clay tablet curved to match the taper, on both faces.
+  for (const angle of [0, Math.PI]) {
+    const panel = (r: number, height: number, arc: number) => new THREE.CylinderGeometry(
+      r, r + 0.11, height, 48, 1, true, angle - arc / 2, arc
+    ).rotateX(Math.PI / 2);
+    object.add(mesh(panel(1.635, 3.68, 1.69), lip));
+    object.add(mesh(panel(1.65, 3.58, 1.63), solid('#ffffff', 0.62, { map: plaque, emissiveMap: plaque, emissive: '#ffffff', emissiveIntensity: 0.16 })));
+  }
+}
+
 function vessel(shape: keyof typeof PROFILES, kind: string): Model {
   const spec = PROPS[kind];
-  const { out, hulls, inner } = PROFILES[shape];
+  const { hulls, inner } = PROFILES[shape];
+  const out = kind === 'honors' ? stoneware : PROFILES[shape].out;
   const h = shape === 'spritzer' ? 7.3 : Math.max(...out.map((p) => p[1]));
   const half = h / 2;
   const object = new THREE.Group();
@@ -654,6 +753,8 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     object.add(mesh(lathe(out, half), solid('#8d9195', 0.55, { metalness: 0.75, envMapIntensity: 0.45 })));
     object.add(mesh(new THREE.CylinderGeometry(1.262, 1.262, 3.9, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.33 - half), solid('#ffffff', 0.35, { map: art, metalness: 0.35 })));
     object.add(mesh(new THREE.CircleGeometry(0.948, 40).translate(0, 0, 4.615 - half), solid('#ffffff', 0.37, { map: canLid(), metalness: 0.42 }), false));
+  } else if (kind === 'honors') {
+    honorsStein(object, half);
   } else if (shape === 'solo') {
     const inside: Profile = [[0, 0.17], ...inner.slice(1, -1).map(([r, z]): [number, number] => [r + 0.03, z])];
     object.add(mesh(lathe([[1.59, 4.8], [1.63, 4.9], [1.74, 4.91], [1.77, 4.84]], half, 48), solid('#fffbf0', 0.28, { side: THREE.DoubleSide })));
@@ -1813,7 +1914,7 @@ function ground(): Model {
   return { object, half: 0.17, radius: 0.7, hulls: [boxHull(0.5, 0.45, 0.17)], density: 0.1, bounce: 0, friction: 1 };
 }
 
-const FOOD: Partial<Record<Shape, () => Model>> = { marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, pong, fish, grinder, ashtray, bud, ground };
+const FOOD: Partial<Record<Shape, () => Model>> = { tortilla, queso, dollop, marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, pong, fish, grinder, ashtray, bud, ground };
 
 /** `id`: which cat. */
 export function buildModel(kind: string, id = '', wear = 0): Model {
@@ -1826,7 +1927,12 @@ export function buildModel(kind: string, id = '', wear = 0): Model {
   if (shape === 'jelloshot') return jelloshot(id);
   if (shape === 'papercup') return papercup(id);
   if (shape === 'cat') return buildCat(id);
-  return FOOD[shape]?.() ?? vessel(shape as keyof typeof PROFILES, kind);
+  const model = FOOD[shape]?.() ?? vessel(shape as keyof typeof PROFILES, kind);
+  if (['tortilla', 'chip', 'pretzel', 'cheeto'].includes(shape)) {
+    model.dip = new Dip(model.object, kind);
+    model.dip.coating.visible = wear > 0;
+  }
+  return model;
 }
 
 export function disposeModel(m: Model): void {

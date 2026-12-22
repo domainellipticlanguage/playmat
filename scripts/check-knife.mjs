@@ -12,6 +12,7 @@ try {
   const result = await page.evaluate(async () => {
     const { useGame, useUI } = window.__playmat;
     useGame.setState({ session: { seat: 0, playerId: 'P', name: 'Test', roomCode: 'TEST' } });
+    const { useEarned } = await import('/src/achievements.ts');
     const { Engine } = await import('/src/realism/engine.ts');
     const { place, removeProps, useRealism, props } = await import('/src/realism/sync.ts');
     const canvas = document.createElement('canvas');
@@ -68,7 +69,9 @@ try {
     const fits = inner.mount.x - inner.model.half > 0.36
       && Math.abs(outer.mount.x - inner.mount.x - inner.model.half - outer.model.half) < 1e-6
       && outer.mount.x < knife.model.tip.x;
+    if (useEarned.getState().includes('disarm')) throw Error('Premature Disarm');
     menu('Fold Blade');
+    if (!useEarned.getState().includes('disarm')) throw Error('Missing Disarm');
     const released = sweets.every(e => !props.get(e.rec.id)?.skewer && e.body.isEnabled());
     removeProps(['one', 'two']);
     run(16);
