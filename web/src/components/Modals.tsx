@@ -1567,7 +1567,7 @@ function PrefsModal({ onClose }: { onClose: () => void }) {
           checked={prefs.hideRealism}
           onChange={(e) => setPrefs({ hideRealism: e.target.checked })}
         />
-        Hide realistic mode for me (beer, snacks and spills stay for everyone else)
+        Hide realism mode for me (beer, snacks and spills stay for everyone else)
       </label>
       <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         Cursor/drag broadcast rate: {prefs.cursorRate}/s

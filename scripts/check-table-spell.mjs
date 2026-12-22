@@ -19,6 +19,8 @@ async function join(name, code, spectator = false, saved = []) {
     window.__playmat.useUI.getState().openModal({ kind: 'none' });
     return session.roomCode;
   }, { name, code, spectator, saved });
+  assert.equal(await trophy(page).count(), 0);
+  await page.evaluate(async () => (await import('/src/realism/sync.ts')).useRealism.setState({ mode: 'on' }));
   await trophy(page).click();
   return { page, room };
 }
@@ -94,10 +96,21 @@ try {
   await guest.getByText('Shared 4').waitFor();
   assert.deepEqual(await saved(guest), []);
   await bob.getByText('Earned 4').waitFor();
+  // Starting over sticks, though Bob's browser remembers what Alice had.
+  await alice.getByText('Reset achievements', { exact: true }).click();
+  if (process.env.FEAT_SCREENSHOT) await alice.screenshot({ path: process.env.FEAT_SCREENSHOT });
+  await alice.getByText('Erase my achievements').click();
+  await alice.getByText('Earned 0').waitFor();
+  await alice.getByText('Shared 4').waitFor();
+  assert.deepEqual(await saved(alice), []);
+  assert.deepEqual(await saved(bob), ['cheese', 'chip', 'pretzel', 'spill']);
+  await perform(alice, 'chip');
+  await alice.getByText('Earned 1').waitFor();
+  await alice.getByText('Shared 3').waitFor();
   await bob.close();
-  await alice.getByText('Shared 1', { exact: true }).waitFor();
-  assert.deepEqual(await saved(alice), ['cheese', 'chip', 'spill']);
-  console.log('Table union, hint, pin, replay, permanent credit, spectator and spells passed.');
+  await alice.getByText('Shared 3', { exact: true }).waitFor();
+  assert.deepEqual(await saved(alice), ['chip']);
+  console.log('Table union, hint, pin, replay, reset, permanent credit, spectator and spells passed.');
 } finally {
   await browser.close();
 }

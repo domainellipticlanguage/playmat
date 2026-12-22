@@ -1,5 +1,5 @@
 /**
- * Realistic mode's noises, synthesized (but for the cats). Each client makes
+ * Realism mode's noises, synthesized (but for the cats). Each client makes
  * its own from what it sees happen, so nothing about them is sent.
  *
  * Struck things ring at a few fixed, inharmonic pitches that die away at their

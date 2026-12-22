@@ -15,6 +15,16 @@ try {
     await page.evaluate(() => window.__playmat.useGame.setState({
       session: { seat: 0, playerId: 'P', name: 'Test', roomCode: 'TEST' },
     }));
+    // The trophy comes and goes with realism mode. Let the table's own engine
+    // load first, so that the ones made below take over from it.
+    const trophy = page.getByRole('button', { name: 'Achievements' });
+    assert.equal(await trophy.count(), 0);
+    await page.evaluate(async () => {
+      const { useRealism, engineHooks } = await import('/src/realism/sync.ts');
+      useRealism.setState({ mode: 'on' });
+      while (!engineHooks.props) await new Promise(r => setTimeout(r, 20));
+    });
+    await trophy.waitFor();
   }
 
   await seat();
@@ -63,7 +73,6 @@ try {
     useRealism.setState({ mode: 'on' });
     useUI.getState().setDragging('test');
     useUI.getState().setDragging(null);
-    useRealism.setState({ mode: 'off' });
     if (!available('napkin') || !useRealism.getState().stains.test?.dust) throw Error('Missing dust');
     useGame.setState({ cards: {} });
     engine.dispose();
@@ -73,7 +82,7 @@ try {
   const detail = page.getByRole('dialog', { name: 'Falling Star' });
   assert.match(await detail.innerText(), /You unlocked[\s\S]*Throw or drop[\s\S]*Cheeto/);
   await page.keyboard.press('Escape');
-  await page.locator('.feat-toast').filter({ hasText: 'Orange Is a Color' }).waitFor();
+  await page.locator('.feat-toast').filter({ hasText: 'Cheatyface' }).waitFor();
   await seat();
   const total = await page.evaluate(async () => (await import('/src/achievements.ts')).ids.length);
   assert.ok((await trophy.innerText()).includes('3/' + total));

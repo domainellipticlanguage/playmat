@@ -139,3 +139,32 @@ it('Back to Basics temporarily selects only the old menu without revealing or sa
   expect(available('wine')).toBe(true);
   expect(available('knife')).toBe(false);
 });
+
+it('starts over without peers handing the old progress back', async () => {
+  const setItem = vi.fn();
+  vi.stubGlobal('localStorage', { getItem: () => '[]', setItem });
+  vi.resetModules();
+  const { discover, forgetAll, joinParty, resetParty, tableGoals, useParty, useEarned, canDiscover } = await import('./achievements');
+  joinParty('bob', ['pretzel'], useParty.getState(), 'Bob');
+  discover('sip', 'Alice', true, true);
+  // Goals someone else demonstrated are in Bob's save too, so use a party
+  // that remembers more than anyone present has saved.
+  const old = { ...useParty.getState(), shared: ['sip', 'pizza', 'pretzel'] as const, hints: ['ice'] as const, pin: 'ice' as const, n: 5 };
+  const before = { ...old, shared: [...old.shared], hints: [...old.hints] };
+  joinParty('bob', ['pretzel'], before, 'Bob');
+  expect(tableGoals()).toContain('pizza');
+  forgetAll(10);
+  expect(setItem).toHaveBeenLastCalledWith('playmat.achievements.v1', '[]');
+  expect(useEarned.getState()).toEqual([]);
+  expect(tableGoals()).toEqual(['pretzel']);
+  // Bob answers before hearing of it, then a newcomer hears of it from me.
+  joinParty('bob', ['pretzel'], { ...before, n: 20 }, 'Bob');
+  expect(tableGoals()).toEqual(['pretzel']);
+  expect(useParty.getState()).toMatchObject({ hints: [], pin: null });
+  expect(canDiscover('sip')).toBe(true);
+  const fresh = useParty.getState();
+  resetParty();
+  joinParty('carol', ['chip'], before, 'Carol');
+  joinParty('alice', [], fresh, 'Alice');
+  expect([...tableGoals()].sort()).toEqual(['chip', 'pretzel']);
+});

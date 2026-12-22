@@ -8,7 +8,7 @@
 export const TABLE = 2400;
 /**
  * How far from the table's center there's still somewhere to be. Boards spill
- * off the table, so the view pans at least this far (and realistic mode never
+ * off the table, so the view pans at least this far (and realism mode never
  * throws a card further).
  */
 export const REACH = TABLE * 2;

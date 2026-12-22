@@ -154,14 +154,14 @@ docs/          the original requirements doc
 - Commander tax is a `tax` counter on the commander card in the command zone
   (double it for the cost bump).
 
-## Realistic mode
+## Realism mode
 
-Game ▾ → Realistic mode lets you put drinks, snacks, smokeables, cats and
+Game ▾ → Realism mode lets you put drinks, snacks, smokeables, cats and
 throwable dice on the table. Turning it on turns it on for the whole room. Drinks
 spill, cards get wet or catch fire, and the whole table can be flipped. It's a
 joke, and it never touches the game state.
 
-![Realistic mode: a bong, a lighter, a joint, an energy drink, pizza and cheese puffs on the table, and a beer bottle lying across the cards](docs/realistic-mode.jpg)
+![Realism mode: a bong, a lighter, a joint, an energy drink, pizza and cheese puffs on the table, and a beer bottle lying across the cards](docs/realistic-mode.jpg)
 
 It lives in `web/src/realism/`. Nothing is stored server-side, and the protocol
 knows only an opaque `fx` event on the ephemeral channel. Three.js and Rapier

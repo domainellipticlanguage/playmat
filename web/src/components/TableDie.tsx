@@ -250,7 +250,7 @@ export const TableDie = memo(function TableDie({
   }
   const isDie = die.kind === 'die';
   const shape = isDie ? dieShape(die) : null;
-  // In realistic mode the engine draws it, as a solid; this is what you click.
+  // In realism mode the engine draws it, as a solid; this is what you click.
   const solid = drawing && isDie && shape !== 'round' && die.value > 0;
   const poly = shape === 'd10' || shape === 'd20' ? shape : null;
   const coin = shape === 'coin';

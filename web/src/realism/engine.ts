@@ -1,5 +1,5 @@
 /**
- * Realistic mode's physics and rendering: a transparent WebGL canvas laid over
+ * Realism mode's physics and rendering: a transparent WebGL canvas laid over
  * the (DOM) table. Loaded on demand, and only runs while something moves — a
  * settled table costs nothing.
  *

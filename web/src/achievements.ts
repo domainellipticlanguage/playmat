@@ -10,10 +10,10 @@ function goal(name: string, hint: string, task: string, needs: string[], reward?
 export const feats = {
   // A little lunch
   floor: goal('Falling Star', 'The battlefield ends at the edge of the wood.', 'Throw or drop a card off the table.', [], 'cheeto'),
-  cheese: goal('Orange Is a Color', 'Leave no puff behind.', 'Eat a Cheeto.', ['cheeto'], 'water'),
-  dust: goal('Marked Cards', 'Orange fingers leave evidence.', 'Handle or eat a Cheeto, then drag a card before wiping your fingers.', ['cheeto'], 'napkin'),
+  cheese: goal('Cheatyface', 'Leave no puff behind.', 'Eat a Cheeto.', ['cheeto'], 'water'),
+  dust: goal('Sticky Fingers', 'Orange fingers leave evidence.', 'Handle or eat a Cheeto, then drag a card before wiping your fingers.', ['cheeto'], 'napkin'),
   sip: goal('Opt', 'Start with a small draw.', 'Take a sip of ice water.', ['water'], 'cola'),
-  pretzel: goal('Twisted Fate', 'Untie a salty knot.', 'Eat a pretzel.', ['pretzel'], 'chip'),
+  pretzel: goal('Twisted Image', 'Untie a salty knot.', 'Eat a pretzel.', ['pretzel'], 'chip'),
   spill: goal('Flooded Strand', 'An Island is just a spill away.', 'Spill water from a glass.', ['water'], 'solo'),
   coaster: goal('Circle of Protection', 'Prevent a ring before it forms.', 'Set a drink upright on a napkin.', ['water', 'napkin'], 'pretzel'),
   ring: goal('Sol Ring', 'Give a cold drink eleven seconds of peace.', 'Let a full glass stand on bare felt for over ten seconds, then move it.', ['water'], 'lager'),
@@ -30,7 +30,7 @@ export const feats = {
   pizza: goal('Devour 5', 'The last three bites are all bread.', 'Take bites from a pizza slice until only the crust remains.', ['pizza'], 'wine'),
   crust: goal('Leave No Trace', 'Three bites past the cheese.', 'Finish the pizza crust one bite at a time.', ['pizza']),
   // The bar
-  solo: goal('Party of One', 'Start the party with a sip of red.', 'Take a sip from a red Solo cup.', ['solo'], 'pong'),
+  solo: goal('Solitude', 'Start the party with a sip of red.', 'Take a sip from a red Solo cup.', ['solo'], 'pong'),
   lager: goal('Llanowar Elves', 'Tap the greenest brewery.', 'Take a sip of Llanowar lager.', ['lager'], 'stein'),
   smash: goal('Shatter', 'Glass loses to gravity.', 'Knock a breakable drink off the table.', ['water'], 'rootbeer'),
   siphon: goal('Gush', 'Try the blue ring on the siphon.', 'Spray club soda.', ['clubsoda'], 'gin'),
@@ -42,7 +42,7 @@ export const feats = {
   cellar: goal('Vintage', 'A red, a green bottle and a botanical spirit.', 'Set out wine, IPA and gin together.', ['wine', 'ipa', 'gin'], 'can'),
   toast: goal('Raise the Alarm', 'Red ale meets red plastic.', 'Pour red ale into a Solo cup.', ['can', 'solo'], 'stout'),
   stout: goal('Dark Ritual', 'Three black mana in a single pint.', 'Take a sip of stout.', ['stout']),
-  cinnamon: goal('X Marks the Spot', 'Read the fine print on your prize.', 'Take a sip of Fireball.', ['fireball']),
+  cinnamon: goal('Firebreathing', 'Read the fine print on your prize.', 'Take a sip of Fireball.', ['fireball']),
   // Companions and games
   bounce: goal('Rebound', 'Give that little white sphere some air.', 'Use Bounce it on a ping pong ball.', ['pong'], 'cat'),
   sink: goal('Into the Roil', 'Try the wide red rim.', 'Land a ping pong ball inside a Solo cup.', ['pong', 'solo'], 'rack'),
@@ -50,7 +50,7 @@ export const feats = {
   rack: goal('Go Wide', 'Build a red pyramid.', 'Set out a rack of six cups.', ['rack']),
   pet: goal('Familiar’s Ruse', 'Sometimes all it takes is a purr.', 'Pet a cat.', ['cat'], 'fish'),
   fish: goal('Cat Food Token', 'A sweet catch from Sweden.', 'Let a cat finish a Swedish fish.', ['cat', 'fish'], 'worm'),
-  play: goal('Bat Around', 'Your familiar wants a turn.', 'Let a cat bat a ping pong ball.', ['cat', 'pong']),
+  play: goal('Swat', 'Your familiar wants a turn.', 'Let a cat bat a ping pong ball.', ['cat', 'pong']),
   washAway: goal('Wash Away', 'A fizzy interruption to a catnap.', 'Hit a cat with a direct spray of club soda.', ['cat', 'clubsoda']),
   paw: goal('Gravity Well', 'One little paw and target drink loses flying.', 'Let a cat knock a drink off the table.', ['cat', 'water']),
   lick: goal('Snow-Covered Plains', 'A loose cube makes a cool treat.', 'Let a cat lick an ice cube on the table.', ['cat', 'water']),
@@ -59,7 +59,7 @@ export const feats = {
   flip: goal('Cataclysm', 'Upend the world in feline company.', 'Flip the table with a cat on it.', ['cat']),
   // Knife work
   disarm: goal('Disarm', 'Even a Swiss Army needs to lay down its arms.', 'Fold the blade of the Swiss Army knife.', ['knife']),
-  snip: goal('Paper Cut', 'A clean pass from edge to edge.', 'Cut a napkin in two with the Swiss Army knife.', ['knife', 'napkin'], 'marshmallow'),
+  snip: goal('Cut // Ribbons', 'A clean pass from edge to edge.', 'Cut a napkin in two with the Swiss Army knife.', ['knife', 'napkin'], 'marshmallow'),
   worm: goal('Wurmcoil Engine', 'One Wurm dies. Two take its place.', 'Cut a gummy worm in two.', ['knife', 'worm'], 'jelloshot'),
   swell: goal('Ginormous Growth', 'The Juniper Order gives target Wurm +3/+3.', 'Fully swell a gummy worm in a cup or spill. At least half of what it absorbs must be gin.', ['worm', 'gin']),
   skewer: goal('Equip 1', 'The pointy end has another use.', 'Skewer a marshmallow on the knife.', ['knife', 'marshmallow'], 'lighter'),
@@ -72,7 +72,7 @@ export const feats = {
   // Fire and smoke
   flick: goal('Spark Elemental', 'A spark on demand.', 'Use Flick it on a lighter.', ['lighter'], 'joint'),
   roast: goal('Sword of Fire and Fluff', 'First strike. Then wait for golden brown.', 'Toast a marshmallow on the knife.', ['knife', 'marshmallow', 'lighter']),
-  shake: goal('Shake It Off', 'A little wrist action saves dessert.', 'Shake out a burning marshmallow.', ['marshmallow', 'lighter']),
+  shake: goal('Extinguish', 'A little wrist action saves dessert.', 'Shake out a burning marshmallow.', ['marshmallow', 'lighter']),
   ice: goal('Thawing Glaciers', 'Something in your water fears a little flame.', 'Finish melting an ice cube with a lit lighter.', ['water', 'lighter']),
   shot: goal('Rite of Flame', 'The clearest spirit burns blue.', 'Chug a burning shot of Everclear.', ['everclear', 'lighter']),
   pierce: goal('Puncture Bolt', 'Look for a third use for the knife.', 'Pierce a lighter with the knife.', ['lighter', 'knife']),
@@ -82,7 +82,7 @@ export const feats = {
   chain: goal('Chain Reaction', 'One explosion deserves another.', 'Blow up multiple lighters in one blast.', ['lighter']),
   wildfire: goal('Wildfire', 'A strong spirit remembers the flame.', 'Ignite a spill of strong alcohol.', ['lighter', 'gin']),
   rescue: goal('Hydroblast', 'Put the siphon to heroic use.', 'Extinguish a burning prop with a spray of club soda.', ['clubsoda', 'lighter', 'napkin']),
-  joint: goal('Smoke Signals', 'A paper trail in the air.', 'Take a hit from a joint.', ['joint'], 'ashtray'),
+  joint: goal('Smokestack', 'A paper trail in the air.', 'Take a hit from a joint.', ['joint'], 'ashtray'),
   rest: goal('Rest in Peace', 'There is a notch for that.', 'Set a joint gently into an ashtray.', ['joint', 'ashtray'], 'bowl'),
   ash: goal('Dust to Dust', 'Leave a lit offering in the tray.', 'Collect ash in an ashtray.', ['joint', 'ashtray'], 'grinder'),
   bowl: goal('Green Sun’s Zenith', 'Try the little glass pipe.', 'Take a hit from a bowl.', ['bowl'], 'bud'),
@@ -173,8 +173,10 @@ export interface Party {
   hints: Feat[];
   pin: Feat | null;
   n: number;
+  /** When somebody last started over. What was shared before that is void. */
+  era: number;
 }
-const emptyParty = (): Party => ({ shared: [], hints: [], pin: null, n: 0 });
+const emptyParty = (): Party => ({ shared: [], hints: [], pin: null, n: 0, era: 0 });
 export const useParty = create<Party>(emptyParty);
 let spectating = false;
 const peers = new Map<string, { saved: Set<Feat>; seen: number }>();
@@ -194,14 +196,30 @@ export function resetParty(observer = false) {
   useNotices.setState([], true);
 }
 
+// What everyone else has saved still counts after someone starts over.
+const startEra = (era: number) =>
+  useParty.setState({ ...emptyParty(), shared: ids.filter(id => [...peers.values()].some(p => p.saved.has(id))), n: era, era });
+
+/** Forget everything I've earned, here and in this browser's save. */
+export function forgetAll(era: number) {
+  useEarned.setState([], true);
+  try { localStorage.setItem(key, '[]'); } catch { /* Nothing was saved. */ }
+  useNotices.setState([], true);
+  startEra(era);
+}
+
 export function joinParty(player: string, personal: Feat[], party: Party, name: string) {
   const before = tableGoals();
   const own = known(personal);
   peers.set(player, { saved: new Set(own), seen: Date.now() });
+  const era = Number.isSafeInteger(party.era) && party.era <= 1e15 ? party.era : 0;
+  if (era > useParty.getState().era) startEra(era);
   const current = useParty.getState();
-  const shared = union(current.shared, union(own, known(party.shared)));
-  const hints = union(current.hints, known(party.hints));
-  const newer = Number.isSafeInteger(party.n) && party.n <= 1e15 && party.n > current.n && (party.pin === null || isFeat(party.pin));
+  // Someone who hasn't heard about the reset yet would bring it all back.
+  const stale = era < current.era;
+  const shared = union(current.shared, union(own, stale ? [] : known(party.shared)));
+  const hints = union(current.hints, stale ? [] : known(party.hints));
+  const newer = !stale && Number.isSafeInteger(party.n) && party.n <= 1e15 && party.n > current.n && (party.pin === null || isFeat(party.pin));
   useParty.setState({ shared, hints, ...(newer && { pin: party.pin, n: party.n }) });
   if (before.length < ids.length && tableGoals().length === ids.length) {
     announce(shared.find(id => !before.includes(id))!, name, true, false, true);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Realistic mode, are we looking at the same table? (Headless; needs
+ * Realism mode, are we looking at the same table? (Headless; needs
  * `npm run dev`.) Two players, one room; one of them loses the connection,
  * misses messages or has the window covered up while things happen. Afterward
  * both tables must match: things, where they are, spills, cards, cuts, fires.

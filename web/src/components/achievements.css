@@ -41,7 +41,7 @@
 .feat-book [aria-pressed=true] { color: #201832; background: #ffda96; }
 .feat-book input { min-width: 0; flex: 1 0 auto; font-size: 16px; }
 .feat-book input[type=search] { flex: none; width: 100%; }
-.feat-spell summary { cursor: pointer; font-size: 13px; color: #c9bcef; }
+.feat-spell summary, .feat-reset summary { cursor: pointer; font-size: 13px; color: #c9bcef; }
 .feat-spell form { margin-top: 6px; }
 .feat-cheat { font-size: 13px; color: #ffda96; }
 .feat-cheat button { margin: 4px 0 0 6px; }
@@ -76,3 +76,4 @@
   .feat-book nav { display: grid; grid-template-columns: 1fr 1fr; }
   .feat-book section { padding: 14px; }
 }
+.feat-reset { flex-shrink: 0; }

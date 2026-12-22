@@ -4,7 +4,7 @@
  *
  * As far as the game goes it's an ordinary move to wherever the card ends up,
  * published once — undo, control changes and late joiners all just work. Only
- * the slide is realistic mode's business.
+ * the slide is realism mode's business.
  */
 import { unlock } from '../actions';
 import { useGame } from '../store';

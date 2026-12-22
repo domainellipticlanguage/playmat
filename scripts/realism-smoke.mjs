@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Realistic mode check (headless; needs `npm run dev`): two players, one room.
+ * Realism mode check (headless; needs `npm run dev`): two players, one room.
  * Mode, props, spills, wet cards, thrown cards, carvings and dice reach the
  * other side; a latecomer is told what's on the table; a settled table goes
  * quiet on the wire. SHOT=<dir> saves screenshots.
@@ -910,7 +910,7 @@ const guids = await ann.evaluate(async () => {
 
 // --- turn it on, through the menu ---
 await ann.getByRole('button', { name: 'Game ▾' }).click();
-await ann.locator('.ctx-menu .item', { hasText: 'Realistic mode' }).click();
+await ann.locator('.ctx-menu .item', { hasText: 'Realism mode' }).click();
 check('mode reaches the other player', await until(() => R(bob, (s) => s.useRealism.getState().mode === 'on')));
 check('canvas shows for both', (await until(() => bob.locator('.realism-canvas').count())) === 1 && (await ann.locator('.realism-canvas').count()) === 1);
 await ann.waitForTimeout(2500);

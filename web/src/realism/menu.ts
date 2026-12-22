@@ -1,4 +1,4 @@
-/** Realistic mode's entries in the table's menus. */
+/** Realism mode's entries in the table's menus. */
 import { buzzed, soberUp } from './buzz';
 import { isSheet } from '../touchMenus';
 import type { CtxMenuItem } from '../uiStore';
@@ -129,14 +129,14 @@ export function snackItems(): CtxMenuItem[] {
   ];
 }
 
-/** Game ▾ → Realistic mode: on or off, for the whole table. */
+/** Game ▾ → Realism mode: on or off, for the whole table. */
 export function realismModeItems(): CtxMenuItem[] {
   const { mode, unavailable } = useRealism.getState();
   const on = mode === 'on';
   return [
-    { label: `${on ? '✓ ' : ''}Realistic mode`, action: () => setMode(on ? 'off' : 'on') },
+    { label: `${on ? '✓ ' : ''}Realism mode`, action: () => setMode(on ? 'off' : 'on') },
     ...(on && unavailable
-      ? [{ label: `Show realistic mode again (hidden: ${unavailable})`, action: () => useRealism.setState({ unavailable: null }) }]
+      ? [{ label: `Show realism mode again (hidden: ${unavailable})`, action: () => useRealism.setState({ unavailable: null }) }]
       : []),
   ];
 }

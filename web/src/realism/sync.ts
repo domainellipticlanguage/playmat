@@ -1,5 +1,5 @@
 /**
- * Realistic mode: shared state and the wire.
+ * Realism mode: shared state and the wire.
  *
  * This is a toy bolted onto the side of the table, and it is kept that way on
  * purpose: none of it is game state. Everything travels as opaque `fx` events
@@ -20,7 +20,7 @@
  *   noticed (see `sumOf`).
  */
 import { create } from 'zustand';
-import { available, feats, joinParty, spellName, tableSpell, type Spell, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
+import { available, feats, forgetAll, joinParty, spellName, tableSpell, type Spell, union, useEarned, useParty, useTableSpell, type Feat, type Party } from '../achievements';
 import { useGame } from '../store';
 import { fxHooks, sendEphemeral } from '../connection';
 import * as actions from '../actions';
@@ -458,7 +458,7 @@ export function sendBlast(ids: string[], at: number[][]): void {
 export const onFloor = (c: { x: number; y: number }): boolean =>
   c.x < 60 || c.y < 60 || c.x > TABLE - 60 || c.y > TABLE - 60;
 
-// Independent of realistic mode so a spell cast before the first prop is
+// Independent of realism mode so a spell cast before the first prop is
 // shared with newcomers too. Keep the off timestamp to reject stale replies.
 const hasTableState = () => !!(useRealism.getState().modeTs || useTableSpell.getState().n);
 
@@ -486,6 +486,13 @@ export function shareHint(id: Feat): void {
   shareParty();
 }
 
+export function resetAchievements(): void {
+  if (!seated()) return;
+  forgetAll(tick());
+  shareParty();
+  actions.logNote('reset their achievements');
+}
+
 export function setTableSpell(mode: Spell | null): void {
   const previous = tableSpell(useTableSpell.getState());
   if (!seated() || mode === previous) return;
@@ -501,7 +508,7 @@ export function setMode(mode: Mode): void {
   useRealism.setState({ mode, modeTs: ts });
   send({ k: 'mode', mode, ts });
   actions.logNote(
-    mode === 'off' ? 'turned realistic mode off' : 'turned on realistic mode'
+    mode === 'off' ? 'turned realism mode off' : 'turned on realism mode'
   );
 }
 

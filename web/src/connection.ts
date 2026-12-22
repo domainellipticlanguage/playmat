@@ -23,7 +23,7 @@ import { useGame } from './store';
 import { resetParty } from './achievements';
 
 /**
- * Where realistic mode plugs in (it registers itself; see realism/sync.ts).
+ * Where realism mode plugs in (it registers itself; see realism/sync.ts).
  * A hook rather than an import so the core never depends on the toy.
  */
 export const fxHooks: {

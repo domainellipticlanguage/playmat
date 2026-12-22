@@ -11,7 +11,7 @@ import { engineHooks, onFloor, useRealism, dryingSince, type Scorch } from './sy
 import { animateFling } from './throw';
 import { flipWorld } from './flip';
 
-/** Is realistic mode on here: at this table, and not hidden by me? */
+/** Is realism mode on here: at this table, and not hidden by me? */
 export function useRunning(): boolean {
   const on = useRealism((s) => s.mode !== 'off' && !s.unavailable);
   const hidden = useGame((s) => s.prefs.hideRealism);

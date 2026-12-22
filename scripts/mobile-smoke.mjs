@@ -170,7 +170,7 @@ try {
 
   // ---- The snack menu: you stay in it while you put things down ----
   await page.getByRole('button', { name: /More/ }).tap();
-  await page.locator('.ctx-menu .item', { hasText: 'Realistic mode' }).tap();
+  await page.locator('.ctx-menu .item', { hasText: 'Realism mode' }).tap();
   await page.getByRole('button', { name: /🍺/ }).tap({ timeout: 15_000 });
   const things = page.locator('.ctx-menu .cell');
   check('everything is on one page, under headings', (await things.count()) > 25 && (await page.locator('.ctx-menu .has-sub').count()) === 0 && (await page.locator('.ctx-menu .head').count()) === 6);

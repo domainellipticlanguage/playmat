@@ -1222,7 +1222,7 @@ export const rollTableDie = undoable('roll die', (guid: string, sides: number): 
   ]);
 });
 
-/** A die thrown (or knocked) across the table in realistic mode has landed. */
+/** A die thrown (or knocked) across the table in realism mode has landed. */
 export const landDie = undoable(
   'throw die',
   (guid: string, at: { x: number; y: number }, value: number, sides: number, how: 'thrown' | 'knocked'): void => {

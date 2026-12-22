@@ -38,7 +38,7 @@ export interface Prefs {
   shareCursor: boolean;
   /** Show the big hover card preview. */
   hoverPreview: boolean;
-  /** Don't show realistic mode on this device, whatever the table has on. */
+  /** Don't show realism mode on this device, whatever the table has on. */
   hideRealism: boolean;
   /** …or show it, but in silence. */
   muteRealism: boolean;

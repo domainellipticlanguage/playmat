@@ -314,7 +314,7 @@ export type EphemeralEvent =
   | { t: 'dragend'; by: string; guid: string; ts: number }
   | { t: 'presence'; by: string; name: string; seat: number | null; ts: number }
   /**
-   * Realistic mode's private line (web/src/realism): props, spills, scratches.
+   * Realism mode's private line (web/src/realism): props, spills, scratches.
    * Opaque on purpose — nothing outside that folder knows what's in it, and
    * none of it is game state or ever persisted by the server.
    */

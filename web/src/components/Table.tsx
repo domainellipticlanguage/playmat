@@ -380,7 +380,7 @@ export function Table() {
             {realismOn && !realismHidden && (
               <button
                 className="small"
-                title="Realistic mode: things to put on the table"
+                title="Realism mode: things to put on the table"
                 onClick={(e) => dropdown(snackItems())(e)}
               >
                 🍺 ▾
@@ -396,7 +396,7 @@ export function Table() {
           </>
         )}
         <span className="spacer" />
-        <Achievements />
+        {realismOn && !realismHidden && <Achievements />}
         <button className="small" onClick={() => setShowLog((v) => !v)}>Log</button>
         <button className="small" onClick={() => ui.openModal({ kind: 'prefs' })} title="Preferences">⚙</button>
         <button className="small" onClick={leaveTable} title="Leave table (your seat stays reserved)">

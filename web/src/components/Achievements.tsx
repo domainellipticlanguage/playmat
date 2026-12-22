@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useGame } from '../store';
-import { pinGoal, shareHint, setTableSpell } from '../realism/sync';
+import { pinGoal, resetAchievements, shareHint, setTableSpell } from '../realism/sync';
 import { type Notice, useParty, union, useTableSpell, tableSpell, spellName, parseSpell, available, feats, ids, itemName, prize, rewards, setCheat, useCheat, useEarned, useNotices } from '../achievements';
 import './achievements.css';
 
@@ -73,7 +73,11 @@ export function Achievements() {
   const visible = search.trim() ? ids.filter(id =>
     [feats[id].name, prize(id), ...feats[id].needs.map(itemName)].join(' ').toLowerCase().includes(search.toLowerCase().trim())
   ) : groups[filter as keyof typeof groups];
-  useEffect(() => () => useNotices.setState([], true), []);
+  // Nor should anything that queued up while this was hidden pop up now.
+  useEffect(() => {
+    useNotices.setState([], true);
+    return () => { useNotices.setState([], true); };
+  }, []);
   useEffect(() => {
     if (!notice || paused) return;
     const timer = window.setTimeout(() => useNotices.setState(q => q.slice(1), true), notice.complete ? 8000 : 3600);
@@ -140,6 +144,16 @@ export function Achievements() {
           })}
           {!visible.length && <p>{search.trim() ? 'No matching achievements.' : 'No goals in this group.'}</p>}
         </div>
+        {seated && (earned.length > 0 || hints.length > 0) && <details className="feat-reset">
+          <summary>Reset achievements</summary>
+          <p>Erases everything you’ve earned, in this browser, for good. Hints and the pinned goal clear for the table. What other players have saved stays theirs, and still counts here while you play together.</p>
+          <button className="small danger" onClick={e => {
+            e.currentTarget.closest('details')!.open = false;
+            resetAchievements();
+            setFilter('Ready');
+            setSearch('');
+          }}>Erase my achievements</button>
+        </details>}
         <footer>✦ {full ? `Planeswalker · ${itemName('honors')} unlocked` : 'New discoveries save for everyone seated. Hints reveal for the table.'}</footer>
       </section>
     </dialog>
