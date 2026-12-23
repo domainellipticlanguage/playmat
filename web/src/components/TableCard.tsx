@@ -24,7 +24,7 @@ import { useGame } from '../store';
 import { withMenuClose } from './CardView';
 import { askBallot } from './TableDie';
 import { sideName } from '../realism/carve';
-import { CardCuts, useCardBurns, useCardMishaps } from '../realism/RealismLayer';
+import { CardCuts, CardRings, useCardBurns, useCardMishaps } from '../realism/RealismLayer';
 import { dryingSince, useRealism } from '../realism/sync';
 
 export interface TableCardProps {
@@ -381,6 +381,7 @@ export const TableCard = memo(function TableCard({
         ) : (
           <div style={{ width: '100%', height: '100%', background: '#333' }} />
         )}
+        {mishaps && <CardRings guid={card.guid} side={sideKey} />}
         {mishaps && <CardCuts guid={card.guid} side={sideKey} />}
         {burns}
       </div>

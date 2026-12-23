@@ -128,3 +128,33 @@ export const MAX_PROPS = 48;
 
 /** Seconds for a card to char. */
 export const CARD_BURNS = 14;
+
+type Name = keyof typeof LIQUIDS;
+export type Blend = Partial<Record<Name, number>>;
+
+export function validBlend(value: unknown): value is Blend {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  let total = 0;
+  for (const [name, fraction] of Object.entries(value)) {
+    if (!Object.hasOwn(LIQUIDS, name) || !Number.isFinite(fraction) || fraction < 0) return false;
+    total += fraction;
+  }
+  return Math.abs(total - 1) < 1e-6;
+}
+
+/** A standard pour and the room up to the rim, in mL. */
+export const servings = {
+  pint: { pour: 480, capacity: 515 },
+  stein: { pour: 640, capacity: 685 },
+  solo: { pour: 330, capacity: 515 },
+  tumbler: { pour: 150, capacity: 300 },
+  shot: { pour: 45, capacity: 53 },
+  wine: { pour: 190, capacity: 350 },
+};
+
+export function servingFill(kind: string): number {
+  const shape = PROPS[kind].shape;
+  if (!Object.hasOwn(servings, shape)) return 1;
+  const { pour, capacity } = servings[shape as keyof typeof servings];
+  return pour / capacity;
+}

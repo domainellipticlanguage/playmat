@@ -168,12 +168,20 @@ knows only an opaque `fx` event on the ephemeral channel. Three.js and Rapier
 load the first time it's switched on. `node scripts/realism-smoke.mjs` checks it
 with two browsers.
 
+Leave an upright glass of ice water still for eleven seconds, then move it.
+The ring stays on the felt or cards underneath, splitting at card edges.
+A napkin works as a coaster or wipes the ring away afterward.
+
 Under Soft drinks, hover over an upright Club soda spritzer. Pull back the
 blue ring around its base, like a ping-pong shot. Pull farther for more range
 and release to stop spraying. Drag the bottle
 itself to move it. While carrying it, hold **F** to spray and scroll or use
 **Q/E** to turn the spout. Right-click to refill. Aim into an open cup with
-room in it. Ordinary pours work too, and excess spills onto the table.
+room in it. For **Gin-Gitaxias**, pour gin and spray club soda into the same
+open vessel in either order. Other liquids are fine. Ordinary pours work too, and excess spills onto the table.
+
+A quick sideways flick or sudden stop can slosh liquid over the rim of a
+nearly full glass, even when you keep it upright.
 
 Ice water comes with three floating cubes. Drag a cube to pluck it out, or
 grab the rim and tip the glass to pour them out. They melt in about three

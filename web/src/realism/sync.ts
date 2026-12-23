@@ -25,7 +25,7 @@ import { useGame } from '../store';
 import { fxHooks, sendEphemeral } from '../connection';
 import * as actions from '../actions';
 import { seatAngle, TABLE } from '../view';
-import { MAX_PROPS, PROPS } from './catalog';
+import { servingFill, validBlend, type Blend, MAX_PROPS, PROPS } from './catalog';
 
 export type Mode = 'off' | 'on';
 
@@ -54,6 +54,10 @@ export interface PropRec {
   damage?: number;
   /** Gin fraction in a cup, or fraction of a worm's capacity filled with gin. */
   gin?: number;
+  /** Open vessel contents after catching a pour. */
+  contents?: Blend;
+  /** Direction of an upright spill since the last pose update. */
+  splashAngle?: number;
   /** Marshmallow on a knife, [prop id, blade slot]. */
   skewer?: [string, number];
   p: [number, number, number];
@@ -92,6 +96,11 @@ export interface Ring {
   /** How long it stood there, 0…1. */
   wet: number;
   ash?: number;
+  /** Card-local center and rotation when a sleeve caught some of the ring. */
+  on?: string;
+  side?: string;
+  angle?: number;
+  segments?: number[];
 }
 
 /** Where the table (or a mat) got burned, in table units; or a card, from its
@@ -321,8 +330,9 @@ const r2 = (x: number) => Math.round(x * 100) / 100;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
 function pack(r: PropRec): unknown[] {
-  const extra = r.damage ?? (r.gin && r3(r.gin));
-  return [r.id, r.kind, r.by, r.claim, r.n, r.state, r3(r.fill), ...r.p.map(r2), ...r.q.map(r3), ...r.v.map(r2), r3(r.wear), ...(r.skewer ?? (extra ? [extra] : []))];
+  const extra = r.contents ?? r.damage ?? (r.gin && r3(r.gin));
+  const tail = r.skewer ?? (r.splashAngle != null ? [extra ?? 0, r3(r.splashAngle)] : extra ? [extra] : []);
+  return [r.id, r.kind, r.by, r.claim, r.n, r.state, r3(r.fill), ...r.p.map(r2), ...r.q.map(r3), ...r.v.map(r2), r3(r.wear), ...tail];
 }
 
 function unpack(a: unknown): PropRec | null {
@@ -330,7 +340,17 @@ function unpack(a: unknown): PropRec | null {
   const [id, kind, by, ...n] = a;
   if (typeof id !== 'string' || typeof by !== 'string' || typeof kind !== 'string' || !Object.hasOwn(PROPS, kind)) return null;
   let skewer: PropRec['skewer'];
-  if (a.length === 20) {
+  let contents: Blend | undefined;
+  let splashAngle: number | undefined;
+  if (n.length === 17 && PROPS[kind].liquid) {
+    if (!Number.isFinite(n[16]) || Math.abs(n[16]) > r3(Math.PI)) return null;
+    splashAngle = n.pop();
+    if (n[15] === 0) n.pop();
+  }
+  if (n.length === 16 && validBlend(n[15])) {
+    if (!PROPS[kind].liquid || kind === 'bong') return null;
+    contents = n.pop();
+  } else if (n.length === 17) {
     const [knife, slot] = n.splice(15);
     if (kind !== 'marshmallow' || typeof knife !== 'string' || !knife || (slot !== 0 && slot !== 1)) return null;
     skewer = [knife, slot];
@@ -338,7 +358,7 @@ function unpack(a: unknown): PropRec | null {
   // One NaN would take down the whole physics world.
   if (!n.every((x) => Number.isFinite(x) && Math.abs(x) < 1e9)) return null;
   const tracksGin = kind === 'worm' || (kind !== 'bong' && !!PROPS[kind].liquid);
-  if (a.length === 19) {
+  if (n.length === 16) {
     const ok = kind === 'bong' || tracksGin ? n[15] > 0 && n[15] <= 1 : kind === 'lighter' && ([1, 2, 3].includes(n[15]) || (n[15] >= 4 && n[15] < 6));
     if (!ok) return null;
   }
@@ -350,7 +370,7 @@ function unpack(a: unknown): PropRec | null {
     q: [n[7] / len, n[8] / len, n[9] / len, n[10] / len],
     v: [n[11], n[12], n[13]],
     wear: Math.min(1, Math.max(0, n[14])),
-    ...(tracksGin ? { gin: n[15] } : { damage: n[15] }), skewer,
+    ...(tracksGin ? { gin: contents?.gin ?? n[15], contents, splashAngle } : { damage: n[15] }), skewer,
   };
 }
 
@@ -383,7 +403,7 @@ export function spawn(kind: string, at: { x: number; y: number }, throwing = { x
   // Face the award plaque toward the player placing the stein.
   const turn = kind === 'honors' ? -seatAngle(useGame.getState().session?.seat) * Math.PI / 180 : Math.random() * Math.PI * 2;
   const rec: PropRec = {
-    id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: PROPS[kind].group === 'pet' ? 0.5 : 1, wear: 0,
+    id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: PROPS[kind].group === 'pet' ? 0.5 : servingFill(kind), wear: 0,
     p: [at.x / 100, -at.y / 100, 4.5],
     q: [0, 0, Math.sin(turn / 2), Math.cos(turn / 2)],
     v: [throwing.x / 100, -throwing.y / 100, 0],
@@ -651,9 +671,11 @@ export function burnedOut(ids: string[], cards: string[]): void {
 const MAX_RINGS = 60;
 
 export function addRing(ring: Ring): void {
-  if (![ring.x, ring.y, ring.r, ring.wet].every(Number.isFinite)) return;
+  if (![ring.x, ring.y, ring.r, ring.wet, ring.angle ?? 0].every(Number.isFinite) || ring.r < 4 ||
+      ![ring.on, ring.side].every(v => v === undefined || typeof v === 'string') ||
+      (ring.segments !== undefined && (!Array.isArray(ring.segments) || ring.segments.length > 72 || !ring.segments.every(Number.isInteger)))) return;
   useRealism.setState((s) =>
-    s.rings.some((o) => !!o.ash === !!ring.ash && Math.hypot(o.x - ring.x, o.y - ring.y) < 4) ? s : { rings: [...s.rings, ring].slice(-MAX_RINGS) }
+    s.rings.some((o) => o.on === ring.on && o.side === ring.side && !!o.ash === !!ring.ash && Math.hypot(o.x - ring.x, o.y - ring.y) < 4) ? s : { rings: [...s.rings, ring].slice(-MAX_RINGS) }
   );
   save();
 }
@@ -668,9 +690,9 @@ export function scatterAsh(x: number, y: number, amount: number): void {
 }
 
 /** A napkin went over here. */
-export function wipeRings(x: number, y: number, reach: number): boolean {
+export function wipeRings(touches: (ring: Ring) => boolean): boolean {
   const { rings } = useRealism.getState();
-  const left = rings.filter((o) => Math.hypot(o.x - x, o.y - y) > reach);
+  const left = rings.filter((o) => !touches(o));
   if (left.length === rings.length) return false;
   useRealism.setState({ rings: left });
   return true;
@@ -733,7 +755,7 @@ function takeEverything(m: Extract<Msg, { k: 'full' }>): void {
   if (m.to === TAB) useRealism.setState({ rings: [] });
   for (const o of Array.isArray(m.rings) ? m.rings.slice(0, MAX_RINGS) : []) if (o) {
     if (o.ash) ashMark(o.x, o.y, o.ash);
-    else addRing({ x: o.x, y: o.y, r: o.r, wet: o.wet });
+    else addRing(o);
   }
   takeSpell(m.spell);
   takeMode(m.mode, m.ts);

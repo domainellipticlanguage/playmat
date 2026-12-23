@@ -183,7 +183,7 @@ export function Achievements() {
           }}>
           <span>{card.mine ? 'You' : card.name} {card.joined ? 'shared' : 'unlocked'}</span>
           <strong>{feats[card.id].name}</strong>
-          {prize(card.id) && <span>Table reward · {prize(card.id)}</span>}
+          {prize(card.id) && <span>Unlocked · {prize(card.id)}</span>}
           {finale && <>
             <b>✦ Planeswalker ✦</b>
             All {ids.length} achievements · {itemName('honors')} unlocked

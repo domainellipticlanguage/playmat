@@ -929,7 +929,7 @@ const settled = await until(async () => {
 check('13 props land, settle and reach the other player', !!settled, (await propsOf(bob)).map((p) => [p.kind, p.state, p.p[2]]));
 check('nothing sinks into the table', (await propsOf(ann)).every((p) => p.p[2] > 0.04), (await propsOf(ann)).map((p) => [p.kind, p.p[2]]));
 const upright = (await propsOf(ann)).filter((p) => ['pils', 'stout', 'ipa', 'lager', 'can', 'stein', 'wine'].includes(p.kind));
-check('glasses land on their feet', upright.every((p) => 1 - 2 * (p.q[0] ** 2 + p.q[1] ** 2) > 0.98 && p.fill > 0.9), upright.map((p) => [p.kind, p.fill, p.q]));
+check('glasses land on their feet', upright.every((p) => 1 - 2 * (p.q[0] ** 2 + p.q[1] ** 2) > 0.98 && p.fill > (p.kind === 'wine' ? 0.53 : 0.9)), upright.map((p) => [p.kind, p.fill, p.q]));
 await shot(ann, '1-props');
 await shot(bob, '1-props-bob');
 await ann.waitForTimeout(1500);

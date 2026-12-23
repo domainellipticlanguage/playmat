@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { bisects } from './achievements';
+import { bisects, makesGinTonic } from './achievements';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -203,4 +203,13 @@ it('erases my save for good, but not what others have or what a reset room has f
   eraseSaved();
   expect(useEarned.getState()).toEqual([]);
   expect(tableGoals()).toEqual(['cheese']);
+});
+
+it('accepts gin and spritzer soda in either order, even with other liquids', () => {
+  expect(makesGinTonic({ fill: 0.6, gin: 0.2 }, { clubsoda: 1 })).toBe(true);
+  expect(makesGinTonic({ fill: 0.1, clubsoda: 1 }, { gin: 1 })).toBe(true);
+  expect(makesGinTonic({ fill: 0.5, gin: 1 }, {})).toBe(false);
+  expect(makesGinTonic({ fill: 0.5 }, { gin: 1 })).toBe(false);
+  expect(makesGinTonic({ fill: 0, clubsoda: 1 }, { gin: 1 })).toBe(false);
+  expect(makesGinTonic({ fill: 0, gin: 1 }, { clubsoda: 1 })).toBe(false);
 });

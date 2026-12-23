@@ -16,7 +16,7 @@ export const feats = {
   pretzel: goal('Twisted Fates', 'Untie a salty knot.', 'Eat a pretzel.', ['pretzel'], 'chip'),
   spill: goal('Flooded Strand', 'An Island is just a spill away.', 'Spill water from a glass.', ['water'], 'solo'),
   coaster: goal('Circle of Protection', 'Prevent a ring before it forms.', 'Set a drink upright on a napkin.', ['water', 'napkin'], 'pretzel'),
-  ring: goal('Sol Ring', 'Give a cold drink eleven seconds of peace.', 'Let a full glass stand on bare felt for over ten seconds, then move it.', ['water'], 'lager'),
+  ring: goal('Sol Ring', 'Give a cold drink eleven seconds of peace.', 'Let a cold drink stand on the table or a card for over ten seconds, then move it.', ['water'], 'lager'),
   mop: goal('Disenchant', 'The ring comes off with a little work.', 'Wipe away a condensation ring with a napkin.', ['water', 'napkin'], 'clubsoda'),
   refill: goal('Second Sunrise', 'Empty the well and draw again.', 'Refill an empty water glass with ice.', ['water'], 'lime'),
   chip: goal('Crumbling Vestige', 'One crisp is never enough.', 'Eat a potato chip.', ['chip'], 'pizza'),
@@ -35,6 +35,7 @@ export const feats = {
   smash: goal('Shatter', 'Glass loses to gravity.', 'Knock a breakable drink off the table.', ['water'], 'rootbeer'),
   siphon: goal('Gush', 'Try the blue ring on the siphon.', 'Spray club soda.', ['clubsoda'], 'gin'),
   mix: goal('Simic Combine', 'A little fizz needs room at the top.', 'Catch club soda in a partially full open drink.', ['clubsoda', 'water'], 'rum'),
+  ginTonic: goal('Gin-Gitaxias', 'Out of tonic? The club soda spritzer will do.', 'Give the Juniper Order a little fizz.', ['gin', 'clubsoda', 'water']),
   pour: goal('Transmute', 'One glass gives, another receives.', 'Pour liquid from one vessel into another.', ['water'], 'pils'),
   rocks: goal('Cold Snap', 'Take a cube somewhere stronger.', 'Drop ice into a tumbler of rum.', ['water', 'rum'], 'everclear'),
   citrus: goal('Citrus Conclave', 'Three colors of bubbles.', 'Have orange soda, lemon-lime and ginger ale on the table together.', ['orange', 'lime', 'rootbeer'], 'energy'),
@@ -300,4 +301,11 @@ export function announce(id: string, name: string, complete: boolean, mine: bool
 export function bisects(start: number[], end: number[], centered: boolean, w: number, h: number): boolean {
   return centered && [w, h].some((size, i) =>
     Math.min(start[i], end[i]) <= size * 0.13 && Math.max(start[i], end[i]) >= size * 0.87);
+}
+
+type Ingredients = { gin?: number; clubsoda?: number };
+
+/** The incoming drop supplies one ingredient and the cup already holds the other. */
+export function makesGinTonic(cup: Ingredients & { fill: number }, drop: Ingredients): boolean {
+  return cup.fill > 0 && !!((cup.gin && drop.clubsoda) || (cup.clubsoda && drop.gin));
 }

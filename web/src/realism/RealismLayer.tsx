@@ -7,7 +7,7 @@ import { showBuzz } from './buzz';
 import type { Engine } from './engine';
 import { drawRings } from './rings';
 import { ageOf, cardBurns, drawScorches, scorchLeft } from './scorch';
-import { engineHooks, onFloor, useRealism, dryingSince, type Scorch } from './sync';
+import { engineHooks, onFloor, useRealism, dryingSince, type Ring, type Scorch } from './sync';
 import { animateFling } from './throw';
 import { flipWorld } from './flip';
 
@@ -112,13 +112,24 @@ export function RealismLayer({ viewport, view }: { viewport: RefObject<HTMLDivEl
 /** Rings left by cold drinks. On the table, so under the cards. */
 export function TableRings() {
   const running = useRunning();
-  const rings = useRealism((s) => s.rings);
+  const all = useRealism((s) => s.rings);
+  const rings = useMemo(() => all.filter(r => !r.on), [all]);
   const ref = useRef<HTMLCanvasElement>(null);
   const shown = running && rings.length > 0;
   useLayoutEffect(() => {
     if (shown && ref.current) drawRings(ref.current, rings);
   }, [shown, rings]);
   return shown ? <canvas ref={ref} className="carved-table ringed-table" width={CARVE_PX} height={CARVE_PX} style={{ width: TABLE, height: TABLE }} /> : null;
+}
+
+export function CardRings({ guid, side }: { guid: string; side: string }) {
+  const marks = useRealism(s => s.rings.some(r => r.on === guid && r.side === side)
+    ? JSON.stringify(s.rings.filter(r => r.on === guid && r.side === side)) : '');
+  const ref = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    if (marks && ref.current) drawRings(ref.current, JSON.parse(marks) as Ring[], true);
+  }, [marks]);
+  return marks ? <canvas ref={ref} className="card-cuts card-rings" width={CARD_W} height={CARD_H} /> : null;
 }
 
 /** Where things have burned. Under the knife marks, which go deeper. */

@@ -10,7 +10,7 @@ import { Marshmallow, fish, jello, jelloshot, papercup, worm, type Jiggle, type 
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildCat, type CatRig } from './cat';
 import { Dip, dollop, queso, tortilla, type Queso } from './queso';
-import { LIQUIDS, PROPS, type Shape } from './catalog';
+import { LIQUIDS, PROPS, servings, type Shape } from './catalog';
 
 /** [radius, height above the base] */
 type Profile = [number, number][];
@@ -768,7 +768,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
     // Through colored glass, beer is mostly the color of the glass.
     const tint = (c: string) => (spec.glass ? `#${new THREE.Color(c).lerp(new THREE.Color(spec.glass), 0.78).getHexString()}` : c);
     liquidMat = liquidMaterial(tint(liquid.body), liquid.foam && tint(liquid.foam));
-    if (shape === 'bong' || shape === 'tumbler' || kind === 'water' || kind === 'clubsoda' || shape === 'shot' || shape === 'gin') {
+    if (CUPS[shape] || shape === 'bong' || kind === 'clubsoda' || shape === 'gin') {
       liquidMat.transparent = true;
       liquidMat.depthWrite = false;
       liquidMat.uniforms.solid.value = shape === 'tumbler' ? 0.93 : 0.55;
@@ -888,7 +888,14 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
 
   const [lipR, lipZ] = shape === 'can' ? [0.75, 4.6] : out[out.length - 1];
   const cup = CUPS[shape];
-  const zTop = { nip: 2.56, bottle: 6.2, gin: 5.0, spritzer: 5.14, soda: 5.7, can: 4.3, pint: 5.1, stein: 4.5, solo: 3.1, tumbler: 1.7, shot: 1.65, wine: 4.9, bong: 2.3 }[shape];
+  // Full open vessels leave a sliver of glass above the liquid mesh.
+  const closed = {
+    nip: [2.56, 50], bottle: [6.2, 330], gin: [5.0, 600], spritzer: [5.14, 650],
+    soda: [5.7, 400], can: [4.3, 330], bong: [2.3, 260],
+  };
+  const [zTop, capacity] = shape in closed
+    ? closed[shape as keyof typeof closed]
+    : [inner[inner.length - 1][1] - 0.06, servings[shape as keyof typeof servings].capacity];
   return {
     ...extra,
     nozzle,
@@ -914,7 +921,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       base: out.find(([, z]) => z === 0)![0], zBase: -half, zLip: lipZ - half, lipR,
       r: shape === 'wine' ? 1.2 : inner[inner.length >> 1][0],
       zEmpty: inner[0][1] - half, zFull: zTop - half,
-      volume: { nip: 50_000, bottle: 330_000, gin: 600_000, spritzer: 650_000, soda: 400_000, can: 330_000, pint: 480_000, stein: 640_000, solo: 330_000, tumbler: 150_000, shot: 45_000, wine: 190_000, bong: 260_000 }[shape],
+      volume: capacity * 1000,
       flow: { nip: 0.55, bottle: 0.28, gin: 0.34, spritzer: 0.16, soda: 0.34, can: 0.3, pint: 1.5, stein: 1.6, solo: 1.6, tumbler: 1.4, shot: 1.5, wine: 1.1, bong: 0.7 }[shape],
       foot: shape === 'bong' ? 1.55 : undefined,
       cup: cup && { z: cup[0][1] - half, wall: cup.map(([r, z]) => [r, z - half]), r: Math.max(...cup.map(([r]) => r)) },

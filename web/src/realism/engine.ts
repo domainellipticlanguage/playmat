@@ -18,17 +18,19 @@ import { cardName, useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { dieShape } from '../components/TableDie';
-import { CARD_BURNS, DIRTY, STALE, LIQUIDS, PROPS, type Liquid, type Shape } from './catalog';
+import { CARD_BURNS, DIRTY, STALE, LIQUIDS, PROPS, servingFill, type Blend, type Liquid, type Shape } from './catalog';
 import { Fire, type Source } from './fire';
 import { Fluid } from './fluid';
 import { drink, toke } from './buzz';
 import { bulkOf, wholeOf, type Cloth } from './cloth';
 import { SLICE, TWIST, buildModel, disposeModel, type Model } from './models';
 import { heldSnackLayer, level as quesoLevel } from './queso';
-import { bisects, canDiscover } from '../achievements';
+import { bisects, canDiscover, makesGinTonic } from '../achievements';
 import { carveCardLive, carveLive } from './carve';
 import { MAX_CUTS, cutsOf, halfAngle, middle, wormWear } from './soft';
 import { BACK, BAT, EAT, JUMP, LEG_UP, LOAF, PAW, REACH, SIT, SOBER, STAND, drunkOf, poseOf, washing, wearOf, wiredOf } from './cat';
+import { blend, colorDrink, Slosh, sloshLoss } from './drinks';
+import { splitRing, touchesRing } from './rings';
 import { Shake } from './shake';
 import { GONE_MS } from './flip';
 import { GROUND, Shards } from './shards';
@@ -111,7 +113,8 @@ interface Prop {
   spun: boolean;
   /** Times it's been tapped off the edge it landed on. */
   nudges: number;
-  slosh: { x: number; y: number; vx: number; vy: number; lastV: THREE.Vector3 };
+  slosh: Slosh;
+  splashAngle?: number;
   pourDebt: number;
   /** Not mine: how full it was when I last let any out of it here. */
   seenFill: number;
@@ -207,7 +210,7 @@ function patchOf(spots: [number, number][]): { x: number; y: number; w: number; 
 // Open cups reuse wear for the fraction of clear mixer, independent of fill.
 const mixer = (e: Prop) => e.model.vessel?.cup ? e.rec.wear : 0;
 const weakDrink = (e: Prop) => e.rec.fill < 0.05 || (PROPS[e.rec.kind].spirit ?? 0) * (1 - mixer(e)) <= BURNABLE;
-const SODA = new THREE.Color(LIQUIDS.clubsoda.body);
+
 
 interface Die {
   kind: string;
@@ -297,6 +300,7 @@ interface Hold {
 
 interface Drop {
   gin?: number;
+  contents: Blend;
   /** Nozzle position at emission, even if the spritzer has since moved. */
   sprayFrom?: THREE.Vector3;
   source: string;
@@ -806,7 +810,7 @@ export class Engine {
         rec, model, body, heard: performance.now(), sent: 0, echoAt: 0, stillFor: 0, soakingUntil: 0,
         post: { p: new THREE.Vector3(...rec.p), for: 0 },
         rolling: false, nudges: 0, spun: Math.hypot(...rec.v) > 5,
-        slosh: { x: 0, y: 0, vx: 0, vy: 0, lastV: new THREE.Vector3() },
+        slosh: new Slosh(),
         pourDebt: 0, seenFill: rec.fill, hitAt: -Infinity, fizzAt: performance.now(), lit: false, soundAt: 0, stood: null, battedAt: -Infinity,
         whim: model.cat ? { mode: 'idle', until: performance.now() + 1500, since: performance.now(), yaw: 0, x: 0, y: 0, then: SIT, prey: null, bats: 0, batAt: 0, calmAt: 0, puddle: null, soberAt: performance.now() } : null,
         shownP: new THREE.Vector3(...rec.p), shownQ: new THREE.Quaternion(...rec.q), dripped: rec.wear,
@@ -1126,9 +1130,10 @@ export class Engine {
     const q = glass.body.rotation();
     const turn = new THREE.Quaternion(q.x, q.y, q.z, q.w);
     const made = [];
+    const level = vessel.zEmpty + glass.rec.fill * (vessel.zFull - vessel.zEmpty);
     for (let i = 0; i < 3; i++) {
       const a = i * Math.PI * 2 / 3;
-      const at = new THREE.Vector3(0.71 * Math.cos(a), 0.71 * Math.sin(a), vessel.zFull - 0.16)
+      const at = new THREE.Vector3(0.71 * Math.cos(a), 0.71 * Math.sin(a), level - 0.16)
         .applyQuaternion(turn).add(new THREE.Vector3(p.x, p.y, p.z));
       const rotation = turn.clone().multiply(new THREE.Quaternion().setFromAxisAngle(UP, a));
       made.push({ id: newId(), kind: 'ice', fill: 1, wear: 0, p: at.toArray(), q: rotation.toArray(), v: this.velocity(glass) });
@@ -1375,7 +1380,7 @@ export class Engine {
   /** Take over simulating a prop: I touched it last. */
   private claim(e: Prop): void {
     if (this.mine(e) || useGame.getState().session?.seat == null) return;
-    e.rec = { ...e.rec, by: TAB, claim: e.rec.claim + 1, n: 0, state: MOVING };
+    e.rec = { ...e.rec, by: TAB, claim: e.rec.claim + 1, n: 0, state: MOVING, splashAngle: undefined };
     props.set(e.rec.id, e.rec);
     e.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
     e.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -1599,7 +1604,10 @@ export class Engine {
       if (e.whim && poseOf(e.rec.wear) >= EAT && poseOf(e.rec.wear) < JUMP) this.munch(e, now);
       const { cloth } = e.model;
       if (cloth?.touching && e.rec.state !== RESTING && useRealism.getState().rings.length) {
-        const removed = wipeRings(cloth.touch.x * 100, -cloth.touch.y * 100, 130 * Math.sqrt(cloth.touching));
+        const touch = { x: cloth.touch.x * 100, y: -cloth.touch.y * 100 };
+        const reach = 130 * Math.sqrt(cloth.touching);
+        const cards = useRealism.getState().rings.some(r => r.on) ? this.nearbyCards(touch, reach) : [];
+        const removed = wipeRings(r => touchesRing(r, touch, reach, cards));
         if (removed && this.mine(e)) actions.unlock('mop');
       }
 
@@ -1689,7 +1697,7 @@ export class Engine {
       for (const e of this.entities.values()) {
         if (!this.mine(e)) continue;
         const moved = e.rec.state === MOVING || (e.rec.state === HELD && (now - e.sent > 900 || Math.hypot(...this.velocity(e)) > 0.15 || this.hold?.tipping || this.hold?.spraying));
-        if (moved || (e.echoAt && now >= e.echoAt)) {
+        if (moved || e.splashAngle != null || (e.echoAt && now >= e.echoAt)) {
           if (e.rec.state === RESTING) e.echoAt = 0;
           out.push(e);
         }
@@ -1715,6 +1723,11 @@ export class Engine {
     e.rec = { ...e.rec, n: e.rec.n + 1, state, p: [p.x, p.y, p.z], q: [q.x, q.y, q.z, q.w], v: state === RESTING ? [0, 0, 0] : this.velocity(e) };
     props.set(e.rec.id, e.rec);
     e.sent = now;
+    if (e.splashAngle != null) {
+      const splashAngle = e.splashAngle;
+      e.splashAngle = undefined;
+      return { ...e.rec, splashAngle };
+    }
     return e.rec;
   }
 
@@ -1753,9 +1766,8 @@ export class Engine {
   // --- drinks -----------------------------------------------------------------
 
   /**
-   * Liquid in a glass, and out of it. Whether a glass pours depends only on
-   * its tilt and how full it is, so every client works it out for itself;
-   * only the owner's count of what's left is shared.
+   * The owner decides how much escapes. A brief splash can fall between
+   * pose updates, so its direction travels with the next fill change.
    */
   private pour(e: Prop, dt: number, now: number): void {
     const { vessel } = e.model;
@@ -1768,16 +1780,7 @@ export class Engine {
     // Slosh: the surface is a damped spring kicked by the glass's acceleration.
     const s = e.slosh;
     const v = new THREE.Vector3(...(this.mine(e) ? this.velocity(e) : e.rec.v));
-    if (dt > 0) {
-      const ax = THREE.MathUtils.clamp((v.x - s.lastV.x) / dt, -300, 300);
-      const ay = THREE.MathUtils.clamp((v.y - s.lastV.y) / dt, -300, 300);
-      const h = Math.min(dt, 1 / 30);
-      s.vx += (-170 * s.x - 5 * s.vx + ax * 0.5) * h;
-      s.vy += (-170 * s.y - 5 * s.vy + ay * 0.5) * h;
-      s.x = THREE.MathUtils.clamp(s.x + s.vx * h, -0.7, 0.7);
-      s.y = THREE.MathUtils.clamp(s.y + s.vy * h, -0.7, 0.7);
-      s.lastV.copy(v);
-    }
+    s.step(v.x, v.y, dt);
     const level = (n: THREE.Vector3) => {
       const mid = (vessel.zEmpty + vessel.zFull) / 2;
       const along = mid + (vessel.zEmpty + fill * (vessel.zFull - vessel.zEmpty) - mid) * Math.abs(up);
@@ -1791,15 +1794,16 @@ export class Engine {
     }
 
     const dilution = mixer(e);
-    const liquid = LIQUIDS[PROPS[e.rec.kind].liquid!] as Liquid;
-    if (e.model.liquid && vessel.cup && (e.model.liquid.userData.dilution ?? 0) !== dilution) {
-      const u = e.model.liquid.uniforms;
-      e.model.liquid.userData.dilution = dilution;
-      u.body.value.set(liquid.body).lerp(SODA, dilution);
-      u.head.value = liquid.foam ? 0.42 * (1 - dilution) : 0;
-      if (!dilution && !liquid.fizz) u.fizz.value = 0;
+    const name = PROPS[e.rec.kind].liquid!;
+    const liquid: Liquid = LIQUIDS[name];
+    const mat = e.model.liquid;
+    let drink = mat?.userData.drink as ReturnType<typeof colorDrink> | undefined;
+    if (mat && vessel.cup) {
+      const contents = e.rec.contents ?? (mat.userData.original ??= { [name]: 1 });
+      if (drink?.contents !== contents) drink = mat.userData.drink = colorDrink(mat, contents);
     }
-    if (e.model.liquid && (liquid.fizz || dilution) && fill > 0.005) {
+    const fizz = drink?.fizz ?? !!liquid.fizz;
+    if (e.model.liquid && fizz && fill > 0.005) {
       if (Math.hypot(v.x, v.y, v.z) > 2) e.fizzAt = now;
       const left = Math.max(0, 1 - (now - e.fizzAt) / FIZZ_MS);
       const u = e.model.liquid.uniforms;
@@ -1812,52 +1816,67 @@ export class Engine {
 
     if (e.model.nozzle) return this.spray(e, dt, now);
 
-    // Somebody else's goes by their count: what's gone from it since I last
-    // looked came out, if it's tipped (and was drunk, if it isn't).
     const mine = this.mine(e);
-    const owed = mine ? 0 : Math.max(0, e.seenFill - fill);
-    if (mine || up > 0.97 || owed < 0.004) e.seenFill = mine || up > 0.97 || fill > e.seenFill ? fill : e.seenFill;
-    if (mine ? fill <= 0 : owed < 0.004 || up > 0.97) return;
-    // The lowest point of the rim. Liquid above it has nowhere to stay.
-    const down = new THREE.Vector3(0, 0, -1).addScaledVector(axis, up);
-    if (down.lengthSq() < 1e-6) {
+    const upright = up > 0.97;
+    const owed = Math.max(0, e.seenFill - fill);
+    // Without a splash direction an upright decrease is a sip.
+    if (mine) {
+      e.seenFill = fill;
+      if (fill <= 0) return;
+    } else if (!owed || (upright && e.rec.splashAngle == null)) {
+      e.seenFill = fill;
+      return;
+    }
+    if (upright && !vessel.cup) return;
+
+    // Find the point on the rim furthest beneath the moving surface.
+    const normal = upright ? new THREE.Vector3(s.x, s.y, 1).normalize() : UP;
+    const down = axis.clone().multiplyScalar(normal.dot(axis)).sub(normal);
+    if (upright && !mine) {
+      const a = e.rec.splashAngle!;
+      down.set(Math.cos(a), Math.sin(a), 0).projectOnPlane(axis).normalize();
+    } else if (down.lengthSq() < 1e-6) {
       if (up > 0) return;
-      // Exactly upside down, every point on the rim is equally low.
       down.set(1, 0, 0).applyQuaternion(e.shownQ);
     } else down.normalize();
-    const lip = new THREE.Vector3().copy(e.shownP).addScaledVector(axis, vessel.zLip).addScaledVector(down, vessel.lipR);
-    const over = level(UP) + Math.hypot(s.x, s.y) * vessel.lipR * 0.6 - lip.z;
+    const lip = e.shownP.clone().addScaledVector(axis, vessel.zLip).addScaledVector(down, vessel.lipR);
+    const slope = Math.hypot(s.x, s.y);
+    const over = level(normal) - normal.dot(lip) + (upright ? 0 : slope * vessel.lipR * 0.6);
     let out: number;
     if (mine) {
-      if (over <= 0.02 || up > 0.97) return;
-      out = Math.min(fill, Math.min(1, over * 1.4) * vessel.flow * dt);
-      if (out && e.rec.kind === 'water' && !this.flippedUntil) actions.unlock('spill');
+      if (over <= 0.02) return;
+      out = Math.min(fill, upright ? sloshLoss(slope, over, vessel.flow, dt) : Math.min(1, over * 1.4) * vessel.flow * dt);
+      if (!out) return;
+      if (upright) e.splashAngle = Math.atan2(down.y, down.x);
+      if (e.rec.kind === 'water' && !this.flippedUntil) actions.unlock('spill');
       e.rec = { ...e.rec, fill: fill - out < 0.004 ? 0 : fill - out };
       props.set(e.rec.id, e.rec);
     } else {
-      // Evenly, over the time until I hear more.
-      out = Math.min(owed, Math.max(owed * dt * 9, 0.1 * vessel.flow * dt));
-      e.seenFill -= out;
+      // Replay a splash at once, but spread a continuous pour over several frames.
+      out = upright ? owed : Math.min(owed, Math.max(owed * dt * 9, 0.1 * vessel.flow * dt));
+      e.seenFill = upright ? fill : e.seenFill - out;
     }
     this.busyUntil = now + 400;
     if (mine) this.spilledUntil = now + 8000;
 
     e.pourDebt += out * vessel.volume;
     const each = 520;
-    const tint = vessel.cup ? LIQUIDS.clubsoda : DIRTY;
-    const amount = vessel.cup ? dilution : Math.sqrt(e.rec.wear);
-    const absorb = liquid.absorb.map((a, i) => a + (tint.absorb[i] - a) * amount) as [number, number, number];
+    const contents = drink?.contents ?? { [name]: 1 };
+    const absorb = drink?.absorb ?? (e.rec.kind === 'bong'
+      ? liquid.absorb.map((a, i) => a + (DIRTY.absorb[i] - a) * Math.sqrt(e.rec.wear)) as Liquid['absorb']
+      : liquid.absorb);
     while (e.pourDebt >= each && this.drops.length < MAX_DROPS) {
       e.pourDebt -= each;
       const j = () => (Math.random() - 0.5) * 0.34;
       this.drops.push({
-        gin: e.rec.kind === 'gin' ? 1 : e.rec.gin,
-        source: e.rec.id, mixer: e.rec.kind === 'water' ? 1 : dilution, previous: lip.clone(),
+        gin: contents.gin, contents,
+        source: e.rec.id, mixer: (contents.water ?? 0) + (contents.clubsoda ?? 0), previous: lip.clone(),
         p: lip.clone().add(tmpV.set(j(), j(), j())),
-        v: v.clone().multiplyScalar(0.8).addScaledVector(axis, 2 + Math.max(0, over) * 2.5 * Math.max(0.2, lying)).add(tmpV.set(j() * 5, j() * 5, j() * 3)),
+        v: v.clone().multiplyScalar(0.8).addScaledVector(axis, 2 + Math.max(0, over) * 2.5 * Math.max(0.2, lying))
+          .addScaledVector(down, upright ? 6 : 0).add(tmpV.set(j() * 5, j() * 5, j() * 3)),
         amount: each, absorb, mine: this.mine(e), proof: (PROPS[e.rec.kind].proof ?? 0) * (1 - dilution),
         spirit: (PROPS[e.rec.kind].spirit ?? 0) * (1 - dilution), lit: !!useRealism.getState().fires[e.rec.id],
-        fizz: !!liquid.fizz || dilution > 0,
+        fizz,
       });
     }
   }
@@ -1913,7 +1932,7 @@ export class Engine {
       // Stagger emission within a frame so the jet stays continuous.
       const age = e.pourDebt / (volume * flow);
       const p = tip.clone().addScaledVector(v, age);
-      this.drops.push({ source: e.rec.id, mixer: 1, sprayFrom: tip, previous: tip.clone(), p, v, amount, mine,
+      this.drops.push({ source: e.rec.id, mixer: 1, contents: { clubsoda: 1 }, sprayFrom: tip, previous: tip.clone(), p, v, amount, mine,
         absorb: LIQUIDS.clubsoda.absorb, proof: 0, spirit: 0, lit: false, fizz: true });
     }
   }
@@ -1968,8 +1987,10 @@ export class Engine {
         const fill = Math.min(1, e.rec.fill + caught / volume);
         const ratio = caught / (fill * volume);
         const wear = THREE.MathUtils.lerp(e.rec.wear, d.mixer, ratio);
-        const gin = THREE.MathUtils.lerp(e.rec.gin ?? 0, d.gin ?? 0, ratio);
-        e.rec = { ...e.rec, fill, wear, gin };
+        const previous = e.rec.contents ?? { [PROPS[e.rec.kind].liquid!]: 1 };
+        if (makesGinTonic({ ...previous, fill: e.rec.fill }, d.contents)) actions.unlock('ginTonic');
+        const contents = blend(previous, d.contents, e.rec.fill ? ratio : 1);
+        e.rec = { ...e.rec, fill, wear, gin: contents.gin, contents };
         props.set(e.rec.id, e.rec);
         e.echoAt = now;
         if (d.fizz) e.fizzAt = now;
@@ -4190,11 +4211,13 @@ export class Engine {
         }
       }
       if (much === 1 && e.rec.kind === 'everclear' && useRealism.getState().fires[id]) actions.unlock('shot');
-      drink(e.rec.kind, Math.min(left, much) * (1 - mixer(e)));
-      refill(left - much)();
+      const serving = servingFill(e.rec.kind);
+      const taken = much === 1 ? left : Math.min(left, much * serving);
+      drink(e.rec.kind, taken / serving * (1 - mixer(e)));
+      refill(left - taken)();
     };
     const worn = (wear: number) => change(() => {
-      e.rec = { ...e.rec, wear, fill: 1, gin: undefined };
+      e.rec = { ...e.rec, wear, fill: servingFill(e.rec.kind), gin: undefined, contents: undefined };
       props.set(id, e.rec);
     });
     const { puff } = PROPS[e.rec.kind];
@@ -4265,7 +4288,7 @@ export class Engine {
                 if (!e.rec.fill) actions.unlock('refill');
                 const inside = [...this.entities.values()].filter(o => o.model.ice && this.glassAround(o.shownP, o) === e);
                 removeProps(inside.map(o => o.rec.id));
-                e.rec = { ...e.rec, fill: 1, wear: 0, gin: undefined };
+                e.rec = { ...e.rec, fill: servingFill(e.rec.kind), wear: 0, gin: undefined, contents: undefined };
                 this.addIce(e);
               }) } : { label: 'Refill', action: worn(0) },
               {
@@ -4662,23 +4685,24 @@ export class Engine {
     if (c.on) carveCardLive(c.on.guid, []);
   }
 
-  /** The top card at a spot on the table, and where on it that is. */
-  private cardUnder(p: { x: number; y: number }): { guid: string; side: string; at: { x: number; y: number } } | null {
-    let top = -Infinity;
-    let found: ReturnType<Engine['cardUnder']> = null;
+  private nearbyCards(p: { x: number; y: number }, radius: number) {
+    const nearby = [];
     const { cards } = useGame.getState();
     for (const guid in cards) {
       const c = cards[guid];
-      if (c.zone !== 'battlefield' || c.die || (c.z ?? 0) < top || Math.hypot(c.x - p.x, c.y - p.y) > CARD_H) continue;
+      if (c.zone !== 'battlefield' || c.die || Math.hypot(c.x - p.x, c.y - p.y) > CARD_H + radius) continue;
       const el = this.host.ownerDocument.querySelector<HTMLElement>(`.tcard[data-guid="${CSS.escape(guid)}"]`);
       const a = (-Number(/rotate\((-?[\d.e-]+)deg/.exec(el?.style.transform ?? '')?.[1] ?? 0) * Math.PI) / 180;
       const [dx, dy] = [p.x - c.x, p.y - c.y];
       const at = { x: dx * Math.cos(a) - dy * Math.sin(a) + CARD_W / 2, y: dx * Math.sin(a) + dy * Math.cos(a) + CARD_H / 2 };
-      if (at.x < 0 || at.y < 0 || at.x > CARD_W || at.y > CARD_H) continue;
-      top = c.z ?? 0;
-      found = { guid, side: el?.dataset.side ?? 'front', at };
+      nearby.push({ guid, side: el?.dataset.side ?? 'front', at, angle: a, z: c.z ?? 0 });
     }
-    return found;
+    return nearby.reverse().sort((a, b) => b.z - a.z);
+  }
+
+  /** The top card at a spot on the table, and where on it that is. */
+  private cardUnder(p: { x: number; y: number }) {
+    return this.nearbyCards(p, 0).find(({ at }) => at.x >= 0 && at.y >= 0 && at.x <= CARD_W && at.y <= CARD_H) ?? null;
   }
 
   /** How a knife is held: pointing away from me and down, edge first. */
@@ -4804,10 +4828,10 @@ export class Engine {
       const ms = now - at.since;
       const px = at.x * 100;
       const py = -at.y * 100;
-      // On a card, the sleeve gets it.
-      if (ms > RING_MS && !this.covered(px, py) && !this.coasterAt(at.x, at.y)) {
+      if (ms > RING_MS && !this.coasterAt(at.x, at.y)) {
         if (this.mine(e) && !leaving) actions.unlock('ring');
-        addRing({ x: Math.round(px), y: Math.round(py), r: Math.round(vessel.base * 100), wet: Math.min(1, ms / FULL_RING_MS) });
+        const ring = { x: Math.round(px), y: Math.round(py), r: Math.round(vessel.base * 100), wet: Math.min(1, ms / FULL_RING_MS) };
+        splitRing(ring, this.nearbyCards(ring, ring.r)).forEach(addRing);
       }
     } else if (!at && !leaving && e.rec.state === RESTING && e.rec.fill > 0.05) {
       const upright = 1 - 2 * (e.rec.q[0] ** 2 + e.rec.q[1] ** 2) > 0.97;
