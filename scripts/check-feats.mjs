@@ -43,7 +43,7 @@ try {
   await page.getByText('Cast a spell').click();
   await page.getByLabel('Secret phrase').fill('Omniscience');
   await page.getByRole('button', { name: 'Cast', exact: true }).click();
-  assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), true);
+  assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), false);
   await page.getByText('End for everyone').click();
   await page.keyboard.press('Escape');
 
@@ -132,7 +132,7 @@ try {
     lift(bare);
     if (useRealism.getState().rings.length !== 1) throw Error('Bare felt should have a ring');
     const { useUI } = window.__playmat;
-    for (const kind of ['pretzel', 'chip', 'pizza']) {
+    for (const kind of ['pretzel', 'pizza']) {
       spawn(kind, { x: 800, y: 800 });
       const prop = [...engine.entities.values()].find(e => e.rec.kind === kind);
       engine.openMenu(prop, 10, 10);
@@ -296,6 +296,30 @@ try {
     for (const goal of ['flight', 'blackTan', 'citrus', 'cuba', 'cinnamon']) {
       if (!useEarned.getState().includes(goal)) throw Error('Missing ' + goal);
     }
+    engine.dispose();
+  });
+  await seat();
+  await page.evaluate(async () => {
+    const { Engine } = await import('/src/realism/engine.ts');
+    const { spawn, removeProps, props } = await import('/src/realism/sync.ts');
+    const { available, earn, useEarned } = await import('/src/achievements.ts');
+    const { useUI } = window.__playmat;
+    const engine = await Engine.create(document.body, document.createElement('canvas'));
+    removeProps([...props.keys()]);
+    for (const goal of ['sip', 'refill', 'citrus']) earn(goal);
+    const put = (kind, x) => spawn(kind, { x, y: 1000 });
+    put('cola', 400);
+    put('lime', 800);
+    put('cola', 1200);
+    if (available('moxe')) throw Error('Duplicate cans counted for metalcraft');
+    put('energy', 1600);
+    if (!available('moxe')) throw Error('Three different soft drink cans missed Mox Opal');
+    put('moxe', 2000);
+    const can = [...engine.entities.values()].find(e => e.rec.kind === 'moxe');
+    engine.openMenu(can, 10, 10);
+    useUI.getState().ctxMenu.items.find(i => i.label === 'Take a sip').action();
+    useUI.getState().openCtxMenu(null);
+    if (!useEarned.getState().includes('maine') || can.rec.fill >= 1) throw Error('Mox-E sip failed');
     engine.dispose();
   });
   await seat();

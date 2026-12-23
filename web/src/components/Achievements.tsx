@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useGame } from '../store';
-import { castBasics, pinGoal, resetAchievements, shareHint, setOmniscience } from '../realism/sync';
+import { castBasics, castDearOldMaine, pinGoal, resetAchievements, shareHint, setOmniscience } from '../realism/sync';
 import { type Notice, useParty, union, useOmniscience, parseSpell, available, feats, ids, itemName, prize, rewards, useEarned, useNotices } from '../achievements';
 import './achievements.css';
 
@@ -8,18 +8,23 @@ function Spellbook() {
   const omniscience = useOmniscience(s => s.enabled);
   const seated = useGame(s => s.session?.seat != null);
   const [result, setResult] = useState('');
-  if (omniscience) return <div className="feat-cheat" role="status">
-    <strong>Omniscience</strong> · All items and goals revealed. Progress paused for the table.
+  const banner = omniscience && <div className="feat-cheat" role="status">
+    <strong>Omniscience</strong> · All goals revealed. The Honors Stein requires a separate unlock. Progress paused for the table.
     {seated && <button className="small" onClick={() => setOmniscience(false)}>End for everyone</button>}
   </div>;
-  if (!seated) return null;
-  return <details className="feat-spell">
+  if (!seated) return banner;
+  return <>{banner}<details className="feat-spell">
     <summary>Cast a spell</summary>
     <form onSubmit={e => {
       e.preventDefault();
       const input = e.currentTarget.elements.namedItem('spell') as HTMLInputElement;
       const spell = parseSpell(input.value);
-      if (spell === 'basics') {
+      if (spell === 'honors') {
+        castDearOldMaine();
+        setResult('Dear Old Maine. The Maine Phase Honors Stein is available for this table.');
+      } else if (spell === 'basics' && omniscience) {
+        setResult('End Omniscience before casting Back to Basics.');
+      } else if (spell === 'basics') {
         const skipped = castBasics();
         setResult(skipped ? `Back to Basics. Skipped ahead ${skipped} achievements: the basic items are unlocked.` : 'Back to Basics. The table already has all the basic items.');
       } else {
@@ -32,7 +37,7 @@ function Spellbook() {
       <button className="small">Cast</button>
     </form>
     {result && <p role="status">{result}</p>}
-  </details>;
+  </details></>;
 }
 
 export function Achievements() {
@@ -110,7 +115,7 @@ export function Achievements() {
           <span>{seated ? `${era ? 'Room was reset · ' : ''}Saved here · ${saved.length}/${ids.length}` : 'Spectating'}</span>
         </div>
         {pin && <button className="small feat-pin" onClick={() => setSearch(feats[pin].name)}>⚑ Table goal · {feats[pin].name}</button>}
-        <Spellbook />
+        <Spellbook key={era} />
         <nav aria-label="Achievement filters">
           {Object.entries(groups).map(([name, list]) => <button className="small" key={name}
             aria-pressed={!search.trim() && filter === name}

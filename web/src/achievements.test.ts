@@ -56,7 +56,7 @@ it('reaches every goal and menu item with no starting props', async () => {
   expect(menu.filter(k => !available(k, earned, false))).toEqual([]);
 });
 
-it('temporarily opens the entire menu without changing the save', async () => {
+it('keeps the Honors Stein out of Omniscience without changing the save', async () => {
   vi.resetModules();
   const { available, parseSpell, useOmniscience, earn, useEarned } = await import('./achievements');
   earn('sip');
@@ -65,12 +65,36 @@ it('temporarily opens the entire menu without changing the save', async () => {
   expect(available('honors')).toBe(false);
   useOmniscience.setState({ enabled: true });
   expect(available('rack')).toBe(true);
-  expect(available('honors')).toBe(true);
+  expect(available('honors')).toBe(false);
   expect(earn('pizza')).toBe(false);
   useOmniscience.setState({ enabled: false });
   expect(useEarned.getState()).toEqual(['sip']);
   expect(available('cola')).toBe(true);
   expect(available('rack')).toBe(false);
+});
+
+it('shares Dear Old Maine within one room without granting achievements', async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
+  vi.resetModules();
+  const { parseSpell, joinParty, resetParty, available, startOver, useParty, tableGoals, useEarned } = await import('./achievements');
+  expect(parseSpell('  Dear  old MAINE ')).toBe('honors');
+  resetParty(false, 'ROOM');
+  const before = useParty.getState();
+  const spell = { ...before, honors: true };
+  joinParty('bob', [], spell, 'Bob');
+  joinParty('carol', [], before, 'Carol');
+  expect(available('honors')).toBe(true);
+  expect(available('water')).toBe(false);
+  expect(tableGoals()).toEqual([]);
+  expect(useEarned.getState()).toEqual([]);
+  resetParty(false, 'OTHER');
+  expect(available('honors')).toBe(false);
+  resetParty(false, 'ROOM');
+  expect(available('honors')).toBe(true);
+  startOver(10);
+  joinParty('bob', [], spell, 'Bob');
+  expect(available('honors')).toBe(false);
 });
 
 it('celebrates a complete union once without saving borrowed goals or carrying them to another room', async () => {
@@ -247,4 +271,16 @@ it('matches land types and Gingerbrute on the exposed face', () => {
   expect(spillGoals({ stout: 1 }, 'Swamp Mosquito', 'Creature — Insect')).toEqual([]);
   expect(spillGoals({ ginger: 1 }, 'Gingerbrute', 'Artifact Creature — Food Golem')).toEqual(['ginger']);
   expect(spillGoals({ wine: 1 }, 'Gingerbrute', 'Artifact Creature — Food Golem')).toEqual([]);
+});
+
+it('keeps drink branding off menus, activity messages and achievement instructions', async () => {
+  const { feats, itemName, prize } = await import('./achievements');
+  const { PROPS } = await import('./realism/catalog');
+  expect(prize('cellar')).toBe('Can of red ale');
+  expect(prize('metalcraft')).toBe('Can of bitter soda');
+  const instructions = Object.values(feats).map(({ hint, task }) => hint + ' ' + task).join(' ');
+  for (const [kind, prop] of Object.entries(PROPS)) {
+    if (prop.group !== 'drink' || !prop.brand) continue;
+    expect([itemName(kind), prop.noun, instructions].join(' ')).not.toContain(prop.brand[0]);
+  }
 });

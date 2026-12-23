@@ -29,8 +29,8 @@ async function checkTable(page) {
   await page.getByText('Omniscience', { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(async () => {
     const { available, earn } = await import('/src/achievements.ts');
-    return [available('honors'), earn('pizza')];
-  }), [true, false]);
+    return [available('honors'), available('rack'), earn('pizza')];
+  }), [false, true, false]);
 }
 
 try {
@@ -66,11 +66,17 @@ try {
   const { page: guest } = await join('Observer', room, true);
   await checkTable(guest);
   assert.equal(await guest.getByText('End for everyone').count(), 0);
+  await bob.getByLabel('Secret phrase').fill('Dear old Maine');
+  await bob.getByRole('button', { name: 'Cast', exact: true }).click();
+  for (const page of [alice, bob, guest]) {
+    await page.waitForFunction(async () => (await import('/src/achievements.ts')).available('honors'));
+  }
+  assert.deepEqual(await saved(bob), ['cheese', 'pretzel', 'spill']);
   await alice.getByText('End for everyone').click();
   for (const page of [alice, bob, guest]) {
     await page.getByText('Omniscience', { exact: true }).waitFor({ state: 'detached' });
     assert.equal(await page.getByText('Cast a spell').count(), page === guest ? 0 : 1);
-    assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), false);
+    assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), true);
   }
   await perform(alice, 'chip');
   await guest.getByText('Shared 4').waitFor();
@@ -84,6 +90,9 @@ try {
   for (const page of [alice, bob, guest]) await page.getByText('Table · 0/').waitFor();
   assert.deepEqual(await saved(alice), ['cheese', 'chip', 'spill']);
   assert.deepEqual(await saved(bob), ['cheese', 'chip', 'pretzel', 'spill']);
+  for (const page of [alice, bob]) {
+    assert.equal(await page.evaluate(async () => (await import('/src/achievements.ts')).available('honors')), false);
+  }
   await perform(bob, 'pretzel');
   for (const page of [alice, bob]) await page.getByText('Earned 1', { exact: true }).waitFor();
   assert.deepEqual(await saved(alice), ['cheese', 'chip', 'pretzel', 'spill']);

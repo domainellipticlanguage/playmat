@@ -412,10 +412,11 @@ export function spawn(kind: string, at: { x: number; y: number }, throwing = { x
   engineHooks.props?.([rec.id]);
   sendProps([rec]);
   if (kind === 'water') engineHooks.ice?.(rec.id);
-  const { needs } = feats.cellar;
-  if (needs.includes(kind)) {
+  for (const goal of ['cellar', 'metalcraft'] as const) {
+    const { needs } = feats[goal];
+    if (!needs.includes(kind)) continue;
     const here = new Set([...props.values()].filter(p => p.p[2] >= 0 && !onFloor({ x: p.p[0] * 100, y: -p.p[1] * 100 })).map(p => p.kind));
-    if (needs.every(k => here.has(k))) actions.unlock('cellar');
+    if (needs.every(k => here.has(k))) actions.unlock(goal);
   }
 }
 
@@ -515,6 +516,13 @@ export function resetAchievements(): void {
 export function eraseAchievements(): void {
   eraseSaved();
   shareParty();
+}
+
+export function castDearOldMaine(): void {
+  if (!seated() || useParty.getState().honors) return;
+  useParty.setState({ honors: true });
+  shareParty();
+  actions.logNote('unlocked the Maine Phase Honors Stein for the table');
 }
 
 export function castBasics(): number {

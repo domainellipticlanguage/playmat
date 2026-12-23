@@ -20,7 +20,9 @@ export const feats = {
   mop: goal('Disenchant', 'The ring comes off with a little work.', 'Wipe away a condensation ring with a napkin.', ['water', 'napkin'], 'clubsoda'),
   refill: goal('Second Sunrise', 'Empty the well and draw again.', 'Refill an empty water glass with ice.', ['water'], 'lime'),
   chip: goal('Bite Down', 'One crisp is never enough.', 'Eat a potato chip.', ['chip']),
-  cola: goal('Mox Opal', 'A zero-cost soft drink.', 'Take a sip of Mox Cola.', ['cola'], 'orange'),
+  cola: goal('Nicol Bolas, the Ravager', 'Even an Elder Dragon gets thirsty.', 'Take a sip of cola.', ['cola'], 'orange'),
+  metalcraft: goal('Mox Opal', 'Metalcraft counts aluminum. Three different soft drink cans should do it.', 'Set out a can each of cola, lemon-lime soda and energy drink.', ['cola', 'lime', 'energy'], 'moxe'),
+  maine: goal('State-Based Actions', 'Look for the orange can with the pointing wizard.', 'Take a sip of bitter soda.', ['moxe']),
   corn: goal('Crack Open', 'Listen for the crunch of a golden triangle.', 'Eat a tortilla chip.', ['tortilla'], 'queso'),
   dip: goal('Lava Spike', 'Point the golden triangle at the molten core.', 'Dip a tortilla chip in queso.', ['tortilla', 'queso'], 'chip'),
   crumble: goal('Crumbling Vestige', 'Some chips aren’t built for this.', 'Bring a potato chip to a queso fight.', ['chip', 'queso']),
@@ -32,23 +34,23 @@ export const feats = {
   crust: goal('Leave No Trace', 'Three bites past the cheese.', 'Finish the pizza crust one bite at a time.', ['pizza']),
   // The bar
   solo: goal('Solitude', 'Start the party with a sip of red.', 'Take a sip from a red Solo cup.', ['solo'], 'pong'),
-  lager: goal('Llanowar Elves', 'Tap the greenest brewery.', 'Take a sip of Llanowar lager.', ['lager'], 'stein'),
+  lager: goal('Llanowar Elves', 'Tap the greenest brewery.', 'Take a sip of lager.', ['lager'], 'stein'),
   smash: goal('Shatter', 'Glass loses to gravity.', 'Knock a breakable drink off the table.', ['water'], 'rootbeer'),
   siphon: goal('Gush', 'Try the blue ring on the siphon.', 'Spray club soda.', ['clubsoda'], 'gin'),
   mix: goal('Simic Combine', 'A little fizz needs room at the top.', 'Catch club soda in a partially full open drink.', ['clubsoda', 'water'], 'rum'),
-  ginTonic: goal('Gin-Gitaxias', 'Out of tonic? The club soda spritzer will do.', 'Give the Juniper Order a little fizz.', ['gin', 'clubsoda', 'water']),
+  ginTonic: goal('Gin-Gitaxias', 'Out of tonic? The club soda spritzer will do.', 'Mix gin with club soda.', ['gin', 'clubsoda', 'water']),
   pour: goal('Transmute', 'One glass gives, another receives.', 'Pour liquid from one vessel into another.', ['water'], 'pils'),
   rocks: goal('Cold Snap', 'Take a cube somewhere stronger.', 'Drop ice into a tumbler of rum.', ['water', 'rum'], 'everclear'),
-  citrus: goal('Citrus Conclave', 'Three colors of bubbles. One glass.', 'Mix orange soda, lemon-lime and ginger ale.', ['orange', 'lime', 'rootbeer', 'water'], 'energy'),
-  flight: goal('Collected Company', 'Two lagers and a handle.', 'Bring Llanowar lager and pilsner together in a stein.', ['lager', 'pils', 'stein'], 'ipa'),
+  citrus: goal('Citrus Conclave', 'Three colors of bubbles. One glass.', 'Mix orange soda, lemon-lime soda and ginger ale.', ['orange', 'lime', 'rootbeer', 'water'], 'energy'),
+  flight: goal('Collected Company', 'Two lagers and a handle.', 'Bring lager and pilsner together in a stein.', ['lager', 'pils', 'stein'], 'ipa'),
   cellar: goal('Vintage', 'A red, a green bottle and a botanical spirit.', 'Set out wine, IPA and gin together.', ['wine', 'ipa', 'gin'], 'can'),
   toast: goal('Raise the Alarm', 'Red ale meets red plastic.', 'Pour red ale into a Solo cup.', ['can', 'solo'], 'stout'),
   stout: goal('Dark Ritual', 'Three black mana in a single pint.', 'Drench a Swamp in stout.', ['stout']),
   cinnamon: goal('Fire // Ice', 'A split card in a single glass.', 'Pour Fireball over ice.', ['fireball', 'water']),
-  cuba: goal('Cuba Libre', 'Free the Mox from its can.', 'Serve rum and Mox Cola on the rocks.', ['rum', 'cola', 'water']),
+  cuba: goal('Cuba Libre', 'Free the dragon from its can.', 'Serve rum and cola on the rocks.', ['rum', 'cola', 'water']),
   bloodMoon: goal('Blood Moon', 'That dual land looks a little red.', 'Spill wine on a nonbasic land.', ['wine']),
   ginger: goal('Syr Ginger, the Meal Ender', 'Run, run, as fast as you can.', 'Give Gingerbrute a shower of ginger ale.', ['rootbeer']),
-  blackTan: goal('Black and Tan', 'One pint, two shades of beer.', 'Mix stout and Llanowar lager in a pint glass.', ['stout', 'lager']),
+  blackTan: goal('Black and Tan', 'One pint, two shades of beer.', 'Mix stout and lager in a pint glass.', ['stout', 'lager']),
   // Companions and games
   bounce: goal('Rebound', 'Give that little white sphere some air.', 'Use Bounce it on a ping pong ball.', ['pong'], 'cat'),
   sink: goal('Into the Roil', 'Try the wide red rim.', 'Land a ping pong ball inside a Solo cup.', ['pong', 'solo'], 'rack'),
@@ -61,13 +63,13 @@ export const feats = {
   paw: goal('Gravity Well', 'One little paw and target drink loses flying.', 'Let a cat knock a drink off the table.', ['cat', 'water']),
   lick: goal('Snow-Covered Plains', 'A loose cube makes a cool treat.', 'Let a cat lick an ice cube on the table.', ['cat', 'water']),
   wired: goal('Haste', 'Even a cat can outrun a raptor.', 'Let a cat get wired on spilled energy drink.', ['cat', 'energy']),
-  recovery: goal('Nine Lives', 'An Amped Raptor can undo a tipsy mistake.', 'Have a drunk cat recover by lapping energy drink.', ['cat', 'energy', 'solo']),
+  recovery: goal('Nine Lives', 'An energy drink can undo a tipsy mistake.', 'Have a drunk cat recover by lapping energy drink.', ['cat', 'energy', 'solo']),
   flip: goal('Cataclysm', 'Upend the world in feline company.', 'Flip the table with a cat on it.', ['cat']),
   // Knife work
   disarm: goal('Disarm', 'Even a Swiss Army needs to lay down its arms.', 'Fold the blade of the Swiss Army knife.', ['knife']),
   snip: goal('Cut // Ribbons', 'A clean pass from edge to edge.', 'Cut a napkin in two with the Swiss Army knife.', ['knife', 'napkin'], 'marshmallow'),
   worm: goal('Wurmcoil Engine', 'One Wurm dies. Two take its place.', 'Cut a gummy worm in two.', ['knife', 'worm'], 'jelloshot'),
-  swell: goal('Ginormous Growth', 'The Juniper Order gives target Wurm +3/+3.', 'Fully swell a gummy worm in a cup or spill. At least half of what it absorbs must be gin.', ['worm', 'gin']),
+  swell: goal('Ginormous Growth', 'Gin gives target Wurm +3/+3.', 'Fully swell a gummy worm in a cup or spill. At least half of what it absorbs must be gin.', ['worm', 'gin']),
   skewer: goal('Equip 1', 'The pointy end has another use.', 'Skewer a marshmallow on the knife.', ['knife', 'marshmallow'], 'lighter'),
   double: goal('Two-Headed Giant', 'The blade has a second slot.', 'Skewer two marshmallows on the same knife.', ['knife', 'marshmallow']),
   crush: goal('Crush the Weak', 'The cup is disposable.', 'Crush a full jello shot cup.', ['jelloshot']),
@@ -149,10 +151,10 @@ export const originals = new Set([
   'grinder', 'bud', 'ashtray', 'cat', 'knife', 'pong', 'napkin', 'rack',
 ]);
 
-/** Both are for the whole room. Omniscience lasts until it's ended, with
- * progress paused meanwhile; Back to Basics is over at once (`skipAhead`). */
-export function parseSpell(phrase: string): 'omniscience' | 'basics' | null {
+/** Spells apply to the whole table. Only Omniscience pauses progress. */
+export function parseSpell(phrase: string): 'omniscience' | 'basics' | 'honors' | null {
   switch (phrase.trim().toLowerCase().replace(/\s+/g, ' ')) {
+    case 'dear old maine': return 'honors';
     case 'omniscience': return 'omniscience';
     case 'basics':
     case 'back to basics': return 'basics';
@@ -166,6 +168,8 @@ const omniscient = () => useOmniscience.getState().enabled;
 // Only live discoveries go into the browser save. Room snapshots may open
 // the menu but never write personal history, even when a player reconnects.
 export interface Party {
+  /** Dear Old Maine grants the stein without adding any discoveries. */
+  honors?: boolean;
   shared: Feat[];
   hints: Feat[];
   pin: Feat | null;
@@ -174,7 +178,7 @@ export interface Party {
    * the room counts there, whatever its players have saved. */
   era: number;
 }
-const emptyParty = (): Party => ({ shared: [], hints: [], pin: null, n: 0, era: 0 });
+const emptyParty = (): Party => ({ honors: false, shared: [], hints: [], pin: null, n: 0, era: 0 });
 export const useParty = create<Party>(emptyParty);
 let spectating = false;
 const peers = new Map<string, { saved: Set<Feat>; seen: number }>();
@@ -195,14 +199,18 @@ function recall(): Party {
   try {
     const { room: of, party } = JSON.parse(localStorage.getItem(roomKey) ?? '{}');
     if (room && of === room && Number.isSafeInteger(party.era) && Number.isSafeInteger(party.n)) {
-      return { shared: known(party.shared), hints: known(party.hints), pin: isFeat(party.pin) ? party.pin : null, n: party.n, era: party.era };
+      const honors = party.honors === true;
+      if (!party.era) return { ...emptyParty(), honors };
+      return { honors, shared: known(party.shared), hints: known(party.hints), pin: isFeat(party.pin) ? party.pin : null, n: party.n, era: party.era };
     }
   } catch { /* Private browsing or a damaged save. */ }
   return emptyParty();
 }
 useParty.subscribe(party => {
-  if (!room || !party.era) return;
-  try { localStorage.setItem(roomKey, JSON.stringify({ room, party })); } catch { /* This tab only. */ }
+  if (!room || (!party.era && !party.honors)) return;
+  // Before a reset, borrowed goals should never persist with the spell.
+  const snapshot = party.era ? party : { ...emptyParty(), honors: true };
+  try { localStorage.setItem(roomKey, JSON.stringify({ room, party: snapshot })); } catch { /* This tab only. */ }
 });
 
 export function resetParty(observer = false, code = '') {
@@ -228,7 +236,7 @@ export function eraseSaved() {
   if (!era) useParty.setState({ shared: shared.filter(id => [...peers.values()].some(p => p.saved.has(id))) });
   try {
     localStorage.setItem(key, '[]');
-    if (!era) localStorage.removeItem(roomKey);
+    if (!era && !useParty.getState().honors) localStorage.removeItem(roomKey);
   } catch { /* Nothing was saved. */ }
 }
 
@@ -244,7 +252,8 @@ export function joinParty(player: string, personal: Feat[], party: Party, name: 
   const shared = union(current.shared, union(current.era ? [] : own, stale ? [] : known(party.shared)));
   const hints = union(current.hints, stale ? [] : known(party.hints));
   const newer = !stale && Number.isSafeInteger(party.n) && party.n <= 1e15 && party.n > current.n && (party.pin === null || isFeat(party.pin));
-  useParty.setState({ shared, hints, ...(newer && { pin: party.pin, n: party.n }) });
+  const honors = current.honors || (!stale && party.honors === true);
+  useParty.setState({ shared, hints, honors, ...(newer && { pin: party.pin, n: party.n }) });
   if (before.length < ids.length && tableGoals().length === ids.length) {
     announce(shared.find(id => !before.includes(id))!, name, true, false, true);
   }
@@ -272,8 +281,8 @@ export function discover(id: string, name: string, mine: boolean, seated: boolea
 }
 
 export function available(kind: string, earned = tableGoals(), all = omniscient()): boolean {
+  if (kind === 'honors') return earned.length === ids.length || useParty.getState().honors === true;
   if (all) return true;
-  if (kind === 'honors') return earned.length === ids.length;
   const need = rewards.get(kind);
   return !!need && earned.includes(need);
 }

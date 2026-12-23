@@ -4272,6 +4272,7 @@ export class Engine {
         switch (e.rec.kind) {
           case 'water': actions.unlock('sip'); break;
           case 'cola': actions.unlock('cola'); break;
+          case 'moxe': actions.unlock('maine'); break;
           case 'solo': actions.unlock('solo'); break;
           case 'lager': actions.unlock('lager'); break;
         }

@@ -9,6 +9,7 @@ import { napkin, type Cloth } from './cloth';
 import { Marshmallow, fish, jello, jelloshot, papercup, worm, type Jiggle, type Worm } from './soft';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildCat, type CatRig } from './cat';
+import { cocaBolas, moxE, redBlast } from './labels';
 import { sausage } from './sausage';
 import { Dip, chipHalf, dollop, queso, tortilla, type Queso } from './queso';
 import { LIQUIDS, PROPS, servings, type Shape } from './catalog';
@@ -397,7 +398,7 @@ const PROFILES: Record<'bottle' | 'nip' | 'gin' | 'spritzer' | 'soda' | 'shot' |
 
 function label(brand: [string, string], paper: string, ink: string): THREE.CanvasTexture {
   const electric = brand[1] === 'ENERGY';
-  const soda = ['COLA', 'ORANGE', 'LEMON-LIME'].includes(brand[1]);
+  const soda = ['ORANGE', 'LEMON-LIME'].includes(brand[1]);
   // Print once, wrap twice. Centre a panel over the cylinder seam.
   const art = canvasTexture(512, 384, (g) => {
     g.fillStyle = paper;
@@ -405,6 +406,9 @@ function label(brand: [string, string], paper: string, ink: string): THREE.Canva
     g.translate(256, 192);
     g.textAlign = 'center';
     g.fillStyle = ink;
+    if (brand[0] === 'Mox-E') return moxE(g, brand, ink);
+    if (brand[0] === 'Coca-Bolas') return cocaBolas(g, brand[0], ink);
+    if (brand[0] === 'Red Ale-mental Blast') return redBlast(g, brand[0], ink);
     if (electric) {
       g.transform(1, -0.09, -0.17, 1, 0, 0);
       for (let i = -1; i <= 1; i++) {
@@ -421,6 +425,47 @@ function label(brand: [string, string], paper: string, ink: string): THREE.Canva
         g.fillStyle = i ? ink : '#faf8ed';
         g.fillText(word.toUpperCase(), 0, -13 + i * 91, 425);
       }
+    } else if (brand[0] === 'Bitterblossom') {
+      // A faerie silhouetted against a violet moon.
+      const halo = g.createRadialGradient(0, -82, 8, 0, -82, 194);
+      halo.addColorStop(0, '#8233b5');
+      halo.addColorStop(1, paper);
+      g.fillStyle = halo;
+      g.fillRect(-256, -192, 512, 384);
+      g.fillStyle = ink;
+      g.beginPath();
+      g.arc(0, -94, 66, 0, 2 * Math.PI);
+      g.fill();
+      for (const side of [-1, 1]) {
+        g.save();
+        g.scale(side, 1);
+        g.fillStyle = '#b678ed';
+        g.fillRect(-256, 178, 512, 4);
+        g.fillRect(-256, -182, 512, 4);
+        g.fillRect(78, 119, 154, 3);
+        for (const [x, y] of [[75, -139], [176, -75], [209, -121], [137, -32]]) {
+          g.fill(new Path2D(`M${x} ${y - 13} l4 10 8 3 -8 3 -4 10 -4 -10 -8 -3 8 -3Z`));
+        }
+        g.lineWidth = 4;
+        g.strokeStyle = '#deb1ff';
+        g.fillStyle = '#852ccb';
+        const wings = new Path2D('M6 -80 Q62 -138 163 -148 Q130 -76 54 -77 Q96 -75 103 -28 Q48 -27 6 -80Z');
+        g.fill(wings);
+        g.stroke(wings);
+        g.stroke(new Path2D('M12 -80 Q80 -98 153 -143 M28 -74 Q72 -63 93 -34'));
+        g.restore();
+      }
+      g.fillStyle = paper;
+      g.beginPath();
+      g.arc(0, -108, 15, 0, 2 * Math.PI);
+      g.fill();
+      g.fill(new Path2D('M-14 -110 Q-37 -145 -7 -126 L4 -115 M-6 -98 L-13 -85 -44 -62 -12 -74 -9 -62 -32 -37 -7 -44 5 -7 8 -45 30 -37 9 -64 13 -79 35 -95 45 -125 28 -101 5 -93Z'));
+      g.fillStyle = ink;
+      g.font = 'bold italic 81px Georgia, serif';
+      g.fillText(brand[0], 0, 63, 352);
+      g.font = 'bold 54px Georgia, serif';
+      g.fillText(brand[1].split('').join(' '), 0, 139, 126);
+      return;
     } else if (brand[0] === 'Syr Ginger’s') {
       const gold = '#c08a26';
       for (const y of [-187, 167]) {
@@ -435,6 +480,7 @@ function label(brand: [string, string], paper: string, ink: string): THREE.Canva
       g.fillStyle = ink;
       g.font = '900 76px Georgia, serif';
       g.fillText('A L E', 0, 123);
+      return;
     } else if (soda) {
       g.globalAlpha = 0.26;
       for (let i = 0; i < 24; i++) {
@@ -442,6 +488,7 @@ function label(brand: [string, string], paper: string, ink: string): THREE.Canva
         g.fill(new Path2D('M0 0 L-8 -340 L25 -340 Z'));
       }
       g.globalAlpha = 1;
+      if (brand[0] === 'Lime Walk') g.translate(0, -21);
       g.rotate(-0.12);
       g.beginPath();
       g.ellipse(0, -15, 224, 112, 0, 0, 7);
@@ -486,6 +533,11 @@ function label(brand: [string, string], paper: string, ink: string): THREE.Canva
     g.fillStyle = ink;
     g.font = '900 38px sans-serif';
     g.fillText(brand[1].split('').join(' '), 0, 150, 394);
+    if (brand[0] === 'Lime Walk') {
+      g.font = 'bold italic 29px Georgia, serif';
+      g.fillStyle = '#fffde3';
+      g.fillText('Take an extra sip after this one.', 0, 189, 345);
+    }
   });
   art.wrapS = THREE.RepeatWrapping;
   art.repeat.x = 2;
@@ -843,11 +895,11 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       const foil = solid('#bc1a12', 0.32, { side: THREE.DoubleSide });
       object.add(mesh(lathe([[0.33, 2.58], [0.35, 2.66], [0.35, 3.1], [0.37, 3.13], [0.37, 3.2]], half, 32), foil));
     } else if (shape === 'bottle') {
-      const art = label(spec.brand!, spec.glass === '#1f5c2c' ? '#d9e3c4' : '#efe3c2', spec.glass === '#1f5c2c' ? '#8d1f14' : '#2d4a21');
+      const art = label(spec.brand!, ...(spec.paint ?? (['#efe3c2', '#2d4a21'] as const)));
       const paper = mesh(new THREE.CylinderGeometry(1.165, 1.165, 2.5, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.75, { map: art }));
       paper.renderOrder = 4;
       object.add(paper);
-      const foil = solid('#c89847', 0.34, { metalness: 0.52, side: THREE.DoubleSide });
+      const foil = solid(kind === 'ipa' ? '#9952bc' : '#c89847', 0.34, { metalness: 0.52, side: THREE.DoubleSide });
       object.add(mesh(lathe([[0.516, 6.05], [0.504, 6.21], [0.467, 6.94], [0.459, 7.08]], half, 32), foil));
     } else if (shape === 'gin') {
       const paper = mesh(new THREE.CylinderGeometry(1.475, 1.475, 2.6, 48, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.7, { map: label(spec.brand!, '#f1efe4', '#1d4d4f') }));
