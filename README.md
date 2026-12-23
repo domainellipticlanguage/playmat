@@ -217,6 +217,24 @@ brown, then catch and ooze if left too long. Shake a burning marshmallow
 or its knife quickly back and forth to put it out. Drag a marshmallow off
 by hand or right-click the knife to slide both off.
 
+Toasting a marshmallow unlocks Sausage in Snacks. Push the knife tip in
+slowly to skewer a link, or swipe quickly across it with an empty blade
+to cut four coins. Both gestures work raw or cooked. A marshmallow fits
+on the blade alongside a sausage.
+
+Pour red wine or beer over a raw link for a different glaze. Cook the
+link or individual coins over a flame until you hear a pop and see a puff
+of steam. Leave a link over the heat longer and the casing splits and
+spits grease. Keep going and it catches fire.
+
+Right-click a sausage coin to flip it or pull back its ring to play
+quarters. Click the ring to switch between a lob and a bounce. For Food
+Fight, bounce one off the table into a red Solo cup.
+
+Eating a pretzel now unlocks pizza. Dip a tortilla chip in queso to unlock
+potato chips. If one breaks in the dip, you can fish out the loose half
+or tip the cup to spill it.
+
 A bowl or a bong runs out after a few hits. Right-click to pack it again, or do it
 properly (the menus don't mention this): drop loose bud on a grinder, and what
 comes out on the bowl.

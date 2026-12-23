@@ -11,7 +11,8 @@ const BASE = process.env.PLAYMAT_URL ?? 'http://localhost:5173';
 const SHOT = process.env.SHOT;
 const trayOnly = process.argv.includes('--tray');
 const scorchOnly = process.argv.includes('--scorch');
-const roastOnly = process.argv.includes('--roast');
+const sliceOnly = process.argv.includes('--slice');
+const roastOnly = sliceOnly || process.argv.includes('--roast');
 const physicsOnly = process.argv.includes('--physics');
 const heatOnly = process.argv.includes('--heat');
 const results = [];
@@ -496,6 +497,52 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
     await browser.close();
     process.exit(results.every(Boolean) ? 0 : 1);
   }
+  if (sliceOnly) {
+    await R(ann, s => {
+      const item = (id, kind, x, wear) => ({ id, kind, p: [x, -12, 0.8], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear });
+      s.place([item('blade', 'knife', 9, 0), item('dinner', 'sausage', 13, 0)]);
+    });
+    await until(async () => (await propsOf(ann)).filter(p => p.state === 1).length === 2);
+    const handle = await toScreen(ann, 790, 1200);
+    await ann.mouse.move(handle.x, handle.y);
+    await ann.mouse.down();
+    const hand = { x: 900, y: 1400 };
+    const start = await toScreen(ann, hand.x, hand.y);
+    await ann.mouse.move(start.x, start.y, { steps: 10 });
+    await ann.waitForTimeout(600);
+    const aim = async (x, y) => {
+      const tip = await ann.evaluate(() => {
+        const g = window.__engine, knife = g.entities.get('blade');
+        if (g.hold?.prop !== knife) throw Error('Knife was not grabbed');
+        return g.against(g.spot(knife, knife.model.tip));
+      });
+      hand.x += x - tip.x;
+      hand.y += y - tip.y;
+      const p = await toScreen(ann, hand.x, hand.y);
+      await ann.mouse.move(p.x, p.y);
+      await ann.waitForTimeout(500);
+    };
+    await aim(1090, 1200);
+    check('approaching the link leaves it whole', (await propsOf(ann)).some(p => p.id === 'dinner'));
+    await aim(1510, 1200);
+    const sliced = page => propsOf(page).then(list => list.filter(p => p.kind === 'medallion').length === 4 && !list.some(p => p.id === 'dinner'));
+    check('one quick mouse stroke slices a raw link on both screens', await until(async () => await sliced(ann) && await sliced(bob), 3000), await propsOf(ann));
+    await R(ann, s => {
+      s.place([{ id: 'cooked', kind: 'sausage', p: [17, -12, 0.7], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0.47 }]);
+    });
+    await ann.waitForTimeout(500);
+    for (let i = 1; i <= 10; i++) {
+      const p = await toScreen(ann, hand.x + 19 * i, hand.y);
+      await ann.mouse.move(p.x, p.y);
+      await ann.waitForTimeout(75);
+    }
+    await ann.mouse.up();
+    const loaded = page => propsOf(page).then(list => list.some(p => p.id === 'cooked' && p.skewer?.[0] === 'blade'));
+    check('a slow push skewers a cooked link on both screens', await until(async () => await loaded(ann) && await loaded(bob), 3000), await propsOf(ann));
+    check('no browser errors', !errors.length, errors);
+    await browser.close();
+    process.exit(results.every(Boolean) ? 0 : 1);
+  }
   if (roastOnly) {
     await R(ann, s => {
       const item = (id, kind, x, y) => ({ id, kind, p: [x, -y, 0.8], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 });
@@ -589,6 +636,12 @@ if (heatOnly || physicsOnly || roastOnly || trayOnly || scorchOnly) {
     await shakeOut('two', 'two');
     await R(ann, s => s.removeProps(['blade']));
     check('removing the knife releases its snack', await until(async () => !(await loaded(bob)).length));
+    await R(ann, s => {
+      const item = (id, kind, x) => ({ id, kind, p: [x, -9, 0.8], q: [0, 0, 0, 1], v: [0, 0, 0], fill: 1, wear: 0 });
+      s.place([item('fork', 'knife', 6), { ...item('link', 'sausage', 10), fill: 0.5, skewer: ['fork', 1], wear: 0.45 }]);
+    });
+    check('a cooked wine sausage keeps its glaze and blade slot on the other screen', await until(async () =>
+      (await propsOf(bob)).some(p => p.id === 'link' && p.skewer?.[0] === 'fork' && p.skewer[1] === 1 && p.fill === 0.5 && p.wear === 0.45)));
     check('no browser errors', !errors.length, errors);
     await browser.close();
     process.exit(results.every(Boolean) ? 0 : 1);

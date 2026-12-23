@@ -13,16 +13,16 @@ export const feats = {
   cheese: goal('Cheatyface', 'Leave no puff behind.', 'Eat a Cheeto.', ['cheeto'], 'water'),
   dust: goal('Sticky Fingers', 'Orange fingers leave evidence.', 'Handle or eat a Cheeto, then drag a card before wiping your fingers.', ['cheeto'], 'napkin'),
   sip: goal('Opt', 'Start with a small draw.', 'Take a sip of ice water.', ['water'], 'cola'),
-  pretzel: goal('Twisted Fates', 'Untie a salty knot.', 'Eat a pretzel.', ['pretzel'], 'chip'),
+  pretzel: goal('Twisted Fates', 'Untie a salty knot.', 'Eat a pretzel.', ['pretzel'], 'pizza'),
   spill: goal('Flooded Strand', 'An Island is just a spill away.', 'Spill water from a glass.', ['water'], 'solo'),
   coaster: goal('Circle of Protection', 'Prevent a ring before it forms.', 'Set a drink upright on a napkin.', ['water', 'napkin'], 'pretzel'),
   ring: goal('Sol Ring', 'Give a cold drink eleven seconds of peace.', 'Let a cold drink stand on the table or a card for over ten seconds, then move it.', ['water'], 'lager'),
   mop: goal('Disenchant', 'The ring comes off with a little work.', 'Wipe away a condensation ring with a napkin.', ['water', 'napkin'], 'clubsoda'),
   refill: goal('Second Sunrise', 'Empty the well and draw again.', 'Refill an empty water glass with ice.', ['water'], 'lime'),
-  chip: goal('Bite Down', 'One crisp is never enough.', 'Eat a potato chip.', ['chip'], 'pizza'),
+  chip: goal('Bite Down', 'One crisp is never enough.', 'Eat a potato chip.', ['chip']),
   cola: goal('Mox Opal', 'A zero-cost soft drink.', 'Take a sip of Mox Cola.', ['cola'], 'orange'),
   corn: goal('Crack Open', 'Listen for the crunch of a golden triangle.', 'Eat a tortilla chip.', ['tortilla'], 'queso'),
-  dip: goal('Lava Spike', 'Point the golden triangle at the molten core.', 'Dip a tortilla chip in queso.', ['tortilla', 'queso']),
+  dip: goal('Lava Spike', 'Point the golden triangle at the molten core.', 'Dip a tortilla chip in queso.', ['tortilla', 'queso'], 'chip'),
   crumble: goal('Crumbling Vestige', 'Some chips aren’t built for this.', 'Bring a potato chip to a queso fight.', ['chip', 'queso']),
   doubleCheese: goal('Double Major', 'Add cheese to cheese.', 'Dip a Cheeto in queso.', ['cheeto', 'queso']),
   fondue: goal('Molten Birth', 'A little lava escapes its paper volcano.', 'Tip a cup of queso until a dollop spills out.', ['queso']),
@@ -77,7 +77,16 @@ export const feats = {
   lotus: goal('Split Second', 'A zero-cost flower. Two equal regrets.', 'Draw the knife through the middle of a face-up Black Lotus, edge to edge.', ['knife']),
   // Fire and smoke
   flick: goal('Spark Elemental', 'A spark on demand.', 'Use Flick it on a lighter.', ['lighter'], 'joint'),
-  roast: goal('Sword of Fire and Fluff', 'First strike. Then wait for golden brown.', 'Toast a marshmallow on the knife.', ['knife', 'marshmallow', 'lighter']),
+  roast: goal('Sword of Fire and Fluff', 'First strike. Then wait for golden brown.', 'Toast a marshmallow on the knife.', ['knife', 'marshmallow', 'lighter'], 'sausage'),
+  brat: goal('Skewer the Critics', 'Ease the point in slowly.', 'Skewer a sausage.', ['knife', 'sausage']),
+  mixedGrill: goal('Unlikely Alliance', 'Sweet and savory share a blade.', 'Skewer a marshmallow and a sausage on the same knife.', ['knife', 'sausage', 'marshmallow']),
+  sear: goal('Roast', 'Listen for the pop and watch for steam.', 'Cook a sausage over a flame.', ['sausage', 'lighter', 'knife']),
+  glaze: goal('Blood Artist', 'A red marinade, then a little heat.', 'Pour wine over a raw sausage and cook it.', ['sausage', 'wine', 'lighter', 'knife']),
+  beerBrat: goal('Barroom Brawl', 'A brat likes a cold one before a hot one.', 'Pour lager over a raw sausage and cook it.', ['sausage', 'lager', 'lighter', 'knife']),
+  charred: goal('Rakdos Charm', 'A little past well done.', 'Set a sausage on fire.', ['sausage', 'lighter']),
+  coins: goal('Slice and Dice', 'A quick swipe beats a slow poke.', 'Slice a raw or cooked sausage into coins.', ['sausage', 'knife']),
+  foodFight: goal('Food Fight', 'Play quarters with dinner. Felt first.', 'Bounce a sausage coin off the table into a Solo cup.', ['sausage', 'knife', 'solo']),
+  feast: goal('Food Chain', 'The cat can smell dinner.', 'Let a cat eat a sausage or a sausage coin.', ['cat', 'sausage']),
   shake: goal('Extinguish', 'A little wrist action saves dessert.', 'Shake out a burning marshmallow.', ['marshmallow', 'lighter']),
   ice: goal('Thawing Glaciers', 'Something in your water fears a little flame.', 'Finish melting an ice cube with a lit lighter.', ['water', 'lighter']),
   shot: goal('Rite of Flame', 'The clearest spirit burns blue.', 'Chug a burning shot of Everclear.', ['everclear', 'lighter']),
@@ -132,12 +141,11 @@ if (typeof window !== 'undefined') window.addEventListener('storage', e => {
   if (e.key === key) useEarned.setState(read(), true);
 });
 
-// The actual menu at ec8c5e8, including the rack but excluding shelved
-// drinks. Keep this explicit so adding a prop never changes the old menu.
+// Keep the basic menu explicit so adding a prop doesn't change Back to Basics.
 export const originals = new Set([
   'lager', 'stein', 'rum', 'gin', 'everclear', 'solo', 'cola', 'orange', 'lime',
   'energy', 'rootbeer', 'clubsoda', 'water', 'marshmallow', 'pretzel', 'cheeto',
-  'chip', 'pizza', 'fish', 'worm', 'jelloshot', 'joint', 'bong', 'bowl', 'lighter',
+  'sausage', 'pizza', 'fish', 'worm', 'jelloshot', 'joint', 'bong', 'bowl', 'lighter',
   'grinder', 'bud', 'ashtray', 'cat', 'knife', 'pong', 'napkin', 'rack',
 ]);
 
@@ -282,7 +290,7 @@ function save(more: Feat[]) {
   try { localStorage.setItem(key, JSON.stringify(earned)); } catch { /* Keep this session's progress. */ }
 }
 
-/** Back to Basics: every goal behind the original menu counts as done, for me
+/** Back to Basics: every goal behind the basic menu counts as done, for me
  * and for the room, and the rest are still there to be earned. Returns how
  * many of them the room didn't have yet. */
 export function skipAhead(): number {

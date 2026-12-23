@@ -1,6 +1,6 @@
 /** What you can put on the table in realism mode. Looks live in models.ts. */
 
-export type Shape = 'bottle' | 'nip' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'marshmallow' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
+export type Shape = 'bottle' | 'nip' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'sausage' | 'medallion' | 'marshmallow' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
   | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'ashtray' | 'bud' | 'ground' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice' | 'tortilla' | 'queso' | 'dollop';
 
 export interface Liquid {
@@ -95,6 +95,8 @@ export const PROPS: Record<string, PropKind> = {
   ice: { label: 'Ice cube', noun: 'an ice cube', shape: 'ice', group: 'scrap' },
   water: { label: '💧 Glass of ice water', noun: 'a glass of ice water', shape: 'pint', liquid: 'water', group: 'drink', soft: true },
   marshmallow: { label: '☁️ Marshmallow', noun: 'a marshmallow', shape: 'marshmallow', group: 'food', burns: 9 },
+  sausage: { label: '🌭 Sausage', noun: 'a sausage', shape: 'sausage', group: 'food', burns: 10 },
+  medallion: { label: '🌭 Sausage coin', noun: 'a sausage coin', shape: 'medallion', group: 'scrap', burns: 5 },
   pretzel: { label: '🥨 Pretzel', noun: 'a pretzel', shape: 'pretzel', group: 'food', burns: 14 },
   cheeto: { label: '🧡 Cheeto', noun: 'a Cheeto', shape: 'cheeto', group: 'food', burns: 11 },
   tortilla: { label: '🌽 Tortilla chip', noun: 'a tortilla chip', shape: 'tortilla', group: 'food', burns: 8 },

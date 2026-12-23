@@ -64,13 +64,15 @@ try {
       if (kind === 'tortilla') shots.push(shot());
       if (kind === 'chip') {
         if (snack.body.collider(1).isEnabled() || snack.model.chipTip.geometry.drawRange.count) throw Error('Chip stayed whole');
-        if (Math.round(cup.rec.wear * 6) !== 1 || snack.model.dip.coating.visible) throw Error('Missing broken piece');
+        const piece = [...engine.entities.values()].find(o => o !== snack && o.rec.kind === 'chip');
+        if (!piece || piece.shownP.distanceTo(cup.shownP) > 1.6 || snack.model.dip.coating.visible) throw Error('Missing broken piece');
       }
       dips.push([kind, snack.rec.wear, Math.round(cup.rec.fill * 6)]);
       hand.at = { x: 650, y: 255 };
       run(7);
       if (kind === 'tortilla') shots.push(shot());
       run(90);
+      if (kind === 'chip' && snack.shownP.distanceTo(cup.shownP) < 3) throw Error('Held half stuck to cup');
       engine.letGo(true);
       run(110);
       shots.push(shot());
@@ -85,9 +87,18 @@ try {
     shots.push(shot());
     const spill = [...engine.entities.values()].find(o => o.rec.kind === 'dollop');
     const spilled = !!spill;
+    // Turn the cup past horizontal to dislodge solids caught behind the rim.
+    tilt.tipping = 1;
+    run(50);
+    tilt.tipping = 0;
+    run(120);
+    tilt.at = { x: 490, y: 255 };
+    run(100);
+    const chips = [...engine.entities.values()].filter(o => o.rec.kind === 'chip');
+    if (chips.length !== 1 || chips[0].shownP.distanceTo(cup.shownP) < 1.6 || chips[0].body.collider(1).isEnabled()) throw Error('Broken half did not spill');
     if (spill) {
       engine.letGo(true);
-      removeProps(['queso']);
+      removeProps(['queso', chips[0].rec.id]);
       run(70);
       const paper = add('napkin', spill.shownP.x, spill.shownP.y, 0.8);
       run(160);

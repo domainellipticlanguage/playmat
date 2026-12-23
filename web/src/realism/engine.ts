@@ -25,6 +25,7 @@ import { Fluid } from './fluid';
 import { drink, toke } from './buzz';
 import { bulkOf, wholeOf, type Cloth } from './cloth';
 import { SLICE, TWIST, buildModel, disposeModel, type Model } from './models';
+import { BEER, BURNT, COOKED, SPLIT, WINE } from './sausage';
 import { heldSnackLayer, level as quesoLevel } from './queso';
 import { bisects, canDiscover, icedGoals, makesGinTonic, mixedGoals, spillGoals } from '../achievements';
 import { carveCardLive, carveLive } from './carve';
@@ -268,6 +269,7 @@ interface Ringed {
 }
 
 interface Hold {
+  cut?: { at: number; tip: THREE.Vector3; heel: THREE.Vector3; link?: Prop; entry?: THREE.Vector3 };
   shake?: Shake;
   yaw?: number;
   spraying?: boolean;
@@ -300,6 +302,7 @@ interface Hold {
 }
 
 interface Drop {
+  grease?: boolean;
   gin?: number;
   contents: Blend;
   /** Nozzle position at emission, even if the spritzer has since moved. */
@@ -371,13 +374,13 @@ const SPILL_FIZZ_MS = 8_000;
 /** What it sounds like when it hits something. Snacks don't. */
 const SOUNDS: Partial<Record<Shape, Noise>> = {
   bottle: 'glass', nip: 'glass', gin: 'glass', spritzer: 'glass', pint: 'glass', stein: 'glass', tumbler: 'glass', shot: 'glass', wine: 'wineglass', bong: 'glass', can: 'metal', grinder: 'metal',
-  lighter: 'plastic', knife: 'metal', pong: 'pong', soda: 'plastic', solo: 'plastic', bowl: 'glass', ashtray: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin', jello: 'squish', jelloshot: 'squish',
+  lighter: 'plastic', knife: 'metal', pong: 'pong', soda: 'plastic', solo: 'plastic', bowl: 'glass', ashtray: 'glass', d6: 'die', d10: 'die', d20: 'die', coin: 'coin', sausage: 'squish', medallion: 'squish', jello: 'squish', jelloshot: 'squish',
 };
 /** A cat would. (It can't get at what's still in a cup.) */
-const edible = (kind: string): boolean => kind === 'jello' || (PROPS[kind].group === 'food' && kind !== 'queso');
+const edible = (kind: string): boolean => kind === 'medallion' || kind === 'jello' || (PROPS[kind].group === 'food' && kind !== 'queso');
 /** Held, these don't push what they're being put in. */
-const SMALL = new Set(['bud', 'ground']);
-const CHEWY = new Set(['jello', 'worm', 'fish', 'marshmallow']);
+const SMALL = new Set(['bud', 'ground', 'medallion']);
+const CHEWY = new Set(['jello', 'worm', 'fish', 'marshmallow', 'sausage', 'medallion']);
 /** Goes to pieces on the floor. */
 const BREAKS = new Set<Shape>(['bottle', 'nip', 'gin', 'spritzer', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl', 'ashtray']);
 
@@ -781,7 +784,7 @@ export class Engine {
           .setSoftCcdPrediction(1)
       );
       this.harden(body, model, model.hulls);
-      if (model.blade && rec.wear >= 0.5) body.collider(1).setEnabled(false);
+      if ((model.chipTip && rec.wear) || (model.blade && rec.wear >= 0.5)) body.collider(1).setEnabled(false);
       if (model.cloth) body.setGravityScale(0, false);
       if (model.ball) {
         // Or it would roll for ever.
@@ -835,6 +838,7 @@ export class Engine {
       e.rec = rec;
       e.heard = performance.now();
       if (rec.by !== TAB) {
+        if (e.model.cookSausage && was.wear < COOKED && rec.wear >= COOKED) this.doneCooking(e, e.heard);
         // Heard from here: something stopped it, or turned it round. (Falling
         // faster is only gravity.)
         if (was.state === MOVING && rec.state !== HELD && was.by === rec.by) {
@@ -1177,6 +1181,12 @@ export class Engine {
       + (glass.rec.fill * 2 - 1) * vessel.r * 0.8 * Math.sqrt(Math.max(0, 1 - axis.z ** 2));
     const depth = THREE.MathUtils.clamp((level - p.z + e.model.half) / (2 * e.model.half), 0, 1);
     if (depth <= 0) return;
+    this.buoy(e, glass, depth, dt);
+  }
+
+  private buoy(e: Prop, container: Prop, depth: number, dt: number): void {
+    const v = e.body.linvel();
+    const flow = container.body.linvel();
     const drag = 1 - Math.exp(-12 * depth * dt);
     const rise = GRAVITY * dt * depth / 0.72;
     e.body.setLinvel({
@@ -1189,9 +1199,26 @@ export class Engine {
   /** What's in a drink sinks, or bobs. */
   private steep(e: Prop, dt: number): void {
     if (e.model.ice) return this.floatIce(e, dt);
+    if (e.model.chipTip && e.rec.wear) {
+      for (const cup of this.entities.values()) {
+        if (!cup.model.queso || !cup.rec.fill || cup.shownQ.x ** 2 + cup.shownQ.y ** 2 > 0.12) continue;
+        const center = this.spot(e, new THREE.Vector3(-0.5, 0, 0)).sub(cup.shownP);
+        center.applyQuaternion(cup.shownQ.clone().invert());
+        if (Math.hypot(center.x, center.y) > 1.3 || center.z < -0.56) continue;
+        const depth = (quesoLevel(cup.rec.fill) + 0.17 - center.z) / 0.24;
+        if (depth > 0) return this.buoy(e, cup, Math.min(1, depth), dt);
+      }
+    }
     const p = e.body.translation();
     const glass = this.glassAround(p, e);
     const { vessel } = glass?.model ?? {};
+    if (e.rec.kind === 'medallion') {
+      if (!e.inCup && glass) {
+        if (glass.rec.kind === 'solo' && e.bounced && e.body.linvel().z < 0) actions.unlock('foodFight');
+        e.bounced = false;
+      }
+      e.inCup = !!glass;
+    }
     if (e.model.ball) {
       if (!e.inCup && glass) {
         if (glass.rec.kind === 'solo' && e.body.linvel().z < 0) {
@@ -1456,7 +1483,7 @@ export class Engine {
 
     for (const e of this.entities.values()) {
       if (e.model.blade) this.swingBlade(e, e.model.blade, dt);
-      if (e.model.mallow) {
+      if (e.model.mallow || e.rec.kind === 'sausage') {
         const knife = e.rec.skewer && this.entities.get(e.rec.skewer[0]);
         this.mount(e, knife && bladeOpen(knife) ? knife : undefined, e.rec.skewer?.[1]);
         if (e.mount) continue;
@@ -1552,7 +1579,7 @@ export class Engine {
 
     for (const [e, v] of before) {
       if (e.bank != null) this.rebound(e, v);
-      if (!e.model.ball || e === this.hold?.prop) continue;
+      if ((!e.model.ball && e.rec.kind !== 'medallion') || e === this.hold?.prop) continue;
       const p = e.body.translation();
       if (v.z < -4 && e.body.linvel().z > 0 && p.z <= e.model.half + 0.8 && this.overTable(p) && !this.glassAround(p, e)) {
         e.bounced = true;
@@ -1576,7 +1603,7 @@ export class Engine {
         const q = knife.body.rotation();
         e.shownQ.set(q.x, q.y, q.z, q.w);
         e.shownP.set(x, 0, 0).applyQuaternion(e.shownQ).add(knife.body.translation() as THREE.Vector3);
-        e.shownQ.multiply(tmpQ.setFromAxisAngle(tmpV.set(0, 1, 0), Math.PI / 2));
+        if (e.model.mallow) e.shownQ.multiply(tmpQ.setFromAxisAngle(tmpV.set(0, 1, 0), Math.PI / 2));
         e.model.object.position.copy(e.shownP);
         e.model.object.quaternion.copy(e.shownQ);
         continue;
@@ -1961,10 +1988,12 @@ export class Engine {
     // segment with the mouth, once per frame, without rigid bodies for drops.
     const fires = useRealism.getState().fires;
     const targets: Prop[] = [];
+    const links: Prop[] = [];
     const cats: Prop[] = [];
     const mouths: { e: Prop; up: THREE.Vector3; center: THREE.Vector3; r2: number; volume: number }[] = [];
     for (const e of this.entities.values()) {
       const v = e.model.vessel;
+      if (e.rec.kind === 'sausage' && e.rec.wear < COOKED && e.rec.fill === 1) links.push(e);
       if (!v && fires[e.rec.id]) targets.push(e);
       if (e.whim && e.rec.state !== HELD && e.whim.mode !== 'leave' && e.whim.mode !== 'left') cats.push(e);
       if (!v?.cup || e.rec.fill >= 1) continue;
@@ -1973,6 +2002,13 @@ export class Engine {
       mouths.push({ e, up, center: e.shownP.clone().addScaledVector(up, v.zLip), r2: v.lipR ** 2, volume: v.volume });
     }
     this.drops = this.drops.filter((d) => {
+      if (d.grease) {
+        if (d.p.z > 0) return true;
+        if (this.overTable(d.p)) {
+          this.fluid?.splat({ x: d.p.x * 100, y: -d.p.y * 100, amount: d.amount, vx: d.v.x / 25, vy: -d.v.y / 25, absorb: d.absorb });
+        }
+        return false;
+      }
       for (const { e, up, center, r2, volume } of mouths) {
         if (e.rec.id === d.source || e.rec.fill >= 1 || (e.rec.state === HELD && !this.mine(e))) continue;
         const end = tmpV.copy(d.p).sub(center).dot(up);
@@ -2022,6 +2058,20 @@ export class Engine {
           actions.unlock('washAway');
           cat.body.wakeUp();
           this.wake();
+        }
+      }
+      if (d.mine && links.length) {
+        const blend = d.contents;
+        const glaze = blend.wine ? WINE : blend.lager || blend.pils || blend.keg || blend.ipa || blend.red || blend.stout ? BEER : 0;
+        if (glaze) for (const link of links) {
+          if (link.rec.fill !== 1 || (link.rec.state === HELD && !this.mine(link))) continue;
+          const segment = new THREE.Line3(d.previous, d.p);
+          const local = segment.closestPointToPoint(link.shownP, true, new THREE.Vector3())
+            .sub(link.shownP).applyQuaternion(link.shownQ.clone().invert());
+          if (Math.hypot(local.x, Math.max(0, Math.abs(local.y) - 1.08), local.z) > 0.63) continue;
+          this.claim(link);
+          link.rec = { ...link.rec, fill: glaze };
+          this.publish(link, link.rec.state, now);
         }
       }
       // Spray can hit a burning prop even when someone holds it in the air.
@@ -2186,7 +2236,7 @@ export class Engine {
       for (const s of lit) {
         if (!s.fire || !this.myFires.has(s.fire) || now - s.lit < 700) continue;
         for (const o of this.entities.values()) {
-          if (PROPS[o.rec.kind].burns && !going[o.rec.id] && !o.model.vessel && o.shownP.z < 1 && s.spots.some(([x, y]) => Math.hypot(o.shownP.x * 100 - x, -o.shownP.y * 100 - y) < o.model.radius * 80)) caught.push(o.rec.id);
+          if (!o.model.cookSausage && PROPS[o.rec.kind].burns && !going[o.rec.id] && !o.model.vessel && o.shownP.z < 1 && s.spots.some(([x, y]) => Math.hypot(o.shownP.x * 100 - x, -o.shownP.y * 100 - y) < o.model.radius * 80)) caught.push(o.rec.id);
         }
         for (const c of Object.values(useGame.getState().cards)) {
           if (c.zone !== 'battlefield' || c.die || going[c.guid] || stains[c.guid]?.burnt) continue;
@@ -2223,7 +2273,7 @@ export class Engine {
     const caught: string[] = [];
     for (const o of this.entities.values()) {
       const { burns } = PROPS[o.rec.kind];
-      if (burns && !fires[o.rec.id] && !o.model.vessel && Math.hypot(o.shownP.x - d.p.x, o.shownP.y - d.p.y) < o.model.radius * 0.8) caught.push(o.rec.id);
+      if (!o.model.cookSausage && burns && !fires[o.rec.id] && !o.model.vessel && Math.hypot(o.shownP.x - d.p.x, o.shownP.y - d.p.y) < o.model.radius * 0.8) caught.push(o.rec.id);
     }
     for (const c of Object.values(useGame.getState().cards)) {
       if (c.zone !== 'battlefield' || c.die || fires[c.guid] || fireproof(stains[c.guid]) || stains[c.guid]?.burnt) continue;
@@ -2568,7 +2618,7 @@ export class Engine {
     }
     this.cook(dt, now, out);
     for (const e of this.entities.values()) {
-      if (!e.mount) continue;
+      if (!e.mount && !e.model.cookSausage) continue;
       if (fires[e.rec.id]) e.roastSince = undefined;
       else this.roast(e, dt, now, out);
     }
@@ -3355,7 +3405,7 @@ export class Engine {
       if (d > 0 || d > near) continue;
       near = d;
       target = {
-        id: e.rec.id, need: e.mount ? Infinity : 0.35,
+        id: e.rec.id, need: e.mount || e.model.cookSausage ? Infinity : 0.35,
         go: () => {
           // Sitting in an ashtray it's only lit: nobody's drawing on it.
           if (e.model.paperwork && this.trayUnder(e.shownP, 1.35)) {
@@ -3422,6 +3472,7 @@ export class Engine {
   }
 
   private light(ids: string[]): void {
+    if (ids.some(id => this.entities.get(id)?.rec.kind === 'sausage')) actions.unlock('charred');
     ids.forEach((id) => this.myFires.add(id));
     ignite(ids);
   }
@@ -3449,7 +3500,7 @@ export class Engine {
       const r = e ? { w: e.model.radius * 120, h: e.model.radius * 120 } : this.cardSize(id);
       for (const s of this.puddles) if (!s.fire && Math.abs(s.x - x) < r.w / 2 + 90 && Math.abs(s.y - y) < r.h / 2 + 90 && this.touchOff(s.x, s.y)) break;
       for (const o of this.entities.values()) {
-        if (!PROPS[o.rec.kind].burns || fires[o.rec.id] || (o.model.vessel && weakDrink(o)) || Math.random() > 0.3) continue;
+        if ((o.model.cookSausage && o.rec.wear < BURNT) || !PROPS[o.rec.kind].burns || fires[o.rec.id] || (o.model.vessel && weakDrink(o)) || Math.random() > 0.3) continue;
         const reach = o.model.radius * 60;
         if (Math.abs(o.shownP.x * 100 - x) < r.w / 2 + reach && Math.abs(-o.shownP.y * 100 - y) < r.h / 2 + reach) caught.push(o.rec.id);
       }
@@ -3483,7 +3534,7 @@ export class Engine {
   /** Blacken as it burns, and shrivel. */
   private char(e: Prop, t: number, now: number): void {
     // Keep the browned crust and slump after dousing, including for late joiners.
-    if (e.model.mallow) {
+    if (e.model.mallow || e.model.cookSausage) {
       if (this.mine(e) && t - e.rec.wear >= 0.05) {
         e.rec = { ...e.rec, wear: t };
         this.publish(e, e.rec.state, now);
@@ -3634,8 +3685,8 @@ export class Engine {
       this.hold.yaw = Math.atan2(facing.y, facing.x);
       this.hold.low = 0;
     }
-    if (e.model.mallow || bladeOpen(e)) this.hold.shake = new Shake(at.x, at.y, ev.timeStamp);
-    if (e.model.ice) {
+    if (e.model.mallow || e.rec.kind === 'sausage' || bladeOpen(e)) this.hold.shake = new Shake(at.x, at.y, ev.timeStamp);
+    if (e.model.ice || e.rec.kind === 'medallion') {
       const glass = this.glassAround(e.shownP, e);
       if (glass) this.hold.liftPast = glass.shownP.z + glass.model.vessel!.zLip + e.model.radius;
     }
@@ -3691,7 +3742,7 @@ export class Engine {
     const { body, model } = h.prop;
     if (h.sling) return this.steerSling(h, h.sling, dt);
     if (bladeOpen(h.prop)) return this.steerKnife(h, dt);
-    if (model.ball || model.ice || model.worm || model.cloth) return this.steerBall(h);
+    if (model.ball || model.ice || model.worm || model.cloth || h.prop.rec.kind === 'medallion') return this.steerBall(h);
     if (model.dip && !(model.chipTip && h.prop.rec.wear) && h.moved && this.steerDip(h)) return;
     if (h.yaw != null) h.yaw += h.tipping * dt * 2.6;
     else h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
@@ -4009,7 +4060,7 @@ export class Engine {
       near = off;
       best = { ringed, on: off > from };
     };
-    for (const e of this.entities.values()) if (e.model.ball || e.model.nozzle) look({ prop: e });
+    for (const e of this.entities.values()) if (e.model.ball || e.rec.kind === 'medallion' || e.model.nozzle) look({ prop: e });
     for (const [guid, d] of this.dice) if (d.kind === 'coin') look({ coin: guid });
     if (!best) return null;
     // Something else is there to be picked up.
@@ -4043,7 +4094,7 @@ export class Engine {
     this.ring.visible = true;
     this.ring.material.depthTest = spray;
     this.ring.renderOrder = spray ? -1 : 9;
-    this.ring.geometry = spray ? this.hoops.lob : this.hoops[this.styleOf(this.ringed.prop ? 'pong' : 'coin')];
+    this.ring.geometry = spray ? this.hoops.lob : this.hoops[this.styleOf(this.ringed.prop?.model.ball ? 'pong' : 'coin')];
     this.ring.material.color.setHex(spray ? 0x86edff : 0xffe9ad);
     this.ring.position.copy(p);
     this.ring.scale.setScalar(spray ? from + 0.17 : (from + to) / 2);
@@ -4097,7 +4148,7 @@ export class Engine {
       if (!v || e === h.prop) continue;
       const rim = e.shownP.z + v.zLip;
       const at = this.onPlane(ray, rim);
-      if (h.prop.model.ice && Math.hypot(p.x - e.shownP.x, p.y - e.shownP.y) < v.lipR + h.prop.model.radius + 0.2) {
+      if ((h.prop.model.ice || h.prop.rec.kind === 'medallion') && Math.hypot(p.x - e.shownP.x, p.y - e.shownP.y) < v.lipR + h.prop.model.radius + 0.2) {
         clearance = Math.max(clearance, rim + h.prop.model.radius + 0.2);
       }
       if (rim < top || Math.hypot(at.x - e.shownP.x, at.y - e.shownP.y) > v.lipR) continue;
@@ -4258,7 +4309,22 @@ export class Engine {
           }),
         }] : []),
         ...(e.model.queso && e.rec.fill < 1 ? [{ label: 'Refill queso', action: worn(0) }] : []),
+        ...(e.model.blade && this.onBlade(e).length ? [{ label: 'Slide food off', action: () => {
+          const forward = new THREE.Vector3(1, 0, 0).applyQuaternion(e.shownQ).setZ(0).normalize();
+          for (const snack of this.onBlade(e)) {
+            const speed = snack.mount?.slot ? 15 : 13;
+            this.thread(snack, undefined);
+            snack.body.setLinvel(forward.clone().multiplyScalar(speed).setZ(6), true);
+          }
+        } }] : []),
         ...(e.model.ball ? aimItems('pong') : []),
+        ...(e.rec.kind === 'medallion' ? [...aimItems('coin'), {
+          label: 'Flip it', action: change(() => {
+            e.bounced = false;
+            e.body.setLinvel({ x: 0, y: 0, z: 40 }, true);
+            e.body.setAngvel({ x: 32 + Math.random() * 13, y: 4, z: 1 }, true);
+          }),
+        }] : []),
         ...(e.model.ball ? [{ label: 'Bounce it', keepOpen: true, action: change(() => {
           e.body.setLinvel({ x: 0, y: 0, z: 48 }, true);
           actions.unlock('bounce');
@@ -4418,7 +4484,10 @@ export class Engine {
         pointSpray(hand, at);
       } else if (pull) this.press = { ringed: pull, ev: e, at };
       else if (coin) grabCoin(coin.guid, e, at);
-      else if (hit) this.grab(hit.prop, hit.point, e, at, hit.prop.model.ball && (e.shiftKey || aim.pong) ? this.styleOf('pong') : undefined);
+      else if (hit) {
+        const kind = hit.prop.model.ball ? 'pong' : hit.prop.rec.kind === 'medallion' ? 'coin' : undefined;
+        this.grab(hit.prop, hit.point, e, at, kind && (e.shiftKey || aim[kind]) ? this.styleOf(kind) : undefined);
+      }
     });
     on('pointermove', (e) => {
       const at = local(e);
@@ -4430,7 +4499,7 @@ export class Engine {
         const { prop: ball, coin } = press.ringed;
         // It may have gone, or been taken, since.
         if (!this.ringSpot(press.ringed)) return;
-        if (ball) this.grab(ball, ball.shownP.clone(), press.ev, press.at, this.styleOf('pong'));
+        if (ball) this.grab(ball, ball.shownP.clone(), press.ev, press.at, this.styleOf(ball.model.ball ? 'pong' : 'coin'));
         else grabCoin(coin!, press.ev, press.at);
         if (this.hold) this.hold.moved = true;
       }
@@ -4438,10 +4507,10 @@ export class Engine {
       if (h?.pointerId === e.pointerId) {
         if (h.shake?.move(at.x, at.y, e.timeStamp)) {
           const { fires } = useRealism.getState();
-          const snacks = h.prop.model.mallow ? [h.prop] : this.onBlade(h.prop);
+          const snacks = h.prop.model.mallow || h.prop.rec.kind === 'sausage' ? [h.prop] : this.onBlade(h.prop);
           const lit = snacks.filter(o => fires[o.rec.id]);
           if (lit.length) {
-            actions.unlock('shake');
+            if (lit.some(o => o.model.mallow)) actions.unlock('shake');
             douse(lit.map(o => o.rec.id));
             play('fizzle', 0.6, this.pan(h.prop.shownP.x, h.prop.shownP.y));
           }
@@ -4465,7 +4534,7 @@ export class Engine {
       if (e.type === 'pointercancel') this.setRing(null);
       else if (e.type === 'pointerup' && e.isPrimary) this.ringPointer = local(e);
       if (this.press?.ev.pointerId === e.pointerId) {
-        const kind = this.press.ringed.prop ? 'pong' : 'coin';
+        const kind = this.press.ringed.prop?.model.ball ? 'pong' : 'coin';
         this.press = null;
         if (host.hasPointerCapture(e.pointerId)) host.releasePointerCapture(e.pointerId);
         // Only clicked: the other sort of shot, then.
@@ -4541,7 +4610,7 @@ export class Engine {
     this.cleanup.push(() => this.canvas.removeEventListener('webglcontextlost', lost));
   }
 
-  // A loaded knife is one rigid body. Each sweet keeps its own id, fire
+  // A loaded knife is one rigid body. Each snack keeps its own id, fire
   // and cooking history, but rides on a light collider on the blade.
   private mount(e: Prop, knife: Prop | undefined, slot = 0): void {
     if (e.mount?.knife === knife && (!knife || e.mount?.slot === slot)) return;
@@ -4551,8 +4620,8 @@ export class Engine {
     }
     e.body.setEnabled(!knife);
     if (knife) {
-      // Space the centers one marshmallow length apart so the ends touch.
-      const x = knife.model.tip!.x - 0.14 - (slot ? 0 : 2 * e.model.half);
+      // Links run crosswise on the blade, leaving room for a second snack.
+      const x = knife.model.tip!.x - 0.14 - (slot ? 0 : 1.28);
       const collider = this.world.createCollider(
         RAPIER.ColliderDesc.ball(0.61).setTranslation(x, 0, 0).setCollisionGroups(knife.model.layer!).setDensity(0.08).setFriction(0.65), knife.body);
       e.mount = { knife, slot, collider, x };
@@ -4577,22 +4646,35 @@ export class Engine {
     this.wake();
   }
 
-  private skewer(knife: Prop, point: THREE.Vector3): boolean {
+  private skewer(knife: Prop, point: THREE.Vector3, swift = false): boolean {
     const loaded = this.onBlade(knife);
     if (loaded.length < 2) {
       for (const e of this.entities.values()) {
-        if (!e.model.mallow || e.rec.skewer || e.rec.state === HELD) continue;
-        if (Math.abs(point.z - e.shownP.z) > 0.9 || Math.hypot(point.x - e.shownP.x, point.y - e.shownP.y) > 0.88) continue;
+        const link = e.rec.kind === 'sausage' && (!swift || loaded.length > 0);
+        if ((!e.model.mallow && !link) || e.rec.skewer || e.rec.state === HELD) continue;
+        if (link) {
+          if (!this.onLink(e, point)) continue;
+        } else if (Math.abs(point.z - e.shownP.z) > 0.9 || Math.hypot(point.x - e.shownP.x, point.y - e.shownP.y) > 0.88) continue;
         if (loaded.length) this.thread(loaded[0], knife, 0);
         this.thread(e, knife, 1);
-        actions.unlock('skewer');
-        if (loaded.length) actions.unlock('double');
-        actions.logNote('skewered a marshmallow');
+        actions.unlock(link ? 'brat' : 'skewer');
+        if (loaded.length && loaded[0].rec.kind !== e.rec.kind) actions.unlock('mixedGrill');
+        else if (loaded.length && !link) actions.unlock('double');
+        actions.logNote(`skewered ${PROPS[e.rec.kind].noun}`);
         return true;
       }
     }
     // Carry loaded blades above the table, without carving through the food.
     return loaded.length > 0;
+  }
+
+  private onLink(e: Prop, point: THREE.Vector3): boolean {
+    // Project the long axis onto the table so rolling the link doesn't change the cut.
+    const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(e.shownQ).setZ(0).normalize();
+    const offset = point.clone().sub(e.shownP);
+    if (Math.abs(offset.z) > 0.9) return false;
+    const along = THREE.MathUtils.clamp(offset.dot(axis), -1.08, 1.08);
+    return offset.setZ(0).addScaledVector(axis, -along).lengthSq() < 0.68 ** 2;
   }
 
   private roast(e: Prop, dt: number, now: number, flames: Source[]): void {
@@ -4602,17 +4684,59 @@ export class Engine {
       e.roastSince = undefined;
       return;
     }
-    // Give a freshly extinguished sweet time to get clear of the flame.
+    // Give a freshly extinguished snack time to get clear of the flame.
     e.roastSince ??= now;
-    const wear = Math.min(1, e.rec.wear + dt * 0.085);
-    if (e.rec.wear < 0.3 && wear >= 0.3) actions.unlock('roast');
+    const sausage = !!e.model.cookSausage;
+    const coin = e.rec.kind === 'medallion';
+    const wear = Math.min(1, e.rec.wear + dt * (coin ? 0.16 : sausage ? 0.104 : 0.085));
+    if (sausage) {
+      const pan = this.pan(e.shownP.x, e.shownP.y);
+      if (now - e.soundAt > 410) {
+        play('fizzle', 0.32, pan);
+        e.soundAt = now;
+      }
+      if (e.rec.wear < COOKED && wear >= COOKED) {
+        this.doneCooking(e, now);
+        actions.unlock('sear');
+        if (e.rec.fill === WINE) actions.unlock('glaze');
+        if (e.rec.fill === BEER) actions.unlock('beerBrat');
+      }
+      if (!coin && e.rec.wear < SPLIT && wear >= SPLIT) {
+        play('crunch', 0.48, pan);
+        this.spatter(e);
+      }
+    } else if (e.rec.wear < 0.3 && wear >= 0.3) actions.unlock('roast');
     e.rec = { ...e.rec, wear };
     props.set(e.rec.id, e.rec);
-    if (wear - (e.told ?? 0) > 0.025) {
+    if (wear - (e.told ?? 0) > 0.025 || (sausage && (e.told ?? 0) < COOKED && wear >= COOKED)) {
       e.told = wear;
-      this.publish(e, RESTING, now);
+      this.publish(e, e.rec.state, now);
     }
-    if (wear >= 0.42 && now - e.roastSince > 900) this.light([e.rec.id]);
+    if (wear >= (sausage ? BURNT : 0.42) && now - e.roastSince > 900) this.light([e.rec.id]);
+  }
+
+  private doneCooking(e: Prop, now: number): void {
+    play('pop', 0.85, this.pan(e.shownP.x, e.shownP.y));
+    for (let i = -2; i <= 2; i++) {
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: this.haze, color: '#fffdf4', transparent: true, depthWrite: false, depthTest: false, opacity: 0,
+      }));
+      sprite.position.copy(e.shownP).addScaledVector(UP, e.model.half).addScaledVector(this.right, i * 0.1);
+      sprite.renderOrder = 10;
+      this.scene.add(sprite);
+      this.puffs.push({ sprite, born: now + Math.abs(i) * 30, life: 650, flame: false,
+        v: UP.clone().multiplyScalar(2).addScaledVector(this.away, 4 - Math.abs(i)).addScaledVector(this.right, i * 1.5) });
+    }
+  }
+
+  private spatter(e: Prop): void {
+    for (let i = 0; i < 7 && this.drops.length < MAX_DROPS; i++) {
+      const angle = i * 2.4;
+      const p = e.shownP.clone();
+      this.drops.push({ grease: true, source: e.rec.id, contents: {}, mixer: 0, p, previous: p.clone(),
+        v: new THREE.Vector3(Math.cos(angle) * 6, Math.sin(angle) * 6, 6 + i), amount: 210,
+        absorb: [0.08, 0.24, 0.73], mine: true, proof: 0, spirit: 0, lit: false, fizz: false });
+    }
   }
 
   // Count passes, not frames. Grazing the edge scores the shell. A cut
@@ -4659,9 +4783,23 @@ export class Engine {
       for (const o of this.entities.values()) o.scoring = false;
     }
     this.scoringKnife = out;
-    if (!out || !this.hold!.moved || e.shownQ.angleTo(this.knifeGrip()) > 0.35) return this.liftKnife();
+    if (!out || !this.hold!.moved || e.shownQ.angleTo(this.knifeGrip()) > 0.35) {
+      if (this.hold) this.hold.cut = undefined;
+      return this.liftKnife();
+    }
     const point = this.spot(e, e.model.tip!);
-    if (this.skewer(e, point) || this.score(point, now)) return this.liftKnife();
+    // About one link-width in 160 ms. Measure in table units so zoom and
+    // rendering speed don't change the gesture.
+    const last = this.hold!.cut;
+    const swift = !!last && Math.hypot(point.x - last.tip.x, point.y - last.tip.y) * 1000 >= 7 * Math.max(1, now - last.at);
+    if (this.skewer(e, point, swift) || this.score(point, now)) {
+      this.hold!.cut = undefined;
+      return this.liftKnife();
+    }
+    if (this.sliceLink(this.hold!, point, now, swift)) {
+      this.slicing = this.blade = this.snipping = null;
+      return this.liftKnife();
+    }
     this.sever(point, now);
     if (this.slice(point) || this.snip(point)) return this.liftKnife();
     const p = this.against(point);
@@ -5097,11 +5235,16 @@ export class Engine {
         dip.from = cup.rec.id;
         if (!this.mine(e) || e.rec.wear > 0) break;
         this.claim(cup);
-        if (e.model.chipTip) cup.rec = { ...cup.rec, wear: Math.min(1, cup.rec.wear + 1 / 6) };
         this.scoop(cup, now);
         e.rec = { ...e.rec, wear: 1 };
         this.publish(e, HELD, now);
         if (e.model.chipTip) {
+          // The tip is a loose half-chip. Turn its intact edge away from the hand.
+          e.model.chipTip.geometry.setDrawRange(0, 0);
+          e.body.collider(1).setEnabled(false);
+          const q = e.shownQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(UP, Math.PI));
+          const p = this.spot(e, new THREE.Vector3(0.08, 0, 0));
+          place([{ id: newId(), kind: 'chip', wear: 1, fill: 1, p: p.toArray(), q: q.toArray(), v: this.velocity(cup) }], cup.rec.id);
           play('crunch', 0.7, this.pan(tip.x, tip.y));
           actions.unlock('crumble');
           return;
@@ -5130,7 +5273,7 @@ export class Engine {
   }
 
   private sloshQueso(e: Prop, dt: number, now: number): boolean {
-    const moving = e.model.queso!.step(dt, e.rec.fill, e.shownQ, new THREE.Vector3(...this.velocity(e)), e.dipping, e.rec.wear);
+    const moving = e.model.queso!.step(dt, e.rec.fill, e.shownQ, new THREE.Vector3(...this.velocity(e)), e.dipping);
     e.dipping = undefined;
     if (!this.mine(e) || !e.rec.fill) return moving;
     // Thick enough to cling until a whole dollop has crept over the rim.
@@ -5186,6 +5329,7 @@ export class Engine {
         e.bitten = e.rec.fill;
       }
       e.model.filled?.(e.rec.fill, (e.loose ?? 0) * 0.35);
+      e.model.cookSausage?.(e.rec.wear, e.rec.fill);
       if (e.model.mallow) {
         const since = useRealism.getState().fires[e.rec.id];
         const progress = since ? Math.min(1, (Date.now() - since) / (1000 * PROPS[e.rec.kind].burns!)) : 0;
@@ -5382,10 +5526,70 @@ export class Engine {
     return false;
   }
 
-  /** A knife's point, going through some jello? All the way across and it's in
-   * two: down the middle, the first time whichever way the knife went. */
+  /** Sweep the sharpened edge between frames. A quick swipe can put the tip
+   * on opposite sides of the link without ever sampling a point inside it. */
+  private sliceLink(hand: Hold, tip: THREE.Vector3, now: number, swift: boolean): boolean {
+    const heel = this.spot(hand.prop, new THREE.Vector3(0.4, -0.24, 0));
+    const last = hand.cut;
+    hand.cut = { at: now, tip, heel };
+    if (!swift) return false;
+    const steps = last ? Math.ceil(Math.max(tip.distanceTo(last.tip), heel.distanceTo(last.heel)) / 0.15) : 0;
+    for (const link of this.entities.values()) {
+      if (link.rec.kind !== 'sausage' || link.rec.skewer ||
+          link.rec.state === HELD || useRealism.getState().fires[link.rec.id]) continue;
+      const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(link.shownQ);
+      const edge = new THREE.Line3();
+      const center = new THREE.Vector3(), nearest = new THREE.Vector3();
+      let entry = last?.link === link ? last.entry : undefined;
+      // Overlapping spheres along the casing also cover its curved ends.
+      for (let i = 0; i <= steps; i++) {
+        const t = steps ? i / steps : 1;
+        edge.start.lerpVectors(last?.tip ?? tip, tip, t);
+        edge.end.lerpVectors(last?.heel ?? heel, heel, t);
+        let touching = false;
+        for (let j = -3; j <= 3; j++) {
+          center.copy(link.shownP).addScaledVector(axis, j * 0.36);
+          edge.closestPointToPoint(center, true, nearest);
+          if (nearest.distanceToSquared(center) < 0.68 ** 2) {
+            touching = true;
+            break;
+          }
+        }
+        if (!touching) {
+          entry = undefined;
+          continue;
+        }
+        entry ??= edge.start.clone();
+        if (Math.hypot(edge.start.x - entry.x, edge.start.y - entry.y) >= 0.35) {
+          this.makeCoins(link, axis.setZ(0).normalize());
+          return true;
+        }
+      }
+      if (entry) {
+        hand.cut = { at: now, tip, heel, link, entry };
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private makeCoins(e: Prop, axis: THREE.Vector3): void {
+    const pieces: Parameters<typeof place>[0] = [];
+    for (const offset of [-1.5, -0.5, 0.5, 1.5]) {
+      const at = e.shownP.clone().addScaledVector(axis, offset * 1.09);
+      const v = axis.clone().multiplyScalar(offset * 1.4).setZ(3 + Math.abs(offset));
+      pieces.push({ id: newId(), kind: 'medallion', p: at.toArray(), q: [0, 0, 0, 1], v: v.toArray(), wear: e.rec.wear, fill: e.rec.fill });
+    }
+    removeProps([e.rec.id]);
+    place(pieces);
+    play('squish', 0.65, this.pan(e.shownP.x, e.shownP.y));
+    actions.unlock('coins');
+  }
+
+  /** Track a full knife stroke across a piece of jello. */
   private slice(p: THREE.Vector3): boolean {
-    const e = [...this.entities.values()].find((o) => (o.rec.kind === 'jello' || o.rec.kind === 'jelloshot') && o.shownP.z < 2 && Math.hypot(o.shownP.x - p.x, o.shownP.y - p.y) < o.model.radius * 0.9);
+    const e = [...this.entities.values()].find((o) =>
+      (o.rec.kind === 'jello' || o.rec.kind === 'jelloshot') && o.shownP.z < 2 && Math.hypot(o.shownP.x - p.x, o.shownP.y - p.y) < o.model.radius * 0.9);
     if (!e) {
       this.slicing = null;
       return false;
@@ -5685,6 +5889,7 @@ export class Engine {
         return;
       }
       actions.logNote(`watched a cat eat ${noun}`);
+      if (prey.model.cookSausage) actions.unlock('feast');
       const fish = prey.rec.kind === 'fish';
       removeProps([prey.rec.id]);
       // Bliss. Everyone gets to hear it.

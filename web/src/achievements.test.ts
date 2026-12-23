@@ -105,11 +105,21 @@ it('allows demonstrations once per group, with no spectator or cheat credit', as
   resetParty(true);
   expect(available('cola')).toBe(false);
   discover('pretzel', 'Alice', false, false);
-  expect(available('chip')).toBe(true);
+  expect(available('pizza')).toBe(true);
+  expect(available('chip')).toBe(false);
   expect(useEarned.getState()).toEqual(['sip']);
 });
 
-it('can earn the entire original menu without unlocking any later items', async () => {
+it('saves sausages for roasting and keeps potato chips on the queso branch', async () => {
+  const { available, originals } = await import('./achievements');
+  expect(available('sausage', ['skewer'], false)).toBe(false);
+  expect(available('sausage', ['roast'], false)).toBe(true);
+  expect(available('chip', ['dip'], false)).toBe(true);
+  expect(originals.has('sausage')).toBe(true);
+  expect(originals.has('chip')).toBe(false);
+});
+
+it('can earn the entire basic menu without unlocking any later items', async () => {
   vi.resetModules();
   const { originals, available, ids, feats, rewards } = await import('./achievements');
   const earned: typeof ids = [];
@@ -127,7 +137,7 @@ it('can earn the entire original menu without unlocking any later items', async 
   expect(new Set(earned.map(id => feats[id].reward))).toEqual(originals);
 });
 
-it('Back to Basics skips ahead to the original menu, with the rest still to be earned', async () => {
+it('Back to Basics skips ahead to the basic menu, with the rest still to be earned', async () => {
   vi.resetModules();
   const { available, earn, originals, parseSpell, skipAhead, startOver, discover, tableGoals, useEarned } = await import('./achievements');
   const { PROPS } = await import('./realism/catalog');

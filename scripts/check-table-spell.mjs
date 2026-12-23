@@ -42,7 +42,7 @@ try {
     await page.getByText('Shared 1', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(async () => {
       const { available } = await import('/src/achievements.ts');
-      return [available('chip'), available('water')];
+      return [available('pizza'), available('water')];
     }), [true, true]);
   }
   assert.deepEqual(await saved(alice), ['cheese']);
@@ -95,7 +95,7 @@ try {
     await page.getByText('Table · 1/').waitFor();
     assert.deepEqual(await page.evaluate(async () => {
       const { available } = await import('/src/achievements.ts');
-      return [available('chip'), available('wine'), available('cola')];
+      return [available('pizza'), available('wine'), available('cola')];
     }), [true, false, false]);
   }
   assert.deepEqual(await saved(carol), ['pizza', 'sip']);

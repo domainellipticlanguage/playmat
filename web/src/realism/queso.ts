@@ -36,8 +36,6 @@ export class Queso {
   private scale = new THREE.Vector3();
   private position = new THREE.Vector3();
 
-  private chips: THREE.Mesh[] = [];
-
   constructor(private group: THREE.Group) {
     group.add(this.sauce, this.peppers);
     this.peppers.frustumCulled = false;
@@ -46,34 +44,16 @@ export class Queso {
     }
   }
 
-  // The broken pieces stick in the thick dip until the cup is refilled.
-  step(dt: number, fill: number, q: THREE.Quaternion, velocity: THREE.Vector3, dip?: THREE.Vector3, wear = 0) {
-    const count = Math.round(wear * 6);
-    while (this.chips.length < count) {
-      const piece = chipHalf(true);
-      const a = this.chips.length * 2.4;
-      piece.rotation.set(0, 0.55, a, 'ZYX');
-      piece.position.set(-0.18 * Math.cos(a), -0.18 * Math.sin(a), level(fill) + 0.4);
-      this.chips.push(piece);
-      this.group.add(piece);
-    }
-    let settling = false;
-    this.chips.forEach((piece, i) => {
-      piece.visible = i < count;
-      if (!piece.visible) return;
-      const target = Math.max(-0.09, level(fill) + 0.24 - (count - i - 1) * 0.09);
-      piece.position.z = THREE.MathUtils.damp(piece.position.z, target, 12, dt);
-      settling ||= Math.abs(piece.position.z - target) > 0.005;
-    });
+  step(dt: number, fill: number, q: THREE.Quaternion, velocity: THREE.Vector3, dip?: THREE.Vector3) {
     this.peppers.visible = this.sauce.visible = fill > 0;
-    if (!fill || !dt) return settling;
+    if (!fill || !dt) return false;
     const force = velocity.clone().sub(this.last).divideScalar(dt).clampLength(0, 70);
     this.last.copy(velocity);
     force.z += 95;
     force.applyQuaternion(q.clone().invert());
     const p = this.surface.attributes.position;
     const radius = 1.14 + 0.22 * fill;
-    let moving = settling;
+    let moving = false;
     const h = Math.min(0.035, dt);
     for (let i = 0; i < p.count; i++) {
       const u = this.rest.getX(i), v = this.rest.getY(i);

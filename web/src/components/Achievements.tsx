@@ -21,7 +21,7 @@ function Spellbook() {
       const spell = parseSpell(input.value);
       if (spell === 'basics') {
         const skipped = castBasics();
-        setResult(skipped ? `Back to Basics. Skipped ahead ${skipped} achievements: the original items are unlocked.` : 'Back to Basics. The table already has all the original items.');
+        setResult(skipped ? `Back to Basics. Skipped ahead ${skipped} achievements: the basic items are unlocked.` : 'Back to Basics. The table already has all the basic items.');
       } else {
         setResult(spell ? '' : 'Countered. Try another phrase.');
         if (spell) setOmniscience(true);

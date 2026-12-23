@@ -58,7 +58,7 @@ export interface PropRec {
   contents?: Blend;
   /** Direction of an upright spill since the last pose update. */
   splashAngle?: number;
-  /** Marshmallow on a knife, [prop id, blade slot]. */
+  /** Snack on a knife, [prop id, blade slot]. */
   skewer?: [string, number];
   p: [number, number, number];
   q: [number, number, number, number];
@@ -352,7 +352,7 @@ function unpack(a: unknown): PropRec | null {
     contents = n.pop();
   } else if (n.length === 17) {
     const [knife, slot] = n.splice(15);
-    if (kind !== 'marshmallow' || typeof knife !== 'string' || !knife || (slot !== 0 && slot !== 1)) return null;
+    if ((kind !== 'marshmallow' && kind !== 'sausage') || typeof knife !== 'string' || !knife || (slot !== 0 && slot !== 1)) return null;
     skewer = [knife, slot];
   }
   // One NaN would take down the whole physics world.
@@ -521,7 +521,7 @@ export function castBasics(): number {
   if (!seated()) return 0;
   const skipped = skipAhead();
   shareParty();
-  if (skipped) actions.logNote(`cast Back to Basics: ${skipped} achievements skipped, original items unlocked`);
+  if (skipped) actions.logNote(`cast Back to Basics: ${skipped} achievements skipped, basic items unlocked`);
   return skipped;
 }
 

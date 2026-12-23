@@ -9,6 +9,7 @@ import { napkin, type Cloth } from './cloth';
 import { Marshmallow, fish, jello, jelloshot, papercup, worm, type Jiggle, type Worm } from './soft';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildCat, type CatRig } from './cat';
+import { sausage } from './sausage';
 import { Dip, chipHalf, dollop, queso, tortilla, type Queso } from './queso';
 import { LIQUIDS, PROPS, servings, type Shape } from './catalog';
 
@@ -56,6 +57,7 @@ export interface Model {
   queso?: Queso;
   dip?: Dip;
   chipTip?: THREE.Mesh;
+  cookSausage?: (wear: number, fill: number) => void;
   vessel?: Vessel;
   nozzle?: THREE.Vector3;
   liquid?: THREE.ShaderMaterial;
@@ -1957,6 +1959,7 @@ const FOOD: Partial<Record<Shape, () => Model>> = { tortilla, queso, dollop, mar
 /** `id`: which cat. */
 export function buildModel(kind: string, id = '', wear = 0): Model {
   const { shape } = PROPS[kind];
+  if (shape === 'sausage' || shape === 'medallion') return sausage(shape === 'medallion');
   if (shape === 'knife') return knife(wear >= 0.5);
   if (shape === 'ice') return iceCube();
   if (shape === 'napkin') return napkin(id);
