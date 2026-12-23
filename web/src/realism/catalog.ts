@@ -88,7 +88,7 @@ export const PROPS: Record<string, PropKind> = {
   solo: { label: '🥤 Red Solo cup', noun: 'a red Solo cup', shape: 'solo', liquid: 'keg', group: 'drink', proof: 0.2 },
   cola: { label: '🥤 Can of cola', noun: 'a cola', shape: 'can', liquid: 'cola', brand: ['Mox', 'COLA'], paint: ['#b3121d', '#ffffff'], group: 'drink', soft: true },
   orange: { label: '🍊 Bottle of orange soda', noun: 'an orange soda', shape: 'soda', liquid: 'orange', brand: ['Niv-Fizzet', 'ORANGE'], paint: ['#ee7410', '#fff6d8'], group: 'drink', soft: true },
-  lime: { label: '🍋 Can of lemon-lime', noun: 'a lemon-lime', shape: 'can', liquid: 'lime', brand: ['Giant', 'LEMON-LIME'], paint: ['#1f8a3c', '#f4f06a'], group: 'drink', soft: true },
+  lime: { label: '🍋 Lime Walk lemon-lime soda', noun: 'a can of Lime Walk', shape: 'can', liquid: 'lime', brand: ['Lime Walk', 'LEMON-LIME'], paint: ['#1f8a3c', '#f4f06a'], group: 'drink', soft: true },
   energy: { label: '⚡ Can of energy drink', noun: 'an energy drink', shape: 'can', liquid: 'energy', brand: ['Amped Raptor', 'ENERGY'], paint: ['#131015', '#a8e02e'], group: 'drink', soft: true, proof: -0.8 },
   rootbeer: { label: '🍾 Ginger Ale', noun: 'a bottle of Syr Ginger’s Ale', shape: 'bottle', liquid: 'ginger', brand: ['Syr Ginger’s', 'ALE'], glass: '#178344', group: 'drink', soft: true },
   clubsoda: { label: '🫧 Club soda spritzer', noun: 'a club soda spritzer', shape: 'spritzer', liquid: 'clubsoda', glass: '#74dada', group: 'drink', soft: true },

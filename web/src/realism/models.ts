@@ -447,8 +447,15 @@ function label(brand: [string, string], paper: string, ink: string): THREE.Canva
       g.ellipse(0, -15, 224, 112, 0, 0, 7);
       g.fill();
       g.fillStyle = paper;
-      g.font = 'italic 900 166px Georgia, serif';
-      g.fillText(brand[0], 0, 30, 390);
+      if (brand[0] === 'Lime Walk') {
+        g.font = 'italic 900 104px Georgia, serif';
+        const [top, bottom] = brand[0].split(' ');
+        g.fillText(top, 0, -28, 265);
+        g.fillText(bottom, 0, 53, 285);
+      } else {
+        g.font = 'italic 900 166px Georgia, serif';
+        g.fillText(brand[0], 0, 30, 390);
+      }
       g.rotate(0.12);
     } else {
       const gold = '#ba8536';

@@ -839,6 +839,7 @@ export class Engine {
       e.heard = performance.now();
       if (rec.by !== TAB) {
         if (e.model.cookSausage && was.wear < COOKED && rec.wear >= COOKED) this.doneCooking(e, e.heard);
+        if (rec.kind === 'medallion' && was.wear < SPLIT && rec.wear >= SPLIT) play('pop', 0.65, this.pan(e.shownP.x, e.shownP.y));
         // Heard from here: something stopped it, or turned it round. (Falling
         // faster is only gravity.)
         if (was.state === MOVING && rec.state !== HELD && was.by === rec.by) {
@@ -4701,14 +4702,18 @@ export class Engine {
         if (e.rec.fill === WINE) actions.unlock('glaze');
         if (e.rec.fill === BEER) actions.unlock('beerBrat');
       }
-      if (!coin && e.rec.wear < SPLIT && wear >= SPLIT) {
-        play('crunch', 0.48, pan);
-        this.spatter(e);
+      if (e.rec.wear < SPLIT && wear >= SPLIT) {
+        if (coin) play('pop', 0.65, pan);
+        else {
+          play('crunch', 0.48, pan);
+          this.spatter(e);
+        }
       }
     } else if (e.rec.wear < 0.3 && wear >= 0.3) actions.unlock('roast');
     e.rec = { ...e.rec, wear };
     props.set(e.rec.id, e.rec);
-    if (wear - (e.told ?? 0) > 0.025 || (sausage && (e.told ?? 0) < COOKED && wear >= COOKED)) {
+    const told = e.told ?? 0;
+    if (wear - told > 0.025 || (sausage && told < COOKED && wear >= COOKED) || (coin && told < SPLIT && wear >= SPLIT)) {
       e.told = wear;
       this.publish(e, e.rec.state, now);
     }

@@ -130,8 +130,22 @@ try {
     if (!useRealism.getState().fires[beer.rec.id]) throw Error('Sausage did not ignite');
     removeProps([beer.rec.id]);
     const rawCoin = add('medallion', 12, -12, 0.3);
-    heat(rawCoin, 2.6);
-    if (rawCoin.rec.wear < 0.4) throw Error('Raw coin did not cook');
+    // The sound limiter needs to see the same elapsed time as the simulation.
+    const pops = () => played.filter(noise => noise === 'pop').length;
+    const before = pops();
+    performance.now = () => now;
+    try {
+      heat(rawCoin, 2.6);
+      if (rawCoin.rec.wear < 0.4 || pops() !== before + 1) throw Error('Missing done pop');
+      heat(rawCoin, 1.3);
+      if (pops() !== before + 1) throw Error('Early overdone pop');
+      heat(rawCoin, 0.2);
+      if (pops() !== before + 2) throw Error('Missing overdone pop');
+      heat(rawCoin, 0.4);
+      if (pops() !== before + 2) throw Error('Repeated overdone pop');
+    } finally {
+      delete performance.now;
+    }
     removeProps([rawCoin.rec.id]);
     const cup = add('solo', 16, -12, 2.6);
     const disc = add('medallion', 7, -12, 0.22);
