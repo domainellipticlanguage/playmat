@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { PROPS } from './realism/catalog';
+import { PROPS, type Blend, type Shape } from './realism/catalog';
 
 // Only the props needed to attempt a goal go here. Guests can also discover
 // a goal using a prop another player brought to the table.
@@ -19,10 +19,11 @@ export const feats = {
   ring: goal('Sol Ring', 'Give a cold drink eleven seconds of peace.', 'Let a cold drink stand on the table or a card for over ten seconds, then move it.', ['water'], 'lager'),
   mop: goal('Disenchant', 'The ring comes off with a little work.', 'Wipe away a condensation ring with a napkin.', ['water', 'napkin'], 'clubsoda'),
   refill: goal('Second Sunrise', 'Empty the well and draw again.', 'Refill an empty water glass with ice.', ['water'], 'lime'),
-  chip: goal('Crumbling Vestige', 'One crisp is never enough.', 'Eat a potato chip.', ['chip'], 'pizza'),
+  chip: goal('Bite Down', 'One crisp is never enough.', 'Eat a potato chip.', ['chip'], 'pizza'),
   cola: goal('Mox Opal', 'A zero-cost soft drink.', 'Take a sip of Mox Cola.', ['cola'], 'orange'),
   corn: goal('Crack Open', 'Listen for the crunch of a golden triangle.', 'Eat a tortilla chip.', ['tortilla'], 'queso'),
   dip: goal('Lava Spike', 'Point the golden triangle at the molten core.', 'Dip a tortilla chip in queso.', ['tortilla', 'queso']),
+  crumble: goal('Crumbling Vestige', 'Some chips aren’t built for this.', 'Bring a potato chip to a queso fight.', ['chip', 'queso']),
   doubleCheese: goal('Double Major', 'Add cheese to cheese.', 'Dip a Cheeto in queso.', ['cheeto', 'queso']),
   fondue: goal('Molten Birth', 'A little lava escapes its paper volcano.', 'Tip a cup of queso until a dollop spills out.', ['queso']),
   wipeDip: goal('Cleanse', 'A paper solution to a molten mess.', 'Wipe up spilled queso with a napkin.', ['queso', 'napkin']),
@@ -38,12 +39,16 @@ export const feats = {
   ginTonic: goal('Gin-Gitaxias', 'Out of tonic? The club soda spritzer will do.', 'Give the Juniper Order a little fizz.', ['gin', 'clubsoda', 'water']),
   pour: goal('Transmute', 'One glass gives, another receives.', 'Pour liquid from one vessel into another.', ['water'], 'pils'),
   rocks: goal('Cold Snap', 'Take a cube somewhere stronger.', 'Drop ice into a tumbler of rum.', ['water', 'rum'], 'everclear'),
-  citrus: goal('Citrus Conclave', 'Three colors of bubbles.', 'Have orange soda, lemon-lime and ginger ale on the table together.', ['orange', 'lime', 'rootbeer'], 'energy'),
-  flight: goal('Collected Company', 'Two lagers and a handle.', 'Put a lager bottle, a pint of pilsner and a stein on the table together.', ['lager', 'pils', 'stein'], 'ipa'),
+  citrus: goal('Citrus Conclave', 'Three colors of bubbles. One glass.', 'Mix orange soda, lemon-lime and ginger ale.', ['orange', 'lime', 'rootbeer', 'water'], 'energy'),
+  flight: goal('Collected Company', 'Two lagers and a handle.', 'Bring Llanowar lager and pilsner together in a stein.', ['lager', 'pils', 'stein'], 'ipa'),
   cellar: goal('Vintage', 'A red, a green bottle and a botanical spirit.', 'Set out wine, IPA and gin together.', ['wine', 'ipa', 'gin'], 'can'),
   toast: goal('Raise the Alarm', 'Red ale meets red plastic.', 'Pour red ale into a Solo cup.', ['can', 'solo'], 'stout'),
-  stout: goal('Dark Ritual', 'Three black mana in a single pint.', 'Take a sip of stout.', ['stout']),
-  cinnamon: goal('Firebreathing', 'Read the fine print on your prize.', 'Take a sip of Fireball.', ['fireball']),
+  stout: goal('Dark Ritual', 'Three black mana in a single pint.', 'Drench a Swamp in stout.', ['stout']),
+  cinnamon: goal('Fire // Ice', 'A split card in a single glass.', 'Pour Fireball over ice.', ['fireball', 'water']),
+  cuba: goal('Cuba Libre', 'Free the Mox from its can.', 'Serve rum and Mox Cola on the rocks.', ['rum', 'cola', 'water']),
+  bloodMoon: goal('Blood Moon', 'That dual land looks a little red.', 'Spill wine on a nonbasic land.', ['wine']),
+  ginger: goal('Syr Ginger, the Meal Ender', 'Run, run, as fast as you can.', 'Give Gingerbrute a shower of ginger ale.', ['rootbeer']),
+  blackTan: goal('Black and Tan', 'One pint, two shades of beer.', 'Mix stout and Llanowar lager in a pint glass.', ['stout', 'lager']),
   // Companions and games
   bounce: goal('Rebound', 'Give that little white sphere some air.', 'Use Bounce it on a ping pong ball.', ['pong'], 'cat'),
   sink: goal('Into the Roil', 'Try the wide red rim.', 'Land a ping pong ball inside a Solo cup.', ['pong', 'solo'], 'rack'),
@@ -308,4 +313,31 @@ type Ingredients = { gin?: number; clubsoda?: number };
 /** The incoming drop supplies one ingredient and the cup already holds the other. */
 export function makesGinTonic(cup: Ingredients & { fill: number }, drop: Ingredients): boolean {
   return cup.fill > 0 && !!((cup.gin && drop.clubsoda) || (cup.clubsoda && drop.gin));
+}
+
+export function mixedGoals(shape: Shape, contents: Blend): Feat[] {
+  const goals: Feat[] = [];
+  if (contents.orange && contents.lime && contents.ginger) goals.push('citrus');
+  if (shape === 'stein' && contents.lager && contents.pils) goals.push('flight');
+  if (shape === 'pint' && contents.stout && contents.lager) goals.push('blackTan');
+  return goals;
+}
+
+export function icedGoals(contents: Blend): Feat[] {
+  const goals: Feat[] = [];
+  if (contents.cinnamon) goals.push('cinnamon');
+  if (contents.rum && contents.cola) goals.push('cuba');
+  return goals;
+}
+
+/** The face exposed to the spill determines the card's name and land types. */
+export function spillGoals(contents: Blend, name: string, type: string): Feat[] {
+  const goals: Feat[] = [];
+  if (contents.rum && name === 'Marath, Will of the Wild') goals.push('marum');
+  if (contents.ginger && name === 'Gingerbrute') goals.push('ginger');
+  if (/\bLand\b/i.test(type)) {
+    if (contents.stout && /\bSwamp\b/i.test(type)) goals.push('stout');
+    if (contents.wine && !/\bBasic\b/i.test(type)) goals.push('bloodMoon');
+  }
+  return goals;
 }

@@ -158,7 +158,7 @@ try {
       p.y += offset;
       const previous = p.clone();
       previous.x -= 3;
-      engine.drops = [{ p, previous, sprayFrom: previous.clone(), mine, mixer: 1 }];
+      engine.drops = [{ p, previous, sprayFrom: previous.clone(), mine, mixer: 1, contents: { clubsoda: 1 } }];
       engine.landDrops(performance.now());
     };
     spray(false, 0);
@@ -195,10 +195,10 @@ try {
     place(['rum', 'gin'].map((kind, i) => ({ id: kind, kind, p: [5 + 5 * i, -5, 2], v: [0, 0, 0], fill: 1, wear: 0, q: [0, 0, 0, 1] })));
     const card = { guid: 'elk', zone: 'battlefield', x: 1200, y: 1200, faceDown: false };
     const { cards, pool } = useGame.getState();
-    useGame.setState({ pool: { elk: { sf: { name: 'Marath, Will of the Wild' } } }, cards: { elk: card } });
+    useGame.setState({ pool: { elk: { sf: { name: 'Marath, Will of the Wild', faces: [] } } }, cards: { elk: card } });
     function spill(source, mine = true, x = 12) {
-      const p = engine.entities.get(source).shownP.clone().set(x, -12, 0);
-      engine.drops = [{ source, mine, p, previous: p.clone(), v: p.clone().setScalar(0), amount: 520, proof: 0.5, spirit: 0.6, absorb: [0.5, 1.35, 2.6] }];
+      const p = engine.eye.clone().set(x, -12, 0);
+      engine.drops = [{ source, contents: { [source]: 1 }, mine, p, previous: p.clone(), v: p.clone().setScalar(0), amount: 520, proof: 0.5, spirit: 0.6, absorb: [0.5, 1.35, 2.6] }];
       engine.landDrops(performance.now());
     }
     spill('gin');
@@ -212,6 +212,14 @@ try {
     useGame.setState({ cards: { elk: card } });
     spill('rum');
     if (!useEarned.getState().includes('marum')) throw Error('Rum missed Marath');
+    for (const [source, name, type, goal] of [
+      ['wine', 'Badlands', 'Land — Swamp Mountain', 'bloodMoon'],
+      ['ginger', 'Gingerbrute', 'Artifact Creature — Food Golem', 'ginger'],
+    ]) {
+      useGame.setState({ pool: { elk: { custom: { name, typeLine: type } } } });
+      spill(source);
+      if (!useEarned.getState().includes(goal)) throw Error('Missing ' + goal);
+    }
     useGame.setState({ cards, pool });
     engine.dispose();
   });
@@ -247,6 +255,50 @@ try {
     engine.dispose();
   });
   await seat();
+  await page.evaluate(async () => {
+    const { Engine } = await import('/src/realism/engine.ts');
+    const { place } = await import('/src/realism/sync.ts');
+    const { useEarned } = await import('/src/achievements.ts');
+    const engine = await Engine.create(document.body, document.createElement('canvas'));
+    const now = performance.now();
+    const add = (kind, x, fill = 1) => {
+      place([{ id: kind, kind, fill, wear: 0, p: [x, -10, 3], q: [0, 0, 0, 1], v: [0, 0, 0] }]);
+      return engine.entities.get(kind);
+    };
+    // Use the actual source liquid, steering just one drop through the mouth.
+    const pour = (kind, cup) => {
+      const source = engine.entities.get(kind) ?? add(kind, 22);
+      source.shownQ.setFromAxisAngle(engine.eye.clone().set(1, 0, 0), Math.PI);
+      engine.pour(source, 0.05, now);
+      const drop = engine.drops[0];
+      const lip = cup.shownP.clone();
+      lip.z += cup.model.vessel.zLip;
+      drop.previous.copy(lip).z += 0.1;
+      drop.p.copy(lip).z -= 0.1;
+      engine.drops = [drop];
+      engine.landDrops(now);
+    };
+    const stein = add('stein', 4, 0);
+    pour('lager', stein);
+    pour('lager', stein);
+    if (useEarned.getState().includes('flight')) throw Error('Two lagers counted as a flight');
+    pour('pils', stein);
+    const pint = add('stout', 9, 0.5);
+    pour('lager', pint);
+    const glass = add('water', 14, 0);
+    for (const soda of ['lime', 'rootbeer', 'orange']) pour(soda, glass);
+    const rum = add('rum', 18, 0.5);
+    pour('cola', rum);
+    if (useEarned.getState().includes('cuba')) throw Error('Cuba Libre without ice');
+    const cube = add('ice', 18);
+    engine.floatIce(cube, 1 / 120);
+    pour('fireball', rum);
+    for (const goal of ['flight', 'blackTan', 'citrus', 'cuba', 'cinnamon']) {
+      if (!useEarned.getState().includes(goal)) throw Error('Missing ' + goal);
+    }
+    engine.dispose();
+  });
+  await seat();
   const volume = await page.evaluate(async () => {
     const { ids, earn, available } = await import('/src/achievements.ts');
     const { Engine } = await import('/src/realism/engine.ts');
@@ -256,10 +308,26 @@ try {
     const drop = (kind, p, v) => place([{ id: kind, kind, p, v, fill: 1, wear: 0, q: [0, 0, 0, 1] }]);
     if (!available('stout') || available('honors')) throw Error('Incorrect stein progression');
     drop('stout', [20, -18, 3], [0, 0, 0]);
-    const { useUI } = window.__playmat;
-    engine.openMenu(engine.entities.get('stout'), 10, 10);
+    const { useGame, useUI } = window.__playmat;
+    const pint = engine.entities.get('stout');
+    engine.openMenu(pint, 10, 10);
     useUI.getState().ctxMenu.items.find(i => i.label === 'Take a sip').action();
     useUI.getState().openCtxMenu(null);
+    const { useEarned } = await import('/src/achievements.ts');
+    if (useEarned.getState().includes('stout')) throw Error('Sip counted as Dark Ritual');
+    const { cards, pool } = useGame.getState();
+    useGame.setState({
+      cards: { swamp: { guid: 'swamp', zone: 'battlefield', x: 1200, y: 1200, faceDown: false, rotIndex: 0 } },
+      pool: { swamp: { sf: { id: 'swamp', name: 'Swamp', faces: [{ name: 'Swamp', type: 'Basic Land — Swamp' }] } } },
+    });
+    pint.shownQ.setFromAxisAngle(pint.shownP.clone().set(1, 0, 0), Math.PI);
+    engine.pour(pint, 0.05, performance.now());
+    const spill = engine.drops[0];
+    spill.p.set(12, -12, 0);
+    engine.drops = [spill];
+    engine.landDrops(performance.now());
+    useGame.setState({ cards, pool });
+    if (!useEarned.getState().includes('stout')) throw Error('Stout missed Swamp');
     if (available('honors')) throw Error('Premature stein');
     drop('solo', [10, -10, 2.46], [0, 0, 0]);
     drop('pong', [5, -10, 4.6], [10, 0, -55]);

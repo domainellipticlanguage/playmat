@@ -62,6 +62,10 @@ try {
       }
       run(120);
       if (kind === 'tortilla') shots.push(shot());
+      if (kind === 'chip') {
+        if (snack.body.collider(1).isEnabled() || snack.model.chipTip.geometry.drawRange.count) throw Error('Chip stayed whole');
+        if (Math.round(cup.rec.wear * 6) !== 1 || snack.model.dip.coating.visible) throw Error('Missing broken piece');
+      }
       dips.push([kind, snack.rec.wear, Math.round(cup.rec.fill * 6)]);
       hand.at = { x: 650, y: 255 };
       run(7);
@@ -98,7 +102,7 @@ try {
   console.log(result.dips, result.earned);
   assert.deepEqual(result.dips, [['tortilla', 1, 5], ['cheeto', 1, 4], ['chip', 1, 3], ['pretzel', 1, 2]]);
   assert.ok(result.spilled);
-  for (const id of ['dip', 'doubleCheese', 'fondue', 'wipeDip']) assert.ok(result.earned.includes(id), id);
+  for (const id of ['dip', 'crumble', 'doubleCheese', 'fondue', 'wipeDip']) assert.ok(result.earned.includes(id), id);
 } finally {
   await browser.close();
 }

@@ -412,11 +412,10 @@ export function spawn(kind: string, at: { x: number; y: number }, throwing = { x
   engineHooks.props?.([rec.id]);
   sendProps([rec]);
   if (kind === 'water') engineHooks.ice?.(rec.id);
-  for (const id of ['citrus', 'flight', 'cellar'] as const) {
-    const { needs } = feats[id];
-    if (!needs.includes(kind)) continue;
+  const { needs } = feats.cellar;
+  if (needs.includes(kind)) {
     const here = new Set([...props.values()].filter(p => p.p[2] >= 0 && !onFloor({ x: p.p[0] * 100, y: -p.p[1] * 100 })).map(p => p.kind));
-    if (needs.every(k => here.has(k))) actions.unlock(id);
+    if (needs.every(k => here.has(k))) actions.unlock('cellar');
   }
 }
 

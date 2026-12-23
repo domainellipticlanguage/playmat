@@ -9,6 +9,19 @@ const cheese = () => solid('#ff9d15', 0.28, { envMapIntensity: 0.55 });
 export const level = (fill: number) => -0.55 + fill * 0.98;
 const half = 0.66;
 
+/** Both halves meet along the same uneven fracture until the first dip. */
+export function chipHalf(tip: boolean) {
+  const ring = new THREE.RingGeometry(0.001, 1.15, 20, 10, tip ? -Math.PI / 2 : Math.PI / 2, Math.PI);
+  const p = ring.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i) * 0.82;
+    const x = p.getX(i) + (Math.abs(p.getX(i)) < 0.001 ? 0.075 * Math.sin(23 * y) : 0);
+    p.setXYZ(i, x, y, 0.13 * x * x - 0.15 * y * y + 0.02 * Math.sin(x * 9 + y * 4));
+  }
+  ring.computeVertexNormals();
+  return mesh(ring, solid('#e9b94c', 0.6, { side: THREE.DoubleSide }));
+}
+
 /** A damped surface in the cup's frame. Gravity and acceleration push the
  * high side up, and a chip displaces a little mound around the contact. */
 export class Queso {
@@ -23,7 +36,9 @@ export class Queso {
   private scale = new THREE.Vector3();
   private position = new THREE.Vector3();
 
-  constructor(group: THREE.Group) {
+  private chips: THREE.Mesh[] = [];
+
+  constructor(private group: THREE.Group) {
     group.add(this.sauce, this.peppers);
     this.peppers.frustumCulled = false;
     for (let i = 0; i < this.peppers.count; i++) {
@@ -31,16 +46,34 @@ export class Queso {
     }
   }
 
-  step(dt: number, fill: number, q: THREE.Quaternion, velocity: THREE.Vector3, dip?: THREE.Vector3) {
+  // The broken pieces stick in the thick dip until the cup is refilled.
+  step(dt: number, fill: number, q: THREE.Quaternion, velocity: THREE.Vector3, dip?: THREE.Vector3, wear = 0) {
+    const count = Math.round(wear * 6);
+    while (this.chips.length < count) {
+      const piece = chipHalf(true);
+      const a = this.chips.length * 2.4;
+      piece.rotation.set(0, 0.55, a, 'ZYX');
+      piece.position.set(-0.18 * Math.cos(a), -0.18 * Math.sin(a), level(fill) + 0.4);
+      this.chips.push(piece);
+      this.group.add(piece);
+    }
+    let settling = false;
+    this.chips.forEach((piece, i) => {
+      piece.visible = i < count;
+      if (!piece.visible) return;
+      const target = Math.max(-0.09, level(fill) + 0.24 - (count - i - 1) * 0.09);
+      piece.position.z = THREE.MathUtils.damp(piece.position.z, target, 12, dt);
+      settling ||= Math.abs(piece.position.z - target) > 0.005;
+    });
     this.peppers.visible = this.sauce.visible = fill > 0;
-    if (!fill || !dt) return false;
+    if (!fill || !dt) return settling;
     const force = velocity.clone().sub(this.last).divideScalar(dt).clampLength(0, 70);
     this.last.copy(velocity);
     force.z += 95;
     force.applyQuaternion(q.clone().invert());
     const p = this.surface.attributes.position;
     const radius = 1.14 + 0.22 * fill;
-    let moving = false;
+    let moving = settling;
     const h = Math.min(0.035, dt);
     for (let i = 0; i < p.count; i++) {
       const u = this.rest.getX(i), v = this.rest.getY(i);

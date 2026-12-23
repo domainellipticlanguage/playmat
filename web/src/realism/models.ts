@@ -9,7 +9,7 @@ import { napkin, type Cloth } from './cloth';
 import { Marshmallow, fish, jello, jelloshot, papercup, worm, type Jiggle, type Worm } from './soft';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildCat, type CatRig } from './cat';
-import { Dip, dollop, queso, tortilla, type Queso } from './queso';
+import { Dip, chipHalf, dollop, queso, tortilla, type Queso } from './queso';
 import { LIQUIDS, PROPS, servings, type Shape } from './catalog';
 
 /** [radius, height above the base] */
@@ -55,6 +55,7 @@ export interface Model {
   friction: number;
   queso?: Queso;
   dip?: Dip;
+  chipTip?: THREE.Mesh;
   vessel?: Vessel;
   nozzle?: THREE.Vector3;
   liquid?: THREE.ShaderMaterial;
@@ -1027,17 +1028,11 @@ function cheeto(): Model {
 }
 
 function chip(): Model {
-  const ring = new THREE.RingGeometry(0.001, 1.15, 40, 10);
-  const p = ring.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i);
-    const y = p.getY(i) * 0.82;
-    p.setXYZ(i, x, y, 0.13 * x * x - 0.15 * y * y + 0.02 * Math.sin(x * 9 + y * 4));
-  }
-  ring.computeVertexNormals();
   const object = new THREE.Group();
-  object.add(mesh(ring, solid('#e9b94c', 0.6, { side: THREE.DoubleSide })));
-  return { object, half: 0.15, radius: 1.2, hulls: [boxHull(1, 0.8, 0.17)], density: 0.15, bounce: 0.2, friction: 0.6 };
+  const chipTip = chipHalf(true);
+  object.add(chipHalf(false), chipTip);
+  const hulls = [-0.5, 0.5].map(x => shifted(boxHull(0.5, 0.8, 0.17), x, 0, 0));
+  return { object, chipTip, half: 0.15, radius: 1.2, hulls, density: 0.15, bounce: 0.2, friction: 0.6 };
 }
 
 /** Bites in the slice, and then in its crust. */
@@ -1973,7 +1968,8 @@ export function buildModel(kind: string, id = '', wear = 0): Model {
   const model = FOOD[shape]?.() ?? vessel(shape as keyof typeof PROFILES, kind);
   if (['tortilla', 'chip', 'pretzel', 'cheeto'].includes(shape)) {
     model.dip = new Dip(model.object, kind);
-    model.dip.coating.visible = wear > 0;
+    model.dip.coating.visible = wear > 0 && !model.chipTip;
+    if (model.chipTip && wear > 0) model.chipTip.geometry.setDrawRange(0, 0);
   }
   return model;
 }

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { bisects, makesGinTonic } from './achievements';
+import { bisects, icedGoals, makesGinTonic, mixedGoals, spillGoals } from './achievements';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -212,4 +212,29 @@ it('accepts gin and spritzer soda in either order, even with other liquids', () 
   expect(makesGinTonic({ fill: 0.5 }, { gin: 1 })).toBe(false);
   expect(makesGinTonic({ fill: 0, clubsoda: 1 }, { gin: 1 })).toBe(false);
   expect(makesGinTonic({ fill: 0, gin: 1 }, { clubsoda: 1 })).toBe(false);
+});
+
+it('checks the actual beers and the receiving glass', () => {
+  expect(mixedGoals('stein', { lager: 0.1, pils: 0.2, ipa: 0.7 })).toEqual(['flight']);
+  expect(mixedGoals('stein', { lager: 0.5, keg: 0.5 })).toEqual([]);
+  expect(mixedGoals('pint', { lager: 0.5, pils: 0.5 })).toEqual([]);
+  expect(mixedGoals('pint', { lager: 0.4, stout: 0.6 })).toEqual(['blackTan']);
+  expect(mixedGoals('stein', { lager: 0.4, stout: 0.6 })).toEqual([]);
+});
+
+it('requires all three sodas and distinguishes the two iced recipes', () => {
+  expect(mixedGoals('solo', { orange: 0.5, lime: 0.5 })).toEqual([]);
+  expect(mixedGoals('solo', { orange: 0.5, lime: 0.2, ginger: 0.3 })).toEqual(['citrus']);
+  expect(icedGoals({ cola: 1 })).toEqual([]);
+  expect(icedGoals({ rum: 0.5, cola: 0.5 })).toEqual(['cuba']);
+  expect(icedGoals({ cinnamon: 1 })).toEqual(['cinnamon']);
+});
+
+it('matches land types and Gingerbrute on the exposed face', () => {
+  expect(spillGoals({ wine: 1 }, 'Swamp', 'Basic Snow Land — Swamp')).toEqual([]);
+  expect(spillGoals({ stout: 1 }, 'Swamp', 'Basic Land — Swamp')).toEqual(['stout']);
+  expect(spillGoals({ stout: 0.5, wine: 0.5 }, 'Badlands', 'Land — Swamp Mountain')).toEqual(['stout', 'bloodMoon']);
+  expect(spillGoals({ stout: 1 }, 'Swamp Mosquito', 'Creature — Insect')).toEqual([]);
+  expect(spillGoals({ ginger: 1 }, 'Gingerbrute', 'Artifact Creature — Food Golem')).toEqual(['ginger']);
+  expect(spillGoals({ wine: 1 }, 'Gingerbrute', 'Artifact Creature — Food Golem')).toEqual([]);
 });

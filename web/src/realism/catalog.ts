@@ -14,8 +14,10 @@ export interface Liquid {
   fizz?: boolean;
 }
 
+// Same appearance, distinct ingredients for beer recipes.
+const lager: Liquid = { absorb: [0.1, 0.42, 1.5], body: '#e8a21c', foam: '#fff6df', fizz: true };
 export const LIQUIDS = {
-  lager: { absorb: [0.1, 0.42, 1.5], body: '#e8a21c', foam: '#fff6df', fizz: true },
+  lager, pils: lager, keg: lager,
   ipa: { absorb: [0.12, 0.62, 1.9], body: '#d97a14', foam: '#fff0d2', fizz: true },
   red: { absorb: [0.35, 1.5, 2.4], body: '#8e2f10', foam: '#f3dcbc', fizz: true },
   stout: { absorb: [1.7, 2.3, 2.8], body: '#1c0d06', foam: '#d9b98c', fizz: true },
@@ -74,7 +76,7 @@ export const PROPS: Record<string, PropKind> = {
   lager: { label: '🍺 Bottle of lager', noun: 'a lager', shape: 'bottle', liquid: 'lager', brand: ['Llanowar', 'LAGER'], glass: '#6b3410', group: 'drink', proof: 0.25 },
   ipa: { label: '🍺 Bottle of IPA', noun: 'an IPA', shape: 'bottle', liquid: 'ipa', brand: ['Goblin', 'I.P.A.'], glass: '#1f5c2c', group: 'drink', proof: 0.3 },
   can: { label: '🥫 Can of red ale', noun: 'a red ale', shape: 'can', liquid: 'red', brand: ['Shivan', 'RED ALE'], group: 'drink', proof: 0.25 },
-  pils: { label: '🍺 Pint of pilsner', noun: 'a pint of pilsner', shape: 'pint', liquid: 'lager', group: 'drink', proof: 0.25 },
+  pils: { label: '🍺 Pint of pilsner', noun: 'a pint of pilsner', shape: 'pint', liquid: 'pils', group: 'drink', proof: 0.25 },
   stout: { label: '🍺 Pint of stout', noun: 'a pint of stout', shape: 'pint', liquid: 'stout', group: 'drink', proof: 0.25 },
   honors: { label: '🏆 Maine Phase Honors Stein', noun: 'a Maine Phase Honors Stein', shape: 'stein', liquid: 'stout', group: 'drink', proof: 0.25 },
   stein: { label: '🍻 Stein', noun: 'an entire stein', shape: 'stein', liquid: 'ipa', group: 'drink', proof: 0.3 },
@@ -83,7 +85,7 @@ export const PROPS: Record<string, PropKind> = {
   fireball: { label: '🔥 Fireball Nips', noun: 'a Fireball nip', shape: 'nip', liquid: 'cinnamon', group: 'drink', proof: 0.45 },
   everclear: { label: '🔥 Shot of Everclear', noun: 'a shot of Everclear', shape: 'shot', liquid: 'everclear', group: 'drink', proof: 0.9, burns: 22, spirit: 1 },
   wine: { label: '🍷 Glass of red wine', noun: 'a glass of red wine', shape: 'wine', liquid: 'wine', group: 'drink', proof: 0.35 },
-  solo: { label: '🥤 Red Solo cup', noun: 'a red Solo cup', shape: 'solo', liquid: 'lager', group: 'drink', proof: 0.2 },
+  solo: { label: '🥤 Red Solo cup', noun: 'a red Solo cup', shape: 'solo', liquid: 'keg', group: 'drink', proof: 0.2 },
   cola: { label: '🥤 Can of cola', noun: 'a cola', shape: 'can', liquid: 'cola', brand: ['Mox', 'COLA'], paint: ['#b3121d', '#ffffff'], group: 'drink', soft: true },
   orange: { label: '🍊 Bottle of orange soda', noun: 'an orange soda', shape: 'soda', liquid: 'orange', brand: ['Niv-Fizzet', 'ORANGE'], paint: ['#ee7410', '#fff6d8'], group: 'drink', soft: true },
   lime: { label: '🍋 Can of lemon-lime', noun: 'a lemon-lime', shape: 'can', liquid: 'lime', brand: ['Giant', 'LEMON-LIME'], paint: ['#1f8a3c', '#f4f06a'], group: 'drink', soft: true },

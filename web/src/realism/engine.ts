@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CARD_H, CARD_W, DIE, TABLE, screenToWorld, type ViewTransform } from '../view';
+import { faceAt } from '../cards';
 import { cardName, useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
@@ -25,7 +26,7 @@ import { drink, toke } from './buzz';
 import { bulkOf, wholeOf, type Cloth } from './cloth';
 import { SLICE, TWIST, buildModel, disposeModel, type Model } from './models';
 import { heldSnackLayer, level as quesoLevel } from './queso';
-import { bisects, canDiscover, makesGinTonic } from '../achievements';
+import { bisects, canDiscover, icedGoals, makesGinTonic, mixedGoals, spillGoals } from '../achievements';
 import { carveCardLive, carveLive } from './carve';
 import { MAX_CUTS, cutsOf, halfAngle, middle, wormWear } from './soft';
 import { BACK, BAT, EAT, JUMP, LEG_UP, LOAF, PAW, REACH, SIT, SOBER, STAND, drunkOf, poseOf, washing, wearOf, wiredOf } from './cat';
@@ -1151,7 +1152,10 @@ export class Engine {
     e.inside = glass;
     e.iceLevel = glass?.rec.fill;
     if (!glass || !vessel || glass.rec.fill < 0.01) return;
-    if (entered && glass.rec.kind === 'rum') actions.unlock('rocks');
+    if (entered) {
+      if (glass.rec.kind === 'rum') actions.unlock('rocks');
+      if (glass.rec.contents) for (const goal of icedGoals(glass.rec.contents)) actions.unlock(goal);
+    }
     const axis = UP.clone().applyQuaternion(glass.shownQ);
     // As the glass tips, water flowing out carries surface ice toward
     // the lip. Past horizontal there is no surface to hold it up.
@@ -1990,6 +1994,11 @@ export class Engine {
         const previous = e.rec.contents ?? { [PROPS[e.rec.kind].liquid!]: 1 };
         if (makesGinTonic({ ...previous, fill: e.rec.fill }, d.contents)) actions.unlock('ginTonic');
         const contents = blend(previous, d.contents, e.rec.fill ? ratio : 1);
+        for (const goal of mixedGoals(PROPS[e.rec.kind].shape, contents)) actions.unlock(goal);
+        const iced = icedGoals(contents).filter(canDiscover);
+        if (iced.length && [...this.entities.values()].some(o => o.model.ice && this.glassAround(o.shownP, o) === e)) {
+          for (const goal of iced) actions.unlock(goal);
+        }
         e.rec = { ...e.rec, fill, wear, gin: contents.gin, contents };
         props.set(e.rec.id, e.rec);
         e.echoAt = now;
@@ -2032,10 +2041,17 @@ export class Engine {
       if (d.p.z > 0.02 || (!on && d.p.z > FLOOR)) return true;
       // Already past the table's edge and under it? Then it missed.
       if (!on || d.p.z < -2) return false;
-      if (d.mine && d.proof > 0 && this.entities.get(d.source)?.rec.kind === 'rum' && canDiscover('marum')) {
+      if (d.mine && ((d.contents.rum && canDiscover('marum')) || (d.contents.ginger && canDiscover('ginger')) ||
+          (d.contents.stout && canDiscover('stout')) || (d.contents.wine && canDiscover('bloodMoon')))) {
         const hit = this.cardUnder({ x, y });
         const { cards, pool } = useGame.getState();
-        if (hit && cardName(pool, hit.guid, cards[hit.guid].faceDown) === 'Marath, Will of the Wild') actions.unlock('marum');
+        if (hit && !cards[hit.guid].faceDown && pool[hit.guid]) {
+          const card = pool[hit.guid];
+          const face = card.sf?.faces.length ? faceAt(card, cards[hit.guid].rotIndex) : null;
+          const name = face?.name ?? cardName(pool, hit.guid, false);
+          const type = face?.type ?? String(card.custom?.typeLine ?? '');
+          for (const goal of spillGoals(d.contents, name, type)) actions.unlock(goal);
+        }
       }
       if (d.spirit && (d.lit || this.alight(d.p.x, d.p.y))) {
         this.flare(d, x, y, now);
@@ -3676,7 +3692,7 @@ export class Engine {
     if (h.sling) return this.steerSling(h, h.sling, dt);
     if (bladeOpen(h.prop)) return this.steerKnife(h, dt);
     if (model.ball || model.ice || model.worm || model.cloth) return this.steerBall(h);
-    if (model.dip && h.moved && this.steerDip(h)) return;
+    if (model.dip && !(model.chipTip && h.prop.rec.wear) && h.moved && this.steerDip(h)) return;
     if (h.yaw != null) h.yaw += h.tipping * dt * 2.6;
     else h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
     const low = h.tilt ? 0 : h.low;
@@ -4206,8 +4222,6 @@ export class Engine {
           case 'cola': actions.unlock('cola'); break;
           case 'solo': actions.unlock('solo'); break;
           case 'lager': actions.unlock('lager'); break;
-          case 'stout': actions.unlock('stout'); break;
-          case 'fireball': actions.unlock('cinnamon'); break;
         }
       }
       if (much === 1 && e.rec.kind === 'everclear' && useRealism.getState().fires[id]) actions.unlock('shot');
@@ -5064,6 +5078,13 @@ export class Engine {
 
   private coat(e: Prop, now: number): void {
     const dip = e.model.dip!;
+    if (e.model.chipTip && e.rec.wear) {
+      if (e.body.collider(1).isEnabled()) {
+        e.model.chipTip.geometry.setDrawRange(0, 0);
+        e.body.collider(1).setEnabled(false);
+      }
+      return;
+    }
     const held = this.hold?.prop === e || e.rec.state === HELD;
     dip.coating.visible = e.rec.wear > 0;
     if (!held) return dip.stretch();
@@ -5076,10 +5097,16 @@ export class Engine {
         dip.from = cup.rec.id;
         if (!this.mine(e) || e.rec.wear > 0) break;
         this.claim(cup);
+        if (e.model.chipTip) cup.rec = { ...cup.rec, wear: Math.min(1, cup.rec.wear + 1 / 6) };
         this.scoop(cup, now);
         e.rec = { ...e.rec, wear: 1 };
-        dip.coating.visible = true;
         this.publish(e, HELD, now);
+        if (e.model.chipTip) {
+          play('crunch', 0.7, this.pan(tip.x, tip.y));
+          actions.unlock('crumble');
+          return;
+        }
+        dip.coating.visible = true;
         if (e.rec.kind === 'tortilla') actions.unlock('dip');
         if (e.rec.kind === 'cheeto') actions.unlock('doubleCheese');
         play('squish', 0.4, this.pan(tip.x, tip.y));
@@ -5103,7 +5130,7 @@ export class Engine {
   }
 
   private sloshQueso(e: Prop, dt: number, now: number): boolean {
-    const moving = e.model.queso!.step(dt, e.rec.fill, e.shownQ, new THREE.Vector3(...this.velocity(e)), e.dipping);
+    const moving = e.model.queso!.step(dt, e.rec.fill, e.shownQ, new THREE.Vector3(...this.velocity(e)), e.dipping, e.rec.wear);
     e.dipping = undefined;
     if (!this.mine(e) || !e.rec.fill) return moving;
     // Thick enough to cling until a whole dollop has crept over the rim.

@@ -1176,7 +1176,7 @@ await ann.waitForTimeout(500);
     const like = e.eye;
     for (let i = 0; i < 24; i++) {
       const p = like.clone().set(c.x / 100 + (Math.random() - 0.5) * 0.6, -c.y / 100 + (Math.random() - 0.5) * 0.6, 0.5);
-      e.drops.push({ source: '', mixer: spirit ? 0 : 1, previous: p.clone(), p, v: like.clone().set(0, 0, 0), amount, absorb, mine: true, proof: 0, spirit, lit: false, fizz: false });
+      e.drops.push({ source: '', contents: spirit ? { gin: 1 } : { water: 1 }, mixer: spirit ? 0 : 1, previous: p.clone(), p, v: like.clone().set(0, 0, 0), amount, absorb, mine: true, proof: 0, spirit, lit: false, fizz: false });
     }
     e.spilledUntil = performance.now() + 4000;
     e.wake();
