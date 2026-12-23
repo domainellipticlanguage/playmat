@@ -78,11 +78,24 @@ try {
     engine.dispose();
   });
   assert.match(await page.locator('.feat-toast').innerText(), /Falling Star/);
+  const backs = page.locator('.feat-back');
+  assert.equal(await backs.count(), 2);
+  const bottoms = await page.locator('.feat-toast, .feat-back').evaluateAll(cards =>
+    cards.map(card => card.getBoundingClientRect().bottom));
+  assert.ok(bottoms[2] > bottoms[1] && bottoms[1] > bottoms[0]);
   await page.locator('.feat-toast').click();
   const detail = page.getByRole('dialog', { name: 'Falling Star' });
   assert.match(await detail.innerText(), /You unlocked[\s\S]*Throw or drop[\s\S]*Cheeto/);
   await page.keyboard.press('Escape');
   await page.locator('.feat-toast').filter({ hasText: 'Cheatyface' }).waitFor();
+  assert.equal(await backs.count(), 1);
+  await page.mouse.move(0, 0);
+  const nextCard = await backs.first().elementHandle();
+  await page.waitForFunction(card => document.querySelector('.feat-leaving') &&
+    card.matches('.feat-toast') && card.getAnimations().some(animation =>
+      animation.transitionProperty === 'transform'), nextCard);
+  await page.locator('.feat-leaving').waitFor({ state: 'detached' });
+  assert.match(await page.locator('.feat-toast').innerText(), /Sticky Fingers/);
   await seat();
   const total = await page.evaluate(async () => (await import('/src/achievements.ts')).ids.length);
   assert.ok((await trophy.innerText()).includes('3/' + total));

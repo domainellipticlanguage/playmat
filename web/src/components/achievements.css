@@ -1,4 +1,4 @@
-.feat-book, .feat-toast {
+.feat-book, .feat-card {
   color: #f9ecd0;
   background: radial-gradient(ellipse at top, #34304a, #151524 75%);
   border: 1px solid #af8852;
@@ -9,7 +9,7 @@
 .feat-book::backdrop { background: #080915aa; }
 .feat-book section { padding: 20px; }
 .feat-book header { display: flex; align-items: center; justify-content: space-between; }
-.feat-book h2, .feat-toast strong { font: bold 25px Georgia, serif; margin: 0; }
+.feat-book h2, .feat-card strong { font: bold 25px Georgia, serif; margin: 0; }
 .feat-book progress { width: 100%; accent-color: #ffc568; height: 8px; margin-top: 16px; }
 .feat-book p { color: #cec8de; margin: 5px 0 10px; font-size: 13px; line-height: 1.45; }
 .feat-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px,100%),1fr)); gap: 8px; }
@@ -17,22 +17,39 @@
 .feat-list .earned { border-color: #af8852; background: #49362855; color: #ffd98c; }
 .feat-list summary { cursor: pointer; color: #c9bcef; font-size: 13px; margin-top: 6px; }
 .feat-book footer { text-align: center; margin-top: 18px; font-size: 14px; color: #ffce79; }
-.feat-toast {
+.feat-status {
   position: fixed; top: 12vh; left: 50%; transform: translateX(-50%); z-index: 100;
-  padding: 15px 35px; text-align: center; font-size: 14px; cursor: pointer;
-  width: max-content; max-width: 92vw; overflow-wrap: anywhere;
-  animation: feat-arrive .38s ease-out;
+  width: min(320px, 92vw);
 }
-.feat-toast strong { display: block; color: #ffcf79; margin: 5px 0; }
-.feat-toast.finale { top: 26vh; padding: 32px; box-shadow: 0 0 80px #ffbd5e88; }
-.feat-toast b { display: block; margin: 16px 0; font: bold clamp(22px, 5vw, 40px) Georgia, serif; color: #ffdf94; }
-.feat-toast i { pointer-events: none; position: fixed; top: -30vh; color: #ffc751; animation: feat-fall 3s linear 2 both; }
-.feat-toast i:nth-child(odd) { color: #bda7ff; font-size: 24px; }
+.feat-status:not(:empty) { display: grid; animation: feat-arrive .38s ease-out; }
+.feat-status[hidden] { visibility: hidden; }
+.feat-status:has(.finale) { top: 26vh; width: min(540px, 92vw); }
+.feat-card {
+  grid-area: 1 / 1; min-width: 0; min-height: 134px; transform-origin: bottom;
+  padding: 15px 24px; text-align: center; font-size: 14px; overflow-wrap: anywhere;
+  transition: transform .38s cubic-bezier(.4,0,.2,1), box-shadow .32s, filter .32s;
+}
+.feat-card:disabled { pointer-events: none; opacity: 1; }
+.feat-back {
+  filter: brightness(.83);
+  box-shadow: 0 4px 9px #0008, inset 0 0 0 4px #ffffff06;
+}
+.feat-leaving { animation: feat-leave .34s ease-in-out both; }
+.feat-card strong { display: block; color: #ffcf79; margin: 5px 0; }
+.feat-card.finale { padding: 32px; box-shadow: 0 0 80px #ffbd5e88; }
+.feat-card b { display: block; margin: 16px 0; font: bold clamp(22px, 5vw, 40px) Georgia, serif; color: #ffdf94; }
+.feat-card i { pointer-events: none; position: fixed; top: -30vh; color: #ffc751; animation: feat-fall 3s linear 2 both; }
+.feat-card i:nth-child(odd) { color: #bda7ff; font-size: 24px; }
 @keyframes feat-arrive { from { opacity: 0; transform: translate(-50%, -20px); } }
+@keyframes feat-leave {
+  from { opacity: 1; transform: translateY(0); }
+  50% { opacity: 1; }
+  to { opacity: 0; transform: translateY(-112%) scale(1.04); }
+}
 @keyframes feat-fall { from { transform: translateY(0); } to { transform: translateY(110vh) rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .feat-toast { animation: none; }
-  .feat-toast i { display: none; }
+  .feat-status:not(:empty), .feat-card { animation: none; transition: none; }
+  .feat-card i { display: none; }
 }
 .feat-book section { display: flex; flex-direction: column; height: min(780px, 84dvh); gap: 8px; }
 .feat-book progress { margin: 0; flex-shrink: 0; }
@@ -54,10 +71,9 @@
 }
 .feat-spell input[name=spell] { flex-basis: 0; width: 0; }
 
-.feat-status { display: contents; }
-.feat-toast small { display: block; margin-top: 8px; color: #c9bcef; }
-.feat-toast:hover, .feat-toast:focus-visible { border-color: #ffcf79; }
-.feat-toast:hover small, .feat-toast:focus-visible small { text-decoration: underline; }
+.feat-card small { display: block; margin-top: 8px; color: #c9bcef; }
+.feat-card:hover, .feat-card:focus-visible { border-color: #ffcf79; }
+.feat-card:hover small, .feat-card:focus-visible small { text-decoration: underline; }
 .feat-detail { width: min(420px, 94vw); overflow-wrap: anywhere; }
 .feat-detail section { height: auto; }
 .feat-detail strong { color: #ffcf79; font-size: 14px; }

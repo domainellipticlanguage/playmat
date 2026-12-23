@@ -43,9 +43,13 @@ export function Achievements() {
   const earned = !seated ? [] : era ? shared : saved;
   const goals = union(earned, shared);
   const cheat = useOmniscience(s => s.enabled);
-  const notice = useNotices(q => q[0]);
+  const notices = useNotices();
   const [detail, setDetail] = useState<Notice | null>(null);
   const [bookOpen, setBookOpen] = useState(false);
+  const notice = notices[0];
+  const [leaving, setLeaving] = useState<Notice | null>(null);
+  const stack = notices.slice(0, 4);
+  if (leaving) stack.unshift(leaving);
   const [focused, setFocused] = useState(false);
   const [hovered, setHovered] = useState(false);
   const paused = bookOpen || !!detail || focused || hovered;
@@ -69,9 +73,17 @@ export function Achievements() {
   }, []);
   useEffect(() => {
     if (!notice || paused) return;
-    const timer = window.setTimeout(() => useNotices.setState(q => q.slice(1), true), notice.complete ? 8000 : 3600);
+    const timer = window.setTimeout(() => {
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) setLeaving(notice);
+      useNotices.setState(q => q.slice(1), true);
+    }, notice.complete ? 8000 : 3600);
     return () => clearTimeout(timer);
   }, [notice, paused]);
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = window.setTimeout(() => setLeaving(null), 400);
+    return () => clearTimeout(timer);
+  }, [leaving]);
 
   return <>
     <button className="small" title="Achievements" aria-label="Achievements" onClick={() => {
@@ -147,29 +159,39 @@ export function Achievements() {
       </section>
     </dialog>
     {detail && <AchievementDetail notice={detail} onClose={() => setDetail(null)} />}
-    <div role="status" className="feat-status">
-      {notice && !detail && !bookOpen && <button type="button" key={notice.id + notice.name}
-        className={'feat-toast' + (notice.complete ? ' finale' : '')}
-        onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-        onPointerEnter={e => { if (e.pointerType === 'mouse') setHovered(true); }}
-        onPointerLeave={() => setHovered(false)}
-        onKeyDown={e => e.stopPropagation()}
-        onClick={() => {
-          setDetail(notice);
-          setFocused(false);
-          setHovered(false);
-          useNotices.setState(q => q[0] === notice ? q.slice(1) : q, true);
-        }}>
-        <span>{notice.mine ? 'You' : notice.name} {notice.joined ? 'shared' : 'unlocked'}</span>
-        <strong>{feats[notice.id].name}</strong>
-        {prize(notice.id) && <span>Table reward · {prize(notice.id)}</span>}
-        {notice.complete && <>
-          <b>✦ Planeswalker ✦</b>
-          All {ids.length} achievements · {itemName('honors')} unlocked
-          {Array.from({ length: 36 }, (_, i) => <i aria-hidden key={i} style={{ left: (i * 37 % 100) + '%', animationDelay: (i % 9) * 0.16 + 's' }}>✦</i>)}
-        </>}
-        <small>View details ›</small>
-      </button>}
+    <div role="status" className="feat-status" hidden={bookOpen || !!detail}>
+      {stack.map((card, index) => {
+        const depth = index - (leaving ? 1 : 0);
+        const phase = depth < 0 ? 'feat-leaving' : depth === 0 ? 'feat-toast' : 'feat-back';
+        const finale = card.complete && depth <= 0;
+        return <button type="button" key={card.id + card.name}
+          className={'feat-card ' + phase + (finale ? ' finale' : '')}
+          disabled={depth !== 0} aria-hidden={depth !== 0}
+          style={{
+            zIndex: -depth,
+            transform: `translateY(${depth * 9}px) perspective(600px) translateZ(${depth * -36}px)`,
+          }}
+          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          onPointerEnter={e => { if (e.pointerType === 'mouse') setHovered(true); }}
+          onPointerLeave={() => setHovered(false)}
+          onKeyDown={e => e.stopPropagation()}
+          onClick={() => {
+            setDetail(card);
+            setFocused(false);
+            setHovered(false);
+            useNotices.setState(q => q[0] === card ? q.slice(1) : q, true);
+          }}>
+          <span>{card.mine ? 'You' : card.name} {card.joined ? 'shared' : 'unlocked'}</span>
+          <strong>{feats[card.id].name}</strong>
+          {prize(card.id) && <span>Table reward · {prize(card.id)}</span>}
+          {finale && <>
+            <b>✦ Planeswalker ✦</b>
+            All {ids.length} achievements · {itemName('honors')} unlocked
+            {Array.from({ length: 36 }, (_, i) => <i aria-hidden key={i} style={{ left: (i * 37 % 100) + '%', animationDelay: (i % 9) * 0.16 + 's' }}>✦</i>)}
+          </>}
+          <small>View details ›</small>
+        </button>;
+      })}
     </div>
   </>;
 }
