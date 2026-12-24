@@ -5,13 +5,14 @@
  */
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { napkin, type Cloth } from './cloth';
+import { napkin, napkinPaper, type Cloth } from './cloth';
 import { Marshmallow, fish, jello, jelloshot, papercup, worm, type Jiggle, type Worm } from './soft';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildCat, type CatRig } from './cat';
 import { cocaBolas, moxE, redBlast } from './labels';
 import { sausage } from './sausage';
 import { Dip, chipHalf, dollop, queso, tortilla, type Queso } from './queso';
+import { ballNumber, POOL_RADIUS } from './billiards';
 import { LIQUIDS, PROPS, servings, type Shape } from './catalog';
 
 /** [radius, height above the base] */
@@ -60,6 +61,8 @@ export interface Model {
   chipTip?: THREE.Mesh;
   cookSausage?: (wear: number, fill: number) => void;
   vessel?: Vessel;
+  sealed?: Vessel;
+  burnPaper?: (fraction: number) => void;
   nozzle?: THREE.Vector3;
   liquid?: THREE.ShaderMaterial;
   ice?: boolean;
@@ -1639,6 +1642,34 @@ function bowl(): Model {
   };
 }
 
+function billiard(n: number): Model {
+  const object = new THREE.Group();
+  const r = POOL_RADIUS;
+  const ivory = '#fff9e7';
+  const colors = ['#14151a', '#f5bb16', '#154cad', '#ce232a', '#612d91', '#f47412', '#14764c', '#831d35'];
+  const map = canvasTexture(768, 384, g => {
+    g.fillStyle = ivory;
+    g.fillRect(0, 0, 768, 384);
+    if (!n) return;
+    g.fillStyle = colors[n % 8];
+    if (n > 8) g.fillRect(0, 100, 768, 184);
+    else g.fillRect(0, 0, 768, 384);
+    for (const x of [192, 576]) {
+      g.fillStyle = ivory;
+      g.beginPath();
+      g.arc(x, 192, 65, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#17161b';
+      g.textAlign = 'center';
+      g.font = 'bold 88px Arial';
+      g.fillText(String(n), x, 222, 99);
+      if (n === 6 || n === 9) g.fillRect(x - 19, 229, 38, 5);
+    }
+  });
+  object.add(mesh(new THREE.SphereGeometry(r, 48, 32), solid('#ffffff', 0.18, { map })));
+  return { object, half: r, radius: r, hulls: [], density: 3.4, bounce: 0.96, friction: 0.065 };
+}
+
 function pong(): Model {
   const r = 0.8;
   const object = new THREE.Group();
@@ -2015,24 +2046,35 @@ function ground(): Model {
 
 const FOOD: Partial<Record<Shape, () => Model>> = { tortilla, queso, dollop, marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, pong, fish, grinder, ashtray, bud, ground };
 
-// A conjured spell bottle. Its folded paper tail doubles as the flame marker.
+// The bottle and its physics survive when the folded paper burns away.
 function molotov(): Model {
-  const object = new THREE.Group();
-  const half = 2;
-  const profile: Profile = [[0, 0], [0.8, 0], [0.92, 0.16], [0.92, 2.3], [0.8, 2.7], [0.34, 3.15], [0.34, 3.8], [0.4, 3.83], [0.4, 4], [0, 4]];
-  object.add(mesh(lathe(profile, half), solid('#b62417', 0.19, { emissive: '#481107', metalness: 0.25 })));
-  object.add(mesh(lathe([[0.93, 0.47], [0.93, 2.14]], half),
-    solid('#ffffff', 0.55, { map: label(['Goblin', 'FIREWATER'], '#511120', '#ffda84') })));
-  for (const z of [-1.55, 0.16, 1.84]) {
-    object.add(mesh(new THREE.TorusGeometry(z > 1 ? 0.39 : 0.925, 0.045, 8, 32).translate(0, 0, z), solid('#ffc451', 0.3, { metalness: 0.65 })));
+  const { vessel: sealed, ...bottle } = vessel('gin', 'gin');
+  const lip = sealed!.zLip;
+  // Pinch the paper at the mouth and let its pleats fan out over the shoulder.
+  const cols = 24, rows = 48;
+  const sheet = new THREE.PlaneGeometry(1, 1, cols, rows);
+  const pos = sheet.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const t = pos.getY(i) + 0.5;
+    const u = pos.getX(i) * 2;
+    const fold = Math.cos(u * Math.PI * 3) * (0.06 + 0.1 * t);
+    const x = 2.1 * t * t * (2 - t);
+    const z = lip - 0.3 + 4.9 * t - 5.2 * t * t;
+    pos.setXYZ(i, x + fold * (1 - t), u * (0.2 + 1.08 * t), z + fold * t - u * u * t * 0.36);
   }
-  const tip = new THREE.Vector3(1.12, 0, 2.77);
-  const fold = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 1.9), new THREE.Vector3(0.17, 0, 2.55), new THREE.Vector3(0.68, 0.1, 2.62), tip]);
-  object.add(mesh(new THREE.TubeGeometry(fold, 9, 0.17, 5), solid('#fff2cc')));
-  return {
-    object, tip, half, radius: 2.2, density: 1, bounce: 0.08, friction: 0.6,
-    hulls: [ringHull(profile.slice(0, 6), half), ringHull(profile.slice(5), half)],
+  sheet.computeVertexNormals();
+  const paper = mesh(sheet, napkinPaper());
+  bottle.object.add(paper);
+  const tip = new THREE.Vector3();
+  const burnPaper = (fraction: number) => {
+    // PlaneGeometry starts at the free edge. Keep the flame at the last visible fold.
+    const row = Math.min(rows, Math.floor(fraction * rows));
+    sheet.setDrawRange(row * cols * 6, (rows - row) * cols * 6);
+    tip.fromBufferAttribute(pos, row * (cols + 1) + cols / 2);
+    paper.visible = row < rows;
   };
+  burnPaper(0);
+  return { ...bottle, sealed, tip, burnPaper };
 }
 
 /** `id`: which cat. */
@@ -2041,6 +2083,7 @@ export function buildModel(kind: string, id = '', wear = 0): Model {
   if (shape === 'sausage' || shape === 'medallion') return sausage(shape === 'medallion');
   if (shape === 'knife') return knife(wear >= 0.5);
   if (shape === 'ice') return iceCube();
+  if (kind === 'billiard') return billiard(ballNumber(wear));
   if (kind === 'molotov') return molotov();
   if (shape === 'napkin') return napkin(id);
   if (shape === 'worm') return worm(id, wear);

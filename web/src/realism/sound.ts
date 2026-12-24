@@ -1,13 +1,13 @@
 /**
- * Realism mode's noises, synthesized (but for the cats). Each client makes
- * its own from what it sees happen, so nothing about them is sent.
+ * Most effects are synthesized locally. Cats and pool balls use samples.
+ * Pool contacts are signaled by the player simulating the collision.
  *
  * Struck things ring at a few fixed, inharmonic pitches that die away at their
  * own rates; what it's made of is which pitches and how fast.
  */
 import { useGame } from '../store';
 
-export type Noise = 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic' | 'scratch' | 'pong' | 'squish' | 'pop' | 'fizzle' | 'hiss' | 'blast';
+export type Noise = 'clack' | 'break' | 'die' | 'coin' | 'glass' | 'wineglass' | 'metal' | 'plastic' | 'thunk' | 'flick' | 'bubble' | 'shatter' | 'meow' | 'purr' | 'boom' | 'crunch' | 'lap' | 'hic' | 'scratch' | 'pong' | 'squish' | 'pop' | 'fizzle' | 'hiss' | 'blast';
 
 interface Ring {
   /** Pitch of the lowest partial, and the rest as multiples of it. */
@@ -78,9 +78,10 @@ function burst(ctx: BaseAudioContext, to: AudioNode, at: number, type: BiquadFil
 
 const vary = (k: number) => 1 + (Math.random() - 0.5) * k;
 
-/** Cats are the one thing here that's recorded (meows/SOURCES.md): nobody's
- * fooled by a synthesized one. Fetched the first time a cat opens its mouth. */
+/** Decode samples on first use. Keep the cat voice list separate from pool sounds. */
 const CLIPS = import.meta.glob<string>('./meows/*.mp3', { eager: true, query: '?url', import: 'default' });
+const POOL = import.meta.glob<string>('./pool/*.mp3', { eager: true, query: '?url', import: 'default' });
+const POOL_GAIN = 10 ** (4 / 20); // +4 dB before the shared compressor
 const CATS = [...new Set(Object.keys(CLIPS).map((f) => f.slice(8).split('-')[0]))].filter((c) => !c.endsWith('.mp3'));
 
 /** Which cat this one sounds like, and how much higher or lower: the same on
@@ -96,7 +97,7 @@ const decoded = new Map<string, Promise<AudioBuffer>>();
 function clip(ctx: BaseAudioContext, to: AudioNode, file: string, gain: number, rate: number): void {
   let b = decoded.get(file);
   if (!b) {
-    b = fetch(CLIPS[file]).then((r) => r.arrayBuffer()).then((raw) => ctx.decodeAudioData(raw));
+    b = fetch(CLIPS[file] ?? POOL[file]).then((r) => r.arrayBuffer()).then((raw) => ctx.decodeAudioData(raw));
     decoded.set(file, b);
     b.catch(() => decoded.delete(file));
   }
@@ -116,6 +117,10 @@ function clip(ctx: BaseAudioContext, to: AudioNode, file: string, gain: number, 
 
 /** `power`, 0…1: how hard it was hit. */
 export function render(ctx: BaseAudioContext, to: AudioNode, what: Noise, power: number, at: number, who = ''): void {
+  if (what === 'clack' || what === 'break') {
+    clip(ctx, to, './pool/' + what + '.mp3', power * POOL_GAIN, vary(0.055));
+    return;
+  }
   const struck = STRUCK[what];
   if (struck) {
     const hz = struck.hz * vary(0.14);

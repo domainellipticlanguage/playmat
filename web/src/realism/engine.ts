@@ -19,6 +19,7 @@ import { cardName, useGame } from '../store';
 import { useUI } from '../uiStore';
 import * as actions from '../actions';
 import { dieShape } from '../components/TableDie';
+import { ballNumber, collisionGain } from './billiards';
 import { CARD_BURNS, DIRTY, STALE, LIQUIDS, PROPS, servingFill, type Blend, type Liquid, type Shape } from './catalog';
 import { Fire, type Source } from './fire';
 import { Fluid } from './fluid';
@@ -38,7 +39,7 @@ import { GONE_MS } from './flip';
 import { GROUND, Shards } from './shards';
 import { play, wakeSound, type Noise } from './sound';
 import {
-  HELD, MOVING, RESTING, TAB, addRing, aimItems, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, newId, onFloor, place, props, removeProps, scatterAsh, scorch, sendProps, sendBlast, sendPuff, stain, takeWaiting, useRealism, wipeRings,
+  HELD, MOVING, RESTING, TAB, addRing, aimItems, burnedOut, carve, dieOf, dieProp, douse, engineHooks, ignite, newId, onFloor, place, props, removeProps, scatterAsh, scorch, sendProps, sendBlast, sendClack, sendPuff, stain, takeWaiting, useRealism, wipeRings,
   type Fling, type PropRec, type Shot, type Spills,
   fireproof,
 } from './sync';
@@ -133,8 +134,11 @@ interface Prop {
   /** Jello shot: 0 stuck fast, 1 out; and how fast its cup was going. */
   loose?: number;
   wasV?: THREE.Vector3;
-  /** The owner resolves an airborne spell bottle's first impact after the physics step. */
+  /** Fraction consumed, including the current flame until someone puts it out. */
+  paperBurnt?: number;
+  /** The owner resolves a thrown bottle's first impact after the physics step. */
   shattered?: boolean;
+  poolShot?: 'direct' | 'indirect';
   /** Cold drinks: where it's standing, sweating onto the table. */
   stood: { x: number; y: number; since: number } | null;
   whim: Whim | null;
@@ -381,7 +385,7 @@ const SOUNDS: Partial<Record<Shape, Noise>> = {
 /** A cat would. (It can't get at what's still in a cup.) */
 const edible = (kind: string): boolean => kind === 'medallion' || kind === 'jello' || (PROPS[kind].group === 'food' && kind !== 'queso');
 /** Held, these don't push what they're being put in. */
-const SMALL = new Set(['bud', 'ground', 'medallion']);
+const SMALL = new Set(['billiard', 'bud', 'ground', 'medallion']);
 const CHEWY = new Set(['jello', 'worm', 'fish', 'marshmallow', 'sausage', 'medallion']);
 /** Goes to pieces on the floor. */
 const BREAKS = new Set<Shape>(['bottle', 'nip', 'gin', 'spritzer', 'pint', 'stein', 'tumbler', 'shot', 'wine', 'bong', 'bowl', 'ashtray']);
@@ -459,6 +463,7 @@ export class Engine {
   private lastBlaze = 0;
   /** My cards that have just been put somewhere new, and when. */
   private setDown = new Set<string>();
+  private nextClack = 0;
   private setDownAt = 0;
   /** Lit joints, and when each last burned down a bit. */
   private smouldering = new WeakMap<Prop, number>();
@@ -646,13 +651,17 @@ export class Engine {
       this.drops = [];
       this.wake();
     };
+    engineHooks.clack = (id, power, rack) => {
+      const e = this.entities.get(id);
+      if (e) play(rack ? 'break' : 'clack', power, this.pan(e.shownP.x, e.shownP.y));
+    };
     engineHooks.fling = (f, mine) => this.fling(f, mine);
     engineHooks.flip = (mine) => this.flip(mine);
     engineHooks.blast = (at, mine, cocktail) => this.blast(at.map((p) => new THREE.Vector3(...p)), mine, cocktail);
     const timer = setInterval(this.checkIdleProps, 1000);
     this.cleanup.push(() => clearInterval(timer));
     this.cleanup.push(() => {
-      engineHooks.props = engineHooks.ice = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.dry = engineHooks.fling = engineHooks.flip = engineHooks.blast = engineHooks.spills = engineHooks.spilled = undefined;
+      engineHooks.props = engineHooks.ice = engineHooks.gone = engineHooks.throwDie = engineHooks.puff = engineHooks.clack = engineHooks.dry = engineHooks.fling = engineHooks.flip = engineHooks.blast = engineHooks.spills = engineHooks.spilled = undefined;
     });
     this.cleanup.push(useRealism.subscribe((s, was) => {
       if (s.cuts !== was.cuts) {
@@ -788,6 +797,14 @@ export class Engine {
       this.harden(body, model, model.hulls);
       if ((model.chipTip && rec.wear) || (model.blade && rec.wear >= 0.5)) body.collider(1).setEnabled(false);
       if (model.cloth) body.setGravityScale(0, false);
+      if (rec.kind === 'billiard') {
+        body.setLinearDamping(0.62);
+        body.setAngularDamping(0.62);
+        this.world.createCollider(RAPIER.ColliderDesc.ball(model.radius)
+          .setDensity(model.density).setFriction(model.friction).setRestitution(model.bounce)
+          .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min)
+          .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), body);
+      }
       if (model.ball) {
         // Or it would roll for ever.
         body.setLinearDamping(0.25);
@@ -837,6 +854,10 @@ export class Engine {
       if (e.whim && rec.state === MOVING) play('meow', 0.8, this.pan(rec.p[0], rec.p[1]), rec.id);
     } else {
       const was = e.rec;
+      if (was.kind === 'molotov' && rec.kind === 'gin') {
+        this.unseal(e);
+        if (useRealism.getState().fires[id]) burnedOut([id], []);
+      }
       e.rec = rec;
       e.heard = performance.now();
       if (rec.by !== TAB) {
@@ -1215,6 +1236,22 @@ export class Engine {
     const p = e.body.translation();
     const glass = this.glassAround(p, e);
     const { vessel } = glass?.model ?? {};
+    if (e.poolShot) {
+      const v = e.body.linvel();
+      if (e.poolShot === 'indirect' && ballNumber(e.rec.wear) === 8 && glass?.rec.kind === 'rum'
+        && glass.rec.fill <= 0.005 && glass.rec.state !== HELD && vessel) {
+        const local = tmpV.set(p.x, p.y, p.z).sub(glass.shownP).applyQuaternion(tmpQ.copy(glass.shownQ).invert());
+        if (local.z < vessel.zLip - 0.45 && Math.hypot(local.x, local.y) < vessel.lipR - 0.5) {
+          actions.unlock('sidePocket');
+          e.poolShot = undefined;
+        }
+      }
+      if (Math.hypot(v.x, v.y, v.z) < 0.35) e.poolShot = undefined;
+    }
+    if (e.rec.kind === 'coin' && e.bounced && glass?.rec.kind === 'solo' && e.body.linvel().z < 0) {
+      e.bounced = false;
+      actions.unlock('quarters');
+    }
     if (e.rec.kind === 'medallion') {
       if (!e.inCup && glass) {
         if (glass.rec.kind === 'solo' && e.bounced && e.body.linvel().z < 0) actions.unlock('foodFight');
@@ -1560,6 +1597,10 @@ export class Engine {
     this.world.timestep = dt;
     this.world.step(this.contacts);
 
+    // A soft contact in the same step shouldn't silence the main impact.
+    let loudest = 0;
+    let clackId = '';
+    let rackHit = false;
     // Glass on glass, held or not.
     this.contacts.drainCollisionEvents((h1, h2, started) => {
       if (!started) return;
@@ -1568,11 +1609,37 @@ export class Engine {
         return body && this.bodyOf(body);
       });
       if (!a || !b || a === b) return;
-      const speed = (e: Prop) => tmpV.set(...(before.find(([o]) => o === e) ? this.xyz(before.find(([o]) => o === e)![1]) : e.rec.v)).clone();
-      const hit = speed(a).sub(speed(b)).length();
+      const speed = (e: Prop) => {
+        const prior = before.find(([o]) => o === e)?.[1];
+        return new THREE.Vector3(...(prior ? this.xyz(prior) : e.rec.v));
+      };
+      const va = speed(a), vb = speed(b);
+      const relative = va.clone().sub(vb);
+      const hit = relative.length();
+      if (hit > 1 && a.rec.kind === 'billiard' && b.rec.kind === 'billiard') {
+        const [striker, target] = va.lengthSq() > vb.lengthSq() ? [a, b] : [b, a];
+        if (this.mine(striker) && striker.poolShot && Math.min(va.lengthSq(), vb.lengthSq()) < 1) target.poolShot = 'indirect';
+        if (this.mine(striker) && now >= this.nextClack) {
+          const normal = tmpV.copy(b.shownP).sub(a.shownP).normalize();
+          const closing = relative.dot(normal);
+          const gain = collisionGain(closing);
+          if (gain > loudest) {
+            loudest = gain;
+            clackId = target.rec.id;
+            rackHit = closing > 15 && [...this.entities.values()].filter(o => o.rec.kind === 'billiard'
+              && o.shownP.distanceToSquared(target.shownP) < 4.3 ** 2).length >= 5;
+          }
+        }
+        const [cue, one] = a.rec.wear === 0 ? [a, b] : [b, a];
+        if (!cue.rec.wear && ballNumber(one.rec.wear) === 1 && this.mine(cue) && (cue === a ? va : vb).length() > 1) actions.unlock('breakShot');
+      }
       this.knock(a, hit * 1.6);
       this.knock(b, hit * 1.6);
     });
+    if (loudest) {
+      sendClack(clackId, loudest, rackHit);
+      this.nextClack = now + (rackHit ? 90 : 28);
+    }
     // Anything that changed a body's speed but gravity was a knock.
     for (const [e, v] of before) {
       if (this.hold?.prop === e) continue;
@@ -1584,7 +1651,7 @@ export class Engine {
 
     for (const [e, v] of before) {
       if (e.bank != null) this.rebound(e, v);
-      if ((!e.model.ball && e.rec.kind !== 'medallion') || e === this.hold?.prop) continue;
+      if ((!e.model.ball && e.rec.kind !== 'medallion' && e.rec.kind !== 'coin') || e === this.hold?.prop) continue;
       const p = e.body.translation();
       if (v.z < -4 && e.body.linvel().z > 0 && p.z <= e.model.half + 0.8 && this.overTable(p) && !this.glassAround(p, e)) {
         e.bounced = true;
@@ -1619,9 +1686,10 @@ export class Engine {
       e.shownQ.set(q.x, q.y, q.z, q.w);
       e.model.object.position.copy(e.shownP);
       e.model.object.quaternion.copy(e.shownQ);
-      if (e.model.vessel) {
+      if (e.model.sealed) this.tickPaper(e, now);
+      if (e.model.vessel || e.model.sealed) {
         this.pour(e, dt, now);
-        this.sweat(e, now);
+        if (e.model.vessel) this.sweat(e, now);
       }
       if (e.model.ashtray) {
         if (e.rec.wear && this.mine(e) && 1 - 2 * (q.x ** 2 + q.y ** 2) < 0.4) {
@@ -1667,6 +1735,7 @@ export class Engine {
               scorch({ id: newId(), kind: 'flash', x: p.x * 100, y: -p.y * 100, w: 340, h: 340, heat: 0.85 });
               sendBlast([e.rec.id], [e.shownP.toArray()], true);
               actions.logNote('threw a Molotov cocktail');
+              actions.unlock('bombardment');
             } else removeProps([e.rec.id]);
             continue;
           }
@@ -1820,7 +1889,7 @@ export class Engine {
    * pose updates, so its direction travels with the next fill change.
    */
   private pour(e: Prop, dt: number, now: number): void {
-    const { vessel } = e.model;
+    const vessel = e.model.vessel ?? e.model.sealed;
     if (!vessel) return;
     const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(e.shownQ);
     const up = axis.z;
@@ -1843,6 +1912,7 @@ export class Engine {
       e.model.liquid.uniforms.level.value = fill > 0.005 ? level(n) : -1e6;
     }
 
+    if (e.model.sealed) return;
     const dilution = mixer(e);
     const name = PROPS[e.rec.kind].liquid!;
     const liquid: Liquid = LIQUIDS[name];
@@ -2530,6 +2600,45 @@ export class Engine {
     return sideways ? { w: CARD_H, h: CARD_W } : { w: CARD_W, h: CARD_H };
   }
 
+  private unseal(e: Prop): void {
+    e.model.burnPaper?.(1);
+    e.model.vessel = e.model.sealed;
+    e.model.sealed = undefined;
+    e.model.tip = undefined;
+    e.shattered = false;
+    e.body.setAngularDamping(1.8);
+    if (this.ringed?.prop === e) this.setRing(null);
+    if (this.press?.ringed.prop === e) this.press = null;
+    if (this.hold?.prop === e && this.hold.sling) this.letGo(true, false);
+  }
+
+  /** Use the shared flame age so a late joiner sees the same remaining paper.
+   * Resolve expiration before impact, even after a long pause between frames. */
+  private tickPaper(e: Prop, now: number): void {
+    const { id, damage = 0 } = e.rec;
+    const since = useRealism.getState().fires[id];
+    if (!since) {
+      if (e.paperBurnt != null && this.mine(e) && e.paperBurnt > damage) {
+        e.rec = { ...e.rec, damage: e.paperBurnt };
+        this.publish(e, e.rec.state, now);
+      }
+      e.paperBurnt = undefined;
+      e.model.burnPaper?.(e.rec.damage ?? 0);
+      return;
+    }
+    const age = Math.max(0, Date.now() - since);
+    const fraction = damage + age / (1000 * PROPS.molotov.burns!);
+    e.paperBurnt = Math.min(1, fraction);
+    e.model.burnPaper?.(e.paperBurnt);
+    if (fraction < 1) return;
+    if (!this.mine(e) && fraction > 1.2 && e.rec.state === RESTING) this.claim(e);
+    if (!this.mine(e)) return;
+    douse([id]);
+    this.unseal(e);
+    e.rec = { ...e.rec, kind: 'gin', damage: undefined, wear: 0 };
+    this.publish(e, e.rec.state, now);
+  }
+
   /** Everything lit, glowing or smoking, this frame. */
   private burn(dt: number, now: number): void {
     const out: Source[] = [];
@@ -2575,9 +2684,10 @@ export class Engine {
         continue;
       }
       if (e?.rec.kind === 'molotov') {
-        // The paper stays lit until doused or broken.
+        const left = 1 - (e.paperBurnt ?? 0);
+        if (left <= 0) continue;
         const tip = this.against(this.spot(e, e.model.tip!));
-        out.push({ ...tip, r: 29, heat: 1, smoke: 0.18, of: id });
+        out.push({ ...tip, r: 29 * Math.min(1, left * 4), heat: 1, smoke: 0.18, of: id });
         continue;
       }
       if (e?.model.vessel) {
@@ -3709,6 +3819,7 @@ export class Engine {
       e.rec = { ...e.rec, wear: 0 };
       e.shattered = false;
     }
+    e.poolShot = undefined;
     e.bounced = false;
     e.burningBounce = undefined;
     if (e.rec.skewer) this.thread(e, undefined);
@@ -3735,7 +3846,7 @@ export class Engine {
     if (how) {
       // Up where a hand would have it, or clear of whatever it's in.
       const cup = this.glassAround(e.shownP, e);
-      const up = Math.max(e.model.ball ? 4.6 : 3.2, cup ? cup.shownP.z + cup.model.vessel!.zLip + e.model.radius + 0.5 : 0);
+      const up = e.rec.kind === 'billiard' ? e.model.radius : Math.max(e.model.ball ? 4.6 : e.model.sealed ? e.model.radius + 0.6 : 3.2, cup ? cup.shownP.z + cup.model.vessel!.zLip + e.model.radius + 0.5 : 0);
       this.hold.sling = { how, loft: 0.92, hop: e.model.ball ? 8.5 : 5.5, past: 0, at: e.shownP.clone().setZ(up) };
     }
     const die = dieOf(e.rec.id);
@@ -3784,7 +3895,7 @@ export class Engine {
     const { body, model } = h.prop;
     if (h.sling) return this.steerSling(h, h.sling, dt);
     if (bladeOpen(h.prop)) return this.steerKnife(h, dt);
-    if (model.ball || model.ice || model.worm || model.cloth || h.prop.rec.kind === 'medallion') return this.steerBall(h);
+    if (h.prop.rec.kind === 'billiard' || model.ball || model.ice || model.worm || model.cloth || h.prop.rec.kind === 'medallion') return this.steerBall(h);
     if (model.dip && !(model.chipTip && h.prop.rec.wear) && h.moved && this.steerDip(h)) return;
     if (h.yaw != null) h.yaw += h.tipping * dt * 2.6;
     else h.tilt = THREE.MathUtils.clamp(h.tilt + h.tipping * dt * 2.2, -2.6, 2.6);
@@ -3915,6 +4026,7 @@ export class Engine {
   /** Higher or lower, all on the one dial: from a high lob down to a low one,
    * and on down through a high bounce to a low one. */
   private dial(s: Sling, by: number): void {
+    if (this.hold?.prop.rec.kind === 'billiard') return;
     const lob = s.how === 'lob';
     const to = lob ? s.loft + by : s.hop + by * 10;
     if (lob) s.loft = THREE.MathUtils.clamp(to, 0.35, 1.4);
@@ -3937,6 +4049,10 @@ export class Engine {
   /** How fast it would leave my hand; null if it's hardly been pulled. */
   private shot(h: Hold, s: Sling): THREE.Vector3 | null {
     const pull = this.pullBack(h, h.at);
+    if (h.prop.rec.kind === 'billiard') {
+      const power = Math.min(1, pull.length() / 5);
+      return power < 0.05 ? null : pull.setLength(52 * power);
+    }
     const far = Math.min(pull.length(), 14) * REACHES;
     if (far < 1.5) return null;
     pull.normalize();
@@ -3996,6 +4112,14 @@ export class Engine {
     if (!v) return null;
     const { body, model } = h.prop;
     const p = new THREE.Vector3().copy(body.translation() as THREE.Vector3);
+    if (h.prop.rec.kind === 'billiard') {
+      // A compact power gauge, independent of contacts and rolling distance.
+      const distance = 1 + 10 * v.length() / 52;
+      const dir = v.clone().normalize();
+      const count = Math.ceil(distance / 0.48);
+      const pts = Array.from({ length: count }, (_, i) => p.clone().addScaledVector(dir, distance * i / count));
+      return { pts, bounce: Infinity, down: p.addScaledVector(dir, distance) };
+    }
     const slow = 1 / (1 + STEP * body.linearDamping());
     const pts: THREE.Vector3[] = [];
     let bounce = Infinity;
@@ -4029,6 +4153,9 @@ export class Engine {
       this.mark.position.z += 0.04;
     }
     if (!h?.sling || !path) return;
+    const pool = h.prop.rec.kind === 'billiard';
+    this.arc.material.depthTest = !pool;
+    this.mark.material.depthTest = !pool;
     const { pts, bounce, down } = path;
     const ball = !!h.prop.model.ball;
     const banked = h.sling.how === 'bounce';
@@ -4039,7 +4166,7 @@ export class Engine {
       end = Math.min(end, banked ? bounce + 5 : top + 4);
     }
     this.mark.visible = !!down && (banked || !ball);
-    if (down) this.mark.position.set(down.x, down.y, 0.04);
+    if (down) this.mark.position.set(down.x, down.y, pool ? down.z : 0.04);
     const at = this.arc.geometry.attributes.position as THREE.BufferAttribute;
     const color = this.arc.geometry.attributes.color as THREE.BufferAttribute;
     const size = this.arc.geometry.attributes.size as THREE.BufferAttribute;
@@ -4059,13 +4186,14 @@ export class Engine {
    * clear of the thing itself, and never too thin to hit. */
   private ringBand(ringed?: Ringed): [number, number] {
     const px = 1 / (this.view.k * 100);
-    if (ringed?.prop?.rec.kind === 'molotov') {
-      const from = Math.max(1.4, (this.finger ? 20 : 14) * px);
+    if (ringed?.prop?.rec.kind === 'billiard') {
+      const from = Math.max(1.13, (this.finger ? 20 : 14) * px);
       return [from, from + Math.max(0.4, (this.finger ? 24 : 13) * px)];
     }
-    // The siphon's ring sits just outside the glass foot at every zoom.
-    if (ringed?.prop?.model.nozzle) {
-      const from = ringed.prop.model.vessel!.r + 0.15;
+    // Bottle rings sit just outside the glass foot at every zoom.
+    const model = ringed?.prop?.model;
+    if (model && (model.nozzle || model.sealed)) {
+      const from = model.sealed ? model.sealed.base + 0.35 : model.vessel!.r + 0.15;
       return [from, from + Math.max(0.34, (this.finger ? 24 : 13) * px)];
     }
     const from = Math.max(0.92, (this.finger ? 20 : 14) * px);
@@ -4076,7 +4204,7 @@ export class Engine {
   private ringSpot({ prop, coin }: Ringed): THREE.Vector3 | null {
     if (prop) {
       if (this.entities.get(prop.rec.id) !== prop || prop.rec.state === HELD) return null;
-      if (prop.model.nozzle) {
+      if (prop.model.nozzle || prop.model.sealed) {
         if (prop.rec.fill <= 0 || prop.shownQ.x ** 2 + prop.shownQ.y ** 2 > 0.02) return null;
         return prop.shownP.clone().addScaledVector(UP, 0.18 - prop.model.half);
       }
@@ -4090,7 +4218,7 @@ export class Engine {
   private ringAt(at: { x: number; y: number }, hit?: Prop): { ringed: Ringed; on: boolean } | null {
     // The bottle can obscure the far side of its ring. A grab on the glass
     // still carries it, including when the spout projects beyond the ring.
-    if (hit?.model.nozzle) {
+    if (hit?.model.nozzle || hit?.model.sealed) {
       const ringed = { prop: hit };
       return this.ringSpot(ringed) ? { ringed, on: false } : null;
     }
@@ -4106,7 +4234,7 @@ export class Engine {
       near = off;
       best = { ringed, on: off > from };
     };
-    for (const e of this.entities.values()) if (e.model.ball || e.rec.kind === 'medallion' || e.rec.kind === 'molotov' || e.model.nozzle) look({ prop: e });
+    for (const e of this.entities.values()) if (e.model.ball || e.rec.kind === 'medallion' || e.rec.kind === 'molotov' || e.rec.kind === 'billiard' || e.model.nozzle) look({ prop: e });
     for (const [guid, d] of this.dice) if (d.kind === 'coin') look({ coin: guid });
     if (!best) return null;
     // Something else is there to be picked up.
@@ -4130,7 +4258,8 @@ export class Engine {
     const [from, to] = this.ringBand(this.ringed);
     const off = p ? this.onPlane(this.rayFrom(this.ringPointer), p.z).distanceTo(p) : Infinity;
     const spray = !!this.ringed.prop?.model.nozzle;
-    const onBottle = spray && !this.onRing && this.rayFrom(this.ringPointer).distanceToPoint(this.ringed.prop!.shownP) <= this.ringed.prop!.model.radius;
+    const bottle = spray || !!this.ringed.prop?.model.sealed;
+    const onBottle = bottle && !this.onRing && this.rayFrom(this.ringPointer).distanceToPoint(this.ringed.prop!.shownP) <= this.ringed.prop!.model.radius;
     if (!p || (!onBottle && off >= to)) {
       this.setRing(null);
       this.host.classList.toggle('over-prop', !!this.pick(this.ringPointer));
@@ -4138,12 +4267,12 @@ export class Engine {
     }
     this.onRing = !onBottle && off > from;
     this.ring.visible = true;
-    this.ring.material.depthTest = spray;
-    this.ring.renderOrder = spray ? -1 : 9;
-    this.ring.geometry = spray || this.ringed.prop?.rec.kind === 'molotov' ? this.hoops.lob : this.hoops[this.styleOf(this.ringed.prop?.model.ball ? 'pong' : 'coin')];
+    this.ring.material.depthTest = bottle;
+    this.ring.renderOrder = bottle ? -1 : 9;
+    this.ring.geometry = bottle || this.ringed.prop?.rec.kind === 'billiard' ? this.hoops.lob : this.hoops[this.styleOf(this.ringed.prop?.model.ball ? 'pong' : 'coin')];
     this.ring.material.color.setHex(spray ? 0x86edff : 0xffe9ad);
     this.ring.position.copy(p);
-    this.ring.scale.setScalar(spray ? from + 0.17 : (from + to) / 2);
+    this.ring.scale.setScalar(bottle ? from + 0.17 : (from + to) / 2);
     (this.ring.material as THREE.MeshBasicMaterial).opacity = this.onRing ? 0.95 : 0.5;
   }
 
@@ -4209,6 +4338,11 @@ export class Engine {
       const room = v.cup ? Math.max(0, v.cup.r - h.prop.model.radius) * 0.6 : 0;
       spot = at.sub(e.shownP).setZ(0).clampLength(0, room).add(e.shownP);
     }
+    const target = this.cocktailTarget(h);
+    if (target) {
+      spot = target.lip;
+      top = spot.z + 1;
+    }
     // Until it's been moved, it only comes up off the table.
     const to = tmpV.set(h.moved ? spot.x : p.x, h.moved ? spot.y : p.y, Math.max(clearance, top + h.raise)).sub(p as THREE.Vector3);
     if (h.prop.model.worm) {
@@ -4220,23 +4354,25 @@ export class Engine {
     body.setLinvel(h.v, true);
   }
 
-  /** Match the release pointer to the projected bottle, even when the cloth trails behind. */
-  private craftCocktail(h: Hold): boolean {
+  /** Lift and release all use the same projected bottle silhouette. */
+  private cocktailTarget(h: Hold) {
+    if (!h.moved || h.prop.rec.kind !== 'napkin') return null;
     const { fires } = useRealism.getState();
-    if (fires[h.prop.rec.id] || useGame.getState().session?.seat == null) return false;
+    if (fires[h.prop.rec.id] || useGame.getState().session?.seat == null) return null;
     const ray = this.rayFrom(h.at);
+    let best = Infinity;
+    let target = null;
     for (const e of this.entities.values()) {
-      if (e.rec.kind !== 'gin' || !e.rec.fill || fires[e.rec.id] || e.rec.state !== RESTING) continue;
-      if (e.shownQ.x ** 2 + e.shownQ.y ** 2 > 0.02) continue;
+      if (e.rec.kind !== 'gin' || !e.rec.fill || fires[e.rec.id] || e.rec.state === HELD) continue;
+      if (e.shownQ.x ** 2 + e.shownQ.y ** 2 > 0.02 || e.shownP.z < 0 || Math.hypot(...this.velocity(e)) > 1) continue;
       const lip = this.spot(e, new THREE.Vector3(0, 0, e.model.vessel!.zLip));
-      if (ray.distanceToPoint(lip) > 1.4 && ray.distanceToPoint(e.shownP) > 1.45) continue;
-      const { x, y } = e.shownP;
-      removeProps([h.prop.rec.id, e.rec.id]);
-      place([{ id: newId(), kind: 'molotov', fill: 1, wear: 0, p: [x, y, 2.05], q: [0, 0, 0, 1], v: [0, 0, 0] }]);
-      actions.logNote('crafted a Molotov cocktail');
-      return true;
+      const base = this.spot(e, new THREE.Vector3(0, 0, 1 - e.model.half));
+      const d = ray.distanceSqToSegment(base, lip);
+      if (d > 1.6 ** 2 || d >= best) continue;
+      best = d;
+      target = { bottle: e, lip };
     }
-    return false;
+    return target;
   }
 
   private letGo(release: boolean, shoot = release): void {
@@ -4258,7 +4394,14 @@ export class Engine {
     if (h.sling) {
       body.setLinvel(shot ?? { x: 0, y: 0, z: 0 }, true);
       // A coin turns over as it goes; off the table, it only wobbles on the way down.
-      if (shot && !model.ball) this.spinOff(body, shot, h.sling.how === 'lob' ? 6 + Math.random() * 8 : 2 + Math.random() * 5);
+      if (shot && h.prop.rec.kind === 'billiard') {
+        h.prop.poolShot = 'direct';
+        // A center hit starts sliding. Felt friction supplies the forward roll.
+        body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      } else if (shot && model.sealed) {
+        // End-over-end rotation of the tall, weighted bottle can miss the marked landing.
+        body.setAngvel({ x: 0, y: 0, z: 7 }, true);
+      } else if (shot && !model.ball) this.spinOff(body, shot, h.sling.how === 'lob' ? 6 + Math.random() * 8 : 2 + Math.random() * 5);
       else body.setAngvel({ x: 0, y: 0, z: 0 }, true);
       if (shot && h.prop.rec.kind === 'molotov') h.prop.rec = { ...h.prop.rec, wear: 1 };
       h.prop.bank = shot && h.sling.how === 'bounce' ? shot.z : undefined;
@@ -4267,7 +4410,15 @@ export class Engine {
     const v = body.linvel();
     const speed = Math.hypot(v.x, v.y);
     if (model.cloth) {
-      if (shoot && h.moved && h.prop.rec.kind === 'napkin' && this.craftCocktail(h)) return;
+      const target = shoot && this.cocktailTarget(h);
+      if (target) {
+        const { rec, shownP, shownQ } = target.bottle;
+        removeProps([h.prop.rec.id, rec.id]);
+        place([{ id: newId(), kind: 'molotov', fill: rec.fill, wear: 0, p: shownP.toArray(), q: shownQ.toArray(), v: [0, 0, 0] }]);
+        actions.logNote('crafted a Molotov cocktail');
+        actions.unlock('engineer');
+        return;
+      }
       // The rest of it was coming along behind.
       const { mid } = model.cloth;
       const c = Math.min(1, 45 / Math.max(1, speed));
@@ -4283,6 +4434,11 @@ export class Engine {
       body.setRotation({ x: 0, y: 0, z: Math.sin(yaw / 2), w: Math.cos(yaw / 2) }, true);
       const c = Math.min(1, 45 / Math.max(1, fast));
       body.setLinvel({ x: v.x * c, y: v.y * c, z: fast < 7 ? Math.min(0, v.z) : 6 }, true);
+      body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      return;
+    }
+    if (h.prop.rec.kind === 'billiard') {
+      body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       body.setAngvel({ x: 0, y: 0, z: 0 }, true);
       return;
     }
@@ -4366,7 +4522,7 @@ export class Engine {
     useUI.getState().openCtxMenu({
       x, y,
       items: [
-        ...(e.rec.kind === 'molotov' ? [{ label: 'Pull back the ring to throw', head: true }] : []),
+        ...(e.rec.kind === 'billiard' ? [{ label: (e.rec.wear ? ballNumber(e.rec.wear) + ' ball' : 'Cue ball'), head: true }] : []),
         ...(e.model.blade ? [{
           label: folded ? 'Unfold blade' : 'Fold Blade',
           action: change(() => {
@@ -4420,7 +4576,7 @@ export class Engine {
         ...(e.model.ashtray && e.rec.wear > 0 ? [{ label: 'Empty ashtray', action: worn(0) }] : []),
         ...(e.rec.kind === 'molotov' && !useRealism.getState().fires[id] ? [{
           label: '🔥 Light fuse', action: () => {
-            if (this.entities.get(id) !== e || useRealism.getState().fires[id]) return;
+            if (this.entities.get(id) !== e || !e.model.sealed || useRealism.getState().fires[id]) return;
             this.light([id]);
             actions.logNote('lit the fuse');
             this.wake();
@@ -4448,6 +4604,15 @@ export class Engine {
                 e.rec = { ...e.rec, fill: servingFill(e.rec.kind), wear: 0, gin: undefined, contents: undefined };
                 this.addIce(e);
               }) } : { label: 'Refill', action: worn(0) },
+              ...(e.rec.kind === 'rum' && e.rec.fill <= 0.005 ? [{
+                label: 'Lay on its side', action: change(() => {
+                  const p = e.body.translation();
+                  e.body.setRotation(tmpQ.setFromUnitVectors(UP, this.away.clone().negate()), true);
+                  e.body.setTranslation({ x: p.x, y: p.y, z: 1.54 }, true);
+                  e.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+                  e.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+                }),
+              }] : []),
               {
                 label: 'Stand it up',
                 action: change(() => {
@@ -4576,7 +4741,7 @@ export class Engine {
         const { prop: ball, coin } = press.ringed;
         // It may have gone, or been taken, since.
         if (!this.ringSpot(press.ringed)) return;
-        if (ball) this.grab(ball, ball.shownP.clone(), press.ev, press.at, ball.rec.kind === 'molotov' ? 'lob' : this.styleOf(ball.model.ball ? 'pong' : 'coin'));
+        if (ball) this.grab(ball, ball.shownP.clone(), press.ev, press.at, ball.rec.kind === 'molotov' || ball.rec.kind === 'billiard' ? 'lob' : this.styleOf(ball.model.ball ? 'pong' : 'coin'));
         else grabCoin(coin!, press.ev, press.at);
         if (this.hold) this.hold.moved = true;
       }
@@ -4611,12 +4776,12 @@ export class Engine {
       if (e.type === 'pointercancel') this.setRing(null);
       else if (e.type === 'pointerup' && e.isPrimary) this.ringPointer = local(e);
       if (this.press?.ev.pointerId === e.pointerId) {
-        const cocktail = this.press.ringed.prop?.rec.kind === 'molotov';
+        const prop = this.press.ringed.prop;
         const kind = this.press.ringed.prop?.model.ball ? 'pong' : 'coin';
         this.press = null;
         if (host.hasPointerCapture(e.pointerId)) host.releasePointerCapture(e.pointerId);
         // Only clicked: the other sort of shot, then.
-        if (!cocktail && e.type === 'pointerup') this.setStyle(kind, this.styleOf(kind) === 'lob' ? 'bounce' : 'lob');
+        if (prop?.rec.kind !== 'molotov' && prop?.rec.kind !== 'billiard' && e.type === 'pointerup') this.setStyle(kind, this.styleOf(kind) === 'lob' ? 'bounce' : 'lob');
         return;
       }
       // Taken away from me isn't let fly.

@@ -33,7 +33,7 @@ export const feats = {
   pizza: goal('Devour 5', 'The last three bites are all bread.', 'Take bites from a pizza slice until only the crust remains.', ['pizza'], 'wine'),
   crust: goal('Leave No Trace', 'Three bites past the cheese.', 'Finish the pizza crust one bite at a time.', ['pizza']),
   // The bar
-  solo: goal('Solitude', 'Start the party with a sip of red.', 'Take a sip from a red Solo cup.', ['solo'], 'pong'),
+  solo: goal('Solitude', 'Start the party with a sip of red.', 'Take a sip from a red Solo cup.', ['solo']),
   lager: goal('Llanowar Elves', 'Tap the greenest brewery.', 'Take a sip of lager.', ['lager'], 'stein'),
   smash: goal('Shatter', 'Glass loses to gravity.', 'Knock a breakable drink off the table.', ['water'], 'rootbeer'),
   siphon: goal('Gush', 'Try the blue ring on the siphon.', 'Spray club soda.', ['clubsoda'], 'gin'),
@@ -53,10 +53,12 @@ export const feats = {
   ginger: goal('Syr Ginger, the Meal Ender', 'Run, run, as fast as you can.', 'Give Gingerbrute a shower of ginger ale.', ['rootbeer']),
   blackTan: goal('Black and Tan', 'One pint, two shades of beer.', 'Mix stout and lager in a pint glass.', ['stout', 'lager']),
   // Companions and games
+  quarters: goal('Krark’s Thumb', 'Flip a coin, then pull back its ring for a bank shot.', 'Bounce a coin off the table into a Solo cup.', ['solo'], 'pong'),
   bounce: goal('Rebound', 'Give that little white sphere some air.', 'Use Bounce it on a ping pong ball.', ['pong'], 'cat'),
   sink: goal('Into the Roil', 'Try the wide red rim.', 'Land a ping pong ball inside a Solo cup.', ['pong', 'solo'], 'rack'),
-  bank: goal('Double Strike', 'Felt first, red rim second.', 'Bounce a ping pong ball off the table into a Solo cup.', ['pong', 'solo']),
-  rack: goal('Go Wide', 'Build a red pyramid.', 'Set out a rack of six cups.', ['rack']),
+  bank: goal('Double Strike', 'Felt first, red rim second.', 'Bounce a ping pong ball off the table into a Solo cup.', ['pong', 'solo'], 'billiard'),
+  sidePocket: goal('Sinkhole', 'Turn an empty tumbler on its side for a pocket.', 'Shoot another billiard ball into the 8 ball to knock it into an empty tumbler.', ['billiard', 'rum'], 'nineBall'),
+  breakShot: goal('Break Open', 'The white ball leads off. Pull back its ring.', 'Hit the 1 ball with the cue ball.', ['billiard']),
   pet: goal('Familiar’s Ruse', 'Sometimes all it takes is a purr.', 'Pet a cat.', ['cat'], 'fish'),
   fish: goal('Cat Food Token', 'A sweet catch from Sweden.', 'Let a cat finish a Swedish fish.', ['cat', 'fish'], 'worm'),
   play: goal('Swat', 'Your familiar wants a turn.', 'Let a cat bat a ping pong ball.', ['cat', 'pong']),
@@ -96,6 +98,8 @@ export const feats = {
   pierce: goal('Puncture Bolt', 'Look for a third use for the knife.', 'Pierce a lighter with the knife.', ['lighter', 'knife']),
   jet: goal('Chandra’s Ignition', 'Catch a leak before it runs dry.', 'Ignite the jet of a pierced lighter.', ['lighter', 'knife']),
   husk: goal('Ashes to Ashes', 'An empty tank still has a combustible case.', 'Burn an empty lighter down to a husk.', ['lighter', 'knife']),
+  bombardment: goal('Goblin Bombardment', 'The goblins prefer a dramatic landing.', 'Detonate a Molotov cocktail on the table.', ['gin', 'napkin']),
+  engineer: goal('Goblin Engineer', 'The goblins have a different idea of bottle service.', 'Craft a Molotov cocktail.', ['gin', 'napkin']),
   blast: goal('Goblin Grenade', 'One spark heats another.', 'Make a lighter explode.', ['lighter']),
   flashback: goal('Blast from the Past', 'Seize the day. Put the flash in flashback.', 'Set Seize the Day on fire with a lighter explosion.', ['lighter']),
   chain: goal('Chain Reaction', 'One explosion deserves another.', 'Blow up multiple lighters in one blast.', ['lighter']),
@@ -126,7 +130,10 @@ for (const id of ids) {
   const { reward } = feats[id];
   if (reward) rewards.set(reward, id);
 }
-export const itemName = (kind: string) => kind === 'rack' ? 'Rack of six Solo cups' : PROPS[kind].label.replace(/^\S+ /u, '');
+export const rackNames = { rack: 'Rack of six Solo cups', nineBall: 'Nine-ball rack + cue ball' };
+export const itemName = (kind: string) => Object.hasOwn(rackNames, kind)
+  ? rackNames[kind as keyof typeof rackNames]
+  : PROPS[kind].label.replace(/^\S+ /u, '');
 export function prize(id: Feat) {
   const { reward } = feats[id];
   return reward ? itemName(reward) : '';
@@ -141,7 +148,21 @@ function read(): Feat[] {
   return [];
 }
 export const useEarned = create<Feat[]>(() => read());
+
+// Preserve the former Solitude reward without marking the new challenge earned.
+const pongKey = key + '.legacyPong';
+function legacyPong(): boolean {
+  try {
+    const prior = localStorage.getItem(pongKey);
+    if (prior !== null) return prior === '1';
+    const unlocked = useEarned.getState().includes('solo');
+    localStorage.setItem(pongKey, unlocked ? '1' : '0');
+    return unlocked;
+  } catch { return useEarned.getState().includes('solo'); }
+}
+let savedPong = legacyPong();
 if (typeof window !== 'undefined') window.addEventListener('storage', e => {
+  if (e.key === pongKey) savedPong = e.newValue === '1';
   if (e.key === key) useEarned.setState(read(), true);
 });
 
@@ -172,6 +193,7 @@ const omniscient = () => useOmniscience.getState().enabled;
 export interface Party {
   /** Dear Old Maine grants the stein without adding any discoveries. */
   honors?: boolean;
+  legacyPong?: boolean;
   shared: Feat[];
   hints: Feat[];
   pin: Feat | null;
@@ -180,7 +202,7 @@ export interface Party {
    * the room counts there, whatever its players have saved. */
   era: number;
 }
-const emptyParty = (): Party => ({ honors: false, shared: [], hints: [], pin: null, n: 0, era: 0 });
+const emptyParty = (): Party => ({ honors: false, legacyPong: false, shared: [], hints: [], pin: null, n: 0, era: 0 });
 export const useParty = create<Party>(emptyParty);
 let spectating = false;
 const peers = new Map<string, { saved: Set<Feat>; seen: number }>();
@@ -232,12 +254,14 @@ export function startOver(era: number) {
 /** Erase this browser's save for good. A reset room keeps its own progress;
  * elsewhere, what other players have saved still counts. */
 export function eraseSaved() {
+  savedPong = false;
   useEarned.setState([], true);
   useNotices.setState([], true);
   const { era, shared } = useParty.getState();
   if (!era) useParty.setState({ shared: shared.filter(id => [...peers.values()].some(p => p.saved.has(id))) });
   try {
     localStorage.setItem(key, '[]');
+    localStorage.setItem(pongKey, '0');
     if (!era && !useParty.getState().honors) localStorage.removeItem(roomKey);
   } catch { /* Nothing was saved. */ }
 }
@@ -255,7 +279,8 @@ export function joinParty(player: string, personal: Feat[], party: Party, name: 
   const hints = union(current.hints, stale ? [] : known(party.hints));
   const newer = !stale && Number.isSafeInteger(party.n) && party.n <= 1e15 && party.n > current.n && (party.pin === null || isFeat(party.pin));
   const honors = current.honors || (!stale && party.honors === true);
-  useParty.setState({ shared, hints, honors, ...(newer && { pin: party.pin, n: party.n }) });
+  const legacyPong = !current.era && (current.legacyPong || party.legacyPong === true);
+  useParty.setState({ shared, hints, honors, legacyPong, ...(newer && { pin: party.pin, n: party.n }) });
   if (before.length < ids.length && tableGoals().length === ids.length) {
     announce(shared.find(id => !before.includes(id))!, name, true, false, true);
   }
@@ -282,9 +307,14 @@ export function discover(id: string, name: string, mine: boolean, seated: boolea
   announce(id, name, !before.includes(id) && before.length === ids.length - 1, mine);
 }
 
+export function hasLegacyPong(): boolean {
+  const party = useParty.getState();
+  return !party.era && ((!spectating && savedPong) || !!party.legacyPong);
+}
+
 export function available(kind: string, earned = tableGoals(), all = omniscient()): boolean {
   if (kind === 'honors') return earned.length === ids.length || useParty.getState().honors === true;
-  if (all) return true;
+  if (all || (kind === 'pong' && hasLegacyPong())) return true;
   const need = rewards.get(kind);
   return !!need && earned.includes(need);
 }

@@ -719,10 +719,14 @@ const embossed = (high: string, low: string, plain: string, deep: number) => can
 let heights: THREE.CanvasTexture | null = null;
 let shades: THREE.CanvasTexture | null = null;
 
+export function napkinPaper(vertexColors = false) {
+  return solid('#f4f1ea', 0.95, { side: THREE.DoubleSide, vertexColors, map: shades ??= embossed('255,255,255', '70,62,55', '#f6f4f1', 1), bumpMap: heights ??= embossed('255,255,255', '0,0,0', '#909090', 1), bumpScale: 3 });
+}
+
 export function napkin(id: string): Model {
   const g = new THREE.BufferGeometry();
   const cloth = new Cloth(g, id);
-  const sheet = mesh(g, solid('#f4f1ea', 0.95, { side: THREE.DoubleSide, vertexColors: true, map: shades ??= embossed('255,255,255', '70,62,55', '#f6f4f1', 1), bumpMap: heights ??= embossed('255,255,255', '0,0,0', '#909090', 1), bumpScale: 3 }));
+  const sheet = mesh(g, napkinPaper(true));
   sheet.frustumCulled = false;
   const object = new THREE.Group();
   object.add(sheet);

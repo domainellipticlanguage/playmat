@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { bisects, icedGoals, makesGinTonic, mixedGoals, spillGoals } from './achievements';
+import { rackNames, bisects, icedGoals, makesGinTonic, mixedGoals, spillGoals } from './achievements';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -29,17 +29,65 @@ it('accepts a cut in either direction across the middle, excluding scratches', (
   expect(bisects([120, 180], [180, 170], true, 260, 360)).toBe(false);
 });
 
+it('ignores retired Go Wide saves while keeping the Solo rack and completion reward', async () => {
+  vi.resetModules();
+  const { ids } = await import('./achievements');
+  expect(ids).not.toContain('rack');
+  vi.stubGlobal('localStorage', { getItem: () => JSON.stringify([...ids, 'rack']) });
+  vi.resetModules();
+  const { useEarned, available } = await import('./achievements');
+  expect(useEarned.getState()).toEqual(ids);
+  expect(available('rack')).toBe(true);
+  expect(available('honors')).toBe(true);
+});
+
+it('keeps the old ping-pong unlock without granting the new quarters achievement', async () => {
+  const key = 'playmat.achievements.v1';
+  const store = new Map([[key, '["solo"]']]);
+  vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
+  vi.resetModules();
+  const old = await import('./achievements');
+  expect(old.useEarned.getState()).toEqual(['solo']);
+  expect(old.available('pong')).toBe(true);
+  expect(old.canDiscover('quarters')).toBe(true);
+  old.startOver(1);
+  expect(old.available('pong')).toBe(false);
+  old.eraseSaved();
+  vi.resetModules();
+  const fresh = await import('./achievements');
+  fresh.earn('solo');
+  expect(fresh.prize('solo')).toBe('');
+  expect(fresh.available('pong')).toBe(false);
+  vi.resetModules();
+  const reload = await import('./achievements');
+  expect(reload.available('pong')).toBe(false);
+  reload.earn('quarters');
+  expect(reload.available('pong')).toBe(true);
+});
+
+it('awards the individual ball and nine-ball rack separately', async () => {
+  const { available, prize } = await import('./achievements');
+  expect(available('rack', ['sink'], false)).toBe(true);
+  expect(available('billiard', ['sink'], false)).toBe(false);
+  expect(prize('bank')).toBe('Billiard ball');
+  expect(available('billiard', ['bank'], false)).toBe(true);
+  expect(available('nineBall', ['sink', 'bank'], false)).toBe(false);
+  expect(prize('sidePocket')).toBe('Nine-ball rack + cue ball');
+  expect(available('nineBall', ['bank', 'sidePocket'], false)).toBe(true);
+});
+
 it('reaches every goal and menu item with no starting props', async () => {
   const { ids, available, feats, rewards } = await import('./achievements');
   const { PROPS } = await import('./realism/catalog');
-  const menu = [...Object.keys(PROPS).filter(k => !['dice', 'scrap'].includes(PROPS[k].group)), 'rack'];
+  const menu = [...Object.keys(PROPS).filter(k => !['dice', 'scrap'].includes(PROPS[k].group)), ...Object.keys(rackNames)];
   expect(menu.filter(k => available(k, [], false))).toEqual([]);
   expect(feats.floor.reward).toBe('cheeto');
   expect(feats.cheese.reward).toBe('water');
   expect(feats.dust.reward).toBe('napkin');
-  // Everything except the final prize must have a use in a goal.
+  // Racks are shortcuts for arranging props, not prerequisites.
   const used = new Set(ids.flatMap(id => feats[id].needs));
-  expect(menu.filter(kind => !used.has(kind))).toEqual(['honors']);
+  expect(menu.filter(kind => !Object.hasOwn(rackNames, kind) && !used.has(kind))).toEqual(['honors']);
+  expect(feats.breakShot.needs).toEqual(['billiard']);
   expect(available('stout', ['toast'], false)).toBe(true);
   expect(available('honors', ids.filter(id => id !== 'stout'), false)).toBe(false);
   expect(ids.filter(id => feats[id].reward)).toHaveLength(rewards.size);
@@ -165,7 +213,7 @@ it('Back to Basics skips ahead to the basic menu, with the rest still to be earn
   vi.resetModules();
   const { available, earn, originals, parseSpell, skipAhead, startOver, discover, tableGoals, useEarned } = await import('./achievements');
   const { PROPS } = await import('./realism/catalog');
-  const menu = () => new Set([...Object.keys(PROPS), 'rack'].filter(k => available(k)));
+  const menu = () => new Set([...Object.keys(PROPS), ...Object.keys(rackNames)].filter(k => available(k)));
   expect(parseSpell('  BACK to   basics ')).toBe('basics');
   earn('sip');
   expect(skipAhead()).toBe(32);

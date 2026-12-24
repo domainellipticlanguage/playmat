@@ -20,11 +20,12 @@
  *   noticed (see `sumOf`).
  */
 import { create } from 'zustand';
-import { available, eraseSaved, feats, joinParty, skipAhead, startOver, union, useEarned, useParty, useOmniscience, type Feat, type Party } from '../achievements';
+import { available, eraseSaved, feats, hasLegacyPong, joinParty, skipAhead, startOver, union, useEarned, useParty, useOmniscience, type Feat, type Party } from '../achievements';
 import { useGame } from '../store';
 import { fxHooks, sendEphemeral } from '../connection';
 import * as actions from '../actions';
 import { seatAngle, TABLE } from '../view';
+import { nextBall } from './billiards';
 import { servingFill, validBlend, type Blend, MAX_PROPS, PROPS } from './catalog';
 
 export type Mode = 'off' | 'on';
@@ -50,7 +51,7 @@ export interface PropRec {
   wear: number;
   /** Lighter case. Absent when intact, 1 scored, 2 pierced, 3 jet alight, 4 and
    * up burning or burnt (see `shrivelled`). A bong: how much of its bowl has been
-   * smoked, 0…1. */
+   * smoked, 0…1. Molotov: paper consumed before the current flame, 0…1. */
   damage?: number;
   /** Gin fraction in a cup, or fraction of a worm's capacity filled with gin. */
   gin?: number;
@@ -135,6 +136,7 @@ type Msg =
   | { k: 'props'; p: unknown[][] }
   | { k: 'gone'; ids: string[] }
   | { k: 'puff'; id: string }
+  | { k: 'clack'; id: string; power: number; rack: boolean }
   | { k: 'fire'; ids: string[]; n: number }
   | { k: 'out'; ids: string[]; n: number }
   | { k: 'cut'; cut: Cut }
@@ -229,6 +231,7 @@ export const engineHooks: {
   /** Throw a die of the game's, at a velocity in table units/s. */
   throwDie?: (guid: string, vx: number, vy: number, sides?: number) => void;
   puff?: (id: string) => void;
+  clack?: (id: string, power: number, rack: boolean) => void;
   dry?: () => void;
   /** What's been spilled, as I see it; null if I can't say. */
   spills?: () => Promise<Spills | null>;
@@ -359,7 +362,7 @@ function unpack(a: unknown): PropRec | null {
   if (!n.every((x) => Number.isFinite(x) && Math.abs(x) < 1e9)) return null;
   const tracksGin = kind === 'worm' || (kind !== 'bong' && !!PROPS[kind].liquid);
   if (n.length === 16) {
-    const ok = kind === 'bong' || tracksGin ? n[15] > 0 && n[15] <= 1 : kind === 'lighter' && ([1, 2, 3].includes(n[15]) || (n[15] >= 4 && n[15] < 6));
+    const ok = kind === 'bong' || kind === 'molotov' || tracksGin ? n[15] > 0 && n[15] <= 1 : kind === 'lighter' && ([1, 2, 3].includes(n[15]) || (n[15] >= 4 && n[15] < 6));
     if (!ok) return null;
   }
   const len = Math.hypot(n[7], n[8], n[9], n[10]);
@@ -401,9 +404,9 @@ export function spawn(kind: string, at: { x: number; y: number }, throwing = { x
   if (!seated() || !available(kind)) return;
   if (props.size >= MAX_PROPS) removeProps([props.keys().next().value!]);
   // Face the award plaque toward the player placing the stein.
-  const turn = kind === 'honors' ? -seatAngle(useGame.getState().session?.seat) * Math.PI / 180 : Math.random() * Math.PI * 2;
+  const turn = kind === 'honors' || kind === 'billiard' ? -seatAngle(useGame.getState().session?.seat) * Math.PI / 180 : Math.random() * Math.PI * 2;
   const rec: PropRec = {
-    id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: PROPS[kind].group === 'pet' ? 0.5 : servingFill(kind), wear: 0,
+    id: newId(), kind, claim: 1, n: 1, by: TAB, state: MOVING, fill: PROPS[kind].group === 'pet' ? 0.5 : servingFill(kind), wear: kind === 'billiard' ? nextBall(props.values()) / 15 : 0,
     p: [at.x / 100, -at.y / 100, 4.5],
     q: [0, 0, Math.sin(turn / 2), Math.cos(turn / 2)],
     v: [throwing.x / 100, -throwing.y / 100, 0],
@@ -457,6 +460,11 @@ export function rollDieFor(guid: string, sides: number): void {
   engineHooks.throwDie(guid, Math.cos(a) * 900, Math.sin(a) * 900, sides);
 }
 
+export function sendClack(id: string, power: number, rack: boolean): void {
+  engineHooks.clack?.(id, power, rack);
+  send({ k: 'clack', id, power, rack });
+}
+
 /** Somebody took a hit (or flicked the lighter): just for show. */
 export function sendPuff(id: string): void {
   engineHooks.puff?.(id);
@@ -491,7 +499,7 @@ function takeSpell(spell?: TableSpell): void {
 // Every seat answers independently. Unlike the physics snapshot, each
 // answer can bring unique progress and tell us which goals to replay.
 function shareParty(): void {
-  if (seated()) send({ k: 'party', personal: useEarned.getState(), party: useParty.getState() });
+  if (seated()) send({ k: 'party', personal: useEarned.getState(), party: { ...useParty.getState(), legacyPong: hasLegacyPong() } });
 }
 
 export function pinGoal(pin: Feat | null): void {
@@ -962,6 +970,9 @@ fxHooks.receive = (ev) => {
       break;
     case 'gone':
       if (Array.isArray(m.ids)) dropProps(m.ids);
+      break;
+    case 'clack':
+      if (props.get(m.id)?.kind === 'billiard' && Number.isFinite(m.power) && m.power > 0 && m.power <= 1) engineHooks.clack?.(m.id, m.power, m.rack === true);
       break;
     case 'puff':
       if (typeof m.id === 'string') engineHooks.puff?.(m.id);

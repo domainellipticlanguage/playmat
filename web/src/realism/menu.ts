@@ -5,8 +5,9 @@ import type { CtxMenuItem } from '../uiStore';
 import { newGuid } from '@playmat/shared';
 import * as actions from '../actions';
 import { useGame } from '../store';
-import { available } from '../achievements';
+import { available, rackNames } from '../achievements';
 import { TABLE, liveView, screenToWorld, seatAngle, viewRotation } from '../view';
+import { diamond, POOL_RADIUS } from './billiards';
 import { PROPS } from './catalog';
 import { clearTable, douse, dryEverything, engineHooks, flipTable, newId, onFloor, place, setMode, spawn, useRealism } from './sync';
 
@@ -69,11 +70,22 @@ function rack(at?: Spot): void {
     const y = well(spot.y) + Math.sin(a) * along + Math.cos(a) * across;
     return { id: newId(), kind: 'solo', fill: 0.3, wear: 0, p: [x / 100, -y / 100, 2.7], q: [0, 0, 0, 1], v: [0, 0, 0] };
   })));
-  actions.unlock('rack');
 }
+function nineBall(at?: Spot): void {
+  if (!available('nineBall')) return;
+  const spot = at ?? nearMiddle();
+  const turn = seatAngle(useGame.getState().session?.seat) * Math.PI / 180;
+  const balls = diamond(spot.x / 100, spot.y / 100, turn + Math.PI / 2, TABLE / 100);
+  place(balls.map(({ n, x, y }) => ({
+    id: newId(), kind: 'billiard', wear: n / 15, fill: 0,
+    p: [x, -y, POOL_RADIUS + 0.01], q: [0, 0, -Math.sin(turn / 2), Math.cos(turn / 2)], v: [0, 0, 0],
+  })));
+}
+
 const misc = (at?: Spot): CtxMenuItem[] => [
   ...put('pet', at), ...put('gear', at), ...put('tool', at),
-  ...(available('rack') ? [{ label: '🔺 Rack of six Solo cups', action: () => rack(at) }] : []),
+  ...(available('nineBall') ? [{ label: '🎱 ' + rackNames.nineBall, action: () => nineBall(at) }] : []),
+  ...(available('rack') ? [{ label: '🔺 ' + rackNames.rack, action: () => rack(at) }] : []),
 ];
 
 const running = () => {

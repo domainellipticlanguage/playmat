@@ -1,7 +1,7 @@
 /** What you can put on the table in realism mode. Looks live in models.ts. */
 
 export type Shape = 'bottle' | 'nip' | 'gin' | 'spritzer' | 'soda' | 'shot' | 'can' | 'pint' | 'stein' | 'tumbler' | 'wine' | 'solo' | 'sausage' | 'medallion' | 'marshmallow' | 'pretzel' | 'cheeto' | 'chip' | 'pizza' | 'napkin' | 'd6' | 'd10' | 'd20' | 'coin'
-  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'grinder' | 'ashtray' | 'bud' | 'ground' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice' | 'tortilla' | 'queso' | 'dollop';
+  | 'bong' | 'joint' | 'bowl' | 'lighter' | 'knife' | 'pong' | 'billiard' | 'grinder' | 'ashtray' | 'bud' | 'ground' | 'cat' | 'fish' | 'worm' | 'jelloshot' | 'jello' | 'papercup' | 'ice' | 'tortilla' | 'queso' | 'dollop';
 
 export interface Liquid {
   /** How strongly a film of it absorbs red, green and blue. */
@@ -126,8 +126,9 @@ export const PROPS: Record<string, PropKind> = {
   d20: { label: '🎲 d20', noun: 'a d20', shape: 'd20', group: 'dice' },
   cat: { label: '🐈 Cat', noun: 'a cat', shape: 'cat', group: 'pet', puff: 'Pet it' },
   knife: { label: '🔪 Swiss Army knife', noun: 'a Swiss Army knife', shape: 'knife', group: 'gear' },
+  billiard: { label: '🎱 Billiard ball', noun: 'a billiard ball', shape: 'billiard', group: 'gear' },
   pong: { label: '🏓 Ping pong ball', noun: 'a ping pong ball', shape: 'pong', group: 'gear', burns: 4 },
-  molotov: { label: '🔥 Molotov cocktail', noun: 'a Molotov cocktail', shape: 'bottle', group: 'scrap', glass: '#bc281a', burns: 1 },
+  molotov: { label: '🔥 Molotov cocktail', noun: 'a Molotov cocktail', shape: 'gin', group: 'scrap', glass: '#a9d3dc', burns: 10 },
   napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool', burns: 6 },
 };
 
