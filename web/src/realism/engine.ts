@@ -3068,9 +3068,13 @@ export class Engine {
       if (!burns || fires[e.rec.id] || (e.model.vessel && weakDrink(e))) continue;
       if (near(e.shownP.x, e.shownP.y) < 3.2) caught.push(e.rec.id);
     }
-    for (const c of Object.values(useGame.getState().cards)) {
+    const { cards, pool } = useGame.getState();
+    for (const c of Object.values(cards)) {
       if (c.zone !== 'battlefield' || c.die || fires[c.guid] || fireproof(stains[c.guid]) || stains[c.guid]?.burnt) continue;
       if (near(c.x / 100, -c.y / 100) < 2) caught.push(c.guid);
+    }
+    if (caught.some(id => cards[id] && cardName(pool, id, cards[id].faceDown) === 'Seize the Day')) {
+      actions.unlock('flashback');
     }
     for (const s of this.puddles) if (!s.fire && near(s.x / 100, -s.y / 100) < 3.5) this.touchOff(s.x, s.y);
     if (caught.length) this.light(caught);

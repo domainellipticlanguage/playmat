@@ -76,7 +76,7 @@ export const feats = {
   loose: goal('Unsummon', 'Gravity can free the jelly intact.', 'Tip a jello shot upside down until it slips out.', ['jelloshot']),
   halves: goal('Parallel Lives', 'Split the wobble.', 'Cut loose jello in half.', ['knife', 'jelloshot']),
   lightweight: goal('Eighth Edition', 'How many times can you halve a wobble?', 'Eat an eighth of a jello shot.', ['knife', 'jelloshot']),
-  lotus: goal('Split Second', 'A zero-cost flower. Two equal regrets.', 'Draw the knife through the middle of a face-up Black Lotus, edge to edge.', ['knife']),
+  lotus: goal('Split Second', 'A zero-cost flower. Two equal regrets.', 'Draw the knife through the middle of a Black Lotus, edge to edge.', ['knife']),
   // Fire and smoke
   flick: goal('Spark Elemental', 'A spark on demand.', 'Use Flick it on a lighter.', ['lighter'], 'joint'),
   roast: goal('Sword of Fire and Fluff', 'First strike. Then wait for golden brown.', 'Toast a marshmallow on the knife.', ['knife', 'marshmallow', 'lighter'], 'sausage'),
@@ -96,6 +96,7 @@ export const feats = {
   jet: goal('Chandra’s Ignition', 'Catch a leak before it runs dry.', 'Ignite the jet of a pierced lighter.', ['lighter', 'knife']),
   husk: goal('Ashes to Ashes', 'An empty tank still has a combustible case.', 'Burn an empty lighter down to a husk.', ['lighter', 'knife']),
   blast: goal('Goblin Grenade', 'One spark heats another.', 'Make a lighter explode.', ['lighter']),
+  flashback: goal('Blast from the Past', 'Seize the day. Put the flash in flashback.', 'Set Seize the Day on fire with a lighter explosion.', ['lighter']),
   chain: goal('Chain Reaction', 'One explosion deserves another.', 'Blow up multiple lighters in one blast.', ['lighter']),
   wildfire: goal('Wildfire', 'A strong spirit remembers the flame.', 'Ignite a spill of strong alcohol.', ['lighter', 'gin']),
   rescue: goal('Hydroblast', 'Put the siphon to heroic use.', 'Extinguish a burning prop with a spray of club soda.', ['clubsoda', 'lighter', 'napkin']),
@@ -108,7 +109,7 @@ export const feats = {
   fresh: goal('Purify', 'The water has seen better days.', 'Replace dirty bong water with fresh water.', ['bong']),
   // Table magic
   wet: goal('Waterlogged Grove', 'Sleeves can only do so much.', 'Soak a battlefield card in a spill.', ['water']),
-  marum: goal('Marum, Spill of the Wild', 'This Elemental takes its +1/+1 counters on the rocks.', 'Spill rum on a face-up Marath, Will of the Wild.', ['rum']),
+  marum: goal('Marum, Spill of the Wild', 'This Elemental takes its +1/+1 counters on the rocks.', 'Spill rum on Marath, Will of the Wild.', ['rum']),
   clean: goal('Restoration Angel', 'A sleeve deserves a second chance.', 'Wipe a wet or dusty card clean with a napkin.', ['napkin', 'water'], 'tortilla'),
   parch: goal('Desert Twister', 'Dry a wet sleeve with heat.', 'Hold a lighter to a water-soaked card until it dries.', ['water', 'lighter']),
   burn: goal('Incinerate', 'The battlefield is flammable.', 'Set a battlefield card on fire with the lighter.', ['lighter']),
