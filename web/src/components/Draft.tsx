@@ -495,21 +495,86 @@ function holderPending(view: DraftView): boolean {
   return view.packs.some((p) => p.round === view.round && packRemaining(p) > 0);
 }
 
+const groupings = ['Mana value', 'Color identity', 'Card type', 'Rarity', 'Pack'] as const;
+type Grouping = typeof groupings[number] | 'Newest first' | 'Name';
+const pickOrders: readonly Grouping[] = ['Newest first', 'Name', ...groupings];
+
+function useCardOrder(area: string, orders: readonly Grouping[]) {
+  const key = 'playmat-draft-order:' + area;
+  const [order, setOrder] = useState<Grouping>(() => {
+    try { return orders.find(o => o === localStorage.getItem(key)) ?? orders[0]; }
+    catch { return orders[0]; }
+  });
+  const control = (
+    <select aria-label={area} value={order} onChange={e => {
+      const value = e.target.value as Grouping;
+      setOrder(value);
+      try { localStorage.setItem(key, value); } catch { /* Session only. */ }
+    }}>
+      {orders.map(o => <option key={o}>{o}</option>)}
+    </select>
+  );
+  return { order, control };
+}
+
+const types = ['Creature', 'Instant', 'Sorcery', 'Enchantment', 'Artifact', 'Planeswalker', 'Battle'];
+function groupLabel(c: DraftCard, p: PickedCard, order: Grouping): string {
+  switch (order) {
+    case 'Pack': return 'Pack ' + (p.round + 1);
+    case 'Mana value': return CMC_COLS[cmcCol(c)];
+    case 'Rarity': return c.r.charAt(0).toUpperCase() + c.r.slice(1);
+    case 'Card type': {
+      const line = c.sf.faces[0]?.type?.split(' — ')[0] ?? '';
+      return isLand(c) ? 'Land' : types.find(t => line.includes(t)) ?? 'Other';
+    }
+    case 'Color identity':
+      if (c.ci.length > 1) return 'Multicolor';
+      return colorLabels[c.ci[0]] ?? 'Colorless';
+    default: return '';
+  }
+}
+
+const colorLabels: Record<string, string> = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
+function groupPicks(cards: PickedCard[], view: DraftView, order: Grouping) {
+  const groups = new Map<string, PickedCard[]>();
+  for (const p of cards) {
+    const card = view.catalog.get(p.k);
+    if (!card) continue;
+    const label = groupLabel(card, p, order);
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label)!.push(p);
+  }
+  for (const group of groups.values()) {
+    if (order === 'Newest first') group.reverse();
+    else if (order !== 'Pack') group.sort((a, b) => view.catalog.get(a.k)!.sf.name.localeCompare(view.catalog.get(b.k)!.sf.name));
+  }
+  const labels = order === 'Color identity' ? [...Object.values(colorLabels), 'Multicolor', 'Colorless']
+    : order === 'Rarity' ? ['Mythic', 'Rare', 'Uncommon', 'Common', 'Special', 'Basic']
+    : order === 'Card type' ? [...types, 'Land', 'Other'] : [];
+  return [...groups].sort(([a], [b]) => labels.length ? labels.indexOf(a) - labels.indexOf(b) : a.localeCompare(b));
+}
+
 function PicksStrip({ view, seat, setHover }: { view: DraftView; seat: number; setHover: SetHover }) {
   const picks = picksOf(view, seat);
+  const { order, control } = useCardOrder('Sort picks', pickOrders);
   return (
     <div className="picks-strip">
-      <div className="subtle picks-label">Your picks ({picks.length})</div>
-      <div className="picks-row">
-        {[...picks].reverse().map((p) => {
-          const card = view.catalog.get(p.k);
-          return (
-            <div key={p.id} className="pick-thumb" {...hoverProps(card, setHover)}>
-              {card && <CardView pool={asPool(card)} />}
-            </div>
-          );
-        })}
-      </div>
+      <div className="subtle picks-label">Your picks ({picks.length}) {control}</div>
+      {groupPicks(picks, view, order).map(([label, group]) => (
+        <div key={label}>
+          {label && <div className="subtle stack-label">{label} ({group.length})</div>}
+          <div className="picks-row">
+            {group.map(p => {
+              const card = view.catalog.get(p.k)!;
+              return (
+                <div key={p.id} className="pick-thumb" {...hoverProps(card, setHover)}>
+                  <CardView pool={asPool(card)} />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -520,6 +585,7 @@ function PicksStrip({ view, seat, setHover }: { view: DraftView; seat: number; s
 
 interface Build {
   commanders?: string[];
+  junk?: string[];
   main: string[];
   basics: Partial<Record<Color, number>>;
 }
@@ -566,16 +632,15 @@ function matchesFilter(card: DraftCard, filter: Set<string>): boolean {
   return card.ci.some((c) => filter.has(c));
 }
 
-type Zone = 'main' | 'side';
+type Zone = 'main' | 'side' | 'junk';
 
 /**
- * Click OR drag a card between deck and sideboard — one Pointer-Events path
- * for mouse and touch. A press that doesn't travel is a click (move it to
- * the other zone); one that does is a drag, dropped on whichever zone is
+ * Click or drag between zones with mouse or touch. A press that doesn't
+ * travel is a click. A drag drops on whichever zone is
  * under the pointer. Touch uses pan-y on the cards, so a vertical swipe
  * still scrolls the page while a sideways start picks the card up.
  */
-function useBuilderDrag(toggle: (id: string) => void, setHover: SetHover) {
+function useBuilderDrag(move: (id: string, to: Zone) => void, junkMode: boolean, setHover: SetHover) {
   const [drag, setDrag] = useState<{ id: string; from: Zone; x: number; y: number; over: Zone | null } | null>(null);
   const start = (id: string, from: Zone) => (e: React.PointerEvent) => {
     if (e.button !== 0) return;
@@ -596,8 +661,12 @@ function useBuilderDrag(toggle: (id: string) => void, setHover: SetHover) {
       window.removeEventListener('pointercancel', finish);
       setDrag(null);
       if (ev.type === 'pointercancel') return;
-      if (!moved) toggle(id);
-      else if (zoneAt(ev.clientX, ev.clientY) === (from === 'main' ? 'side' : 'main')) toggle(id);
+      const clickTarget = from === 'side' ? (junkMode || ev.shiftKey ? 'junk' : 'main') : 'side';
+      const to = moved ? zoneAt(ev.clientX, ev.clientY) : clickTarget;
+      if (to && to !== from) {
+        setHover(null);
+        move(id, to);
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', finish);
@@ -607,6 +676,7 @@ function useBuilderDrag(toggle: (id: string) => void, setHover: SetHover) {
 }
 
 function CardColumns({
+  order,
   cards,
   view,
   zone,
@@ -615,6 +685,7 @@ function CardColumns({
   setHover,
   empty,
 }: {
+  order: Grouping;
   cards: PickedCard[];
   view: DraftView;
   zone: Zone;
@@ -623,20 +694,13 @@ function CardColumns({
   setHover: SetHover;
   empty: string;
 }) {
-  const cols: PickedCard[][] = CMC_COLS.map(() => []);
-  for (const p of cards) {
-    const c = view.catalog.get(p.k);
-    if (c) cols[cmcCol(c)].push(p);
-  }
-  for (const col of cols) col.sort((a, b) => (view.catalog.get(a.k)!.sf.name < view.catalog.get(b.k)!.sf.name ? -1 : 1));
   if (cards.length === 0) return <div className="subtle builder-empty">{empty}</div>;
   return (
     <div className="stack-cols">
-      {cols.map((col, i) =>
-        col.length === 0 ? null : (
-          <div key={i} className="stack-col">
+      {groupPicks(cards, view, order).map(([label, col]) => (
+          <div key={label} className="stack-col">
             <div className="subtle stack-label">
-              {CMC_COLS[i]} <span>({col.length})</span>
+              {label} <span>({col.length})</span>
             </div>
             {col.map((p) => {
               const card = view.catalog.get(p.k)!;
@@ -664,6 +728,10 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
   const pool = useMemo(() => (seat >= 0 ? picksOf(view, seat) : []), [view, seat]);
   const [build, setBuild] = useState<Build>(() => loadBuild(view, me, pool));
   const [filter, setFilter] = useState<Set<string>>(new Set());
+  const deckOrder = useCardOrder('Group deck', groupings);
+  const sideOrder = useCardOrder('Group sideboard', groupings);
+  const [junkMode, setJunkMode] = useState(false);
+  const [showJunk, setShowJunk] = useState(false);
   useEffect(() => {
     try {
       localStorage.setItem(buildKey(view, me), JSON.stringify(build));
@@ -672,9 +740,18 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
     }
   }, [build]);
 
-  const toggle = (id: string) =>
-    setBuild((b) => ({ ...b, commanders: b.commanders?.filter(x => x !== id), main: b.main.includes(id) ? b.main.filter((x) => x !== id) : [...b.main, id] }));
-  const { drag, start: startDrag } = useBuilderDrag(toggle, setHover);
+  const move = (id: string, to: Zone) =>
+    setBuild(b => ({
+      ...b,
+      commanders: b.commanders?.filter(x => x !== id),
+      main: to === 'main' ? [...b.main, id] : b.main.filter(x => x !== id),
+      junk: to === 'junk' ? [...(b.junk ?? []), id] : b.junk?.filter(x => x !== id),
+    }));
+  const { drag, start: startDrag } = useBuilderDrag(move, junkMode, setHover);
+  const zoneClass = (zone: Zone) => {
+    if (!drag || drag.from === zone) return 'builder-zone';
+    return drag.over === zone ? 'builder-zone droppable over' : 'builder-zone droppable';
+  };
 
   if (seat < 0) return <SubmissionStatus view={view} />;
 
@@ -690,11 +767,25 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
   const chooseLeader = (slot: number, id: string) => {
     const next = [...leaders];
     next[slot] = id;
-    setBuild({ ...build, commanders: next.filter(Boolean), main: id && !build.main.includes(id) ? [...build.main, id] : build.main });
+    setBuild({
+      ...build,
+      commanders: next.filter(Boolean),
+      junk: build.junk?.filter(x => x !== id),
+      main: id && !build.main.includes(id) ? [...build.main, id] : build.main,
+    });
   };
   const mainSet = new Set(build.main);
   const main = pool.filter((p) => mainSet.has(p.id));
-  const side = pool.filter((p) => !mainSet.has(p.id) && matchesFilter(view.catalog.get(p.k)!, filter));
+  const junkSet = new Set(build.junk);
+  const junk = pool.filter(p => junkSet.has(p.id));
+  const available = pool.filter(p => !junkSet.has(p.id));
+  const side = available.filter(p => !mainSet.has(p.id) && matchesFilter(view.catalog.get(p.k)!, filter));
+  const regular = main.filter(p => !leaders.includes(p.id));
+  const colorSource = commander ? main.filter(p => leaders.includes(p.id)) : main;
+  const colors = new Set(colorSource.flatMap(p => view.catalog.get(p.k)!.ci));
+  const offColor = colorSource.length && (commander || colors.size)
+    ? side.filter(p => view.catalog.get(p.k)!.ci.some(c => !colors.has(c)))
+    : [];
   const nBasics = COLORS.reduce((t, c) => t + (build.basics[c] ?? 0), 0);
   const total = main.length + nBasics;
   const mainCards = main.map((p) => view.catalog.get(p.k)!);
@@ -710,27 +801,13 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
   return (
     <div className="builder">
       <div className="builder-bar">
-        {commander && ['Commander', 'Partner or Background'].map((label, slot) => (
-          <label key={label}>
-            {label}{' '}
-            <select style={{ maxWidth: 210 }} value={leaders[slot] ?? ''} disabled={slot === 1 && !leaders.length}
-              onChange={e => chooseLeader(slot, e.target.value)}>
-              <option value="">{slot ? 'Optional' : 'Choose from your picks'}</option>
-              {leaderOptions.map(p => (
-                <option key={p.id} value={p.id} disabled={leaders[1 - slot] === p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        ))}
         <b className={total < target ? 'warn' : ''}>{total} cards</b>
         <span className="subtle">
           {main.length} spells &amp; nonbasics · {lands} lands · {commander ? '60 minimum, including commanders' : '40 is standard'}
         </span>
         <button
           onClick={() => {
-            const auto = autoBuild(pool, view.catalog, leaders);
+            const auto = autoBuild(available, view.catalog, leaders);
             const cards = pool.filter((p) => auto.includes(p.id)).map((p) => view.catalog.get(p.k)!);
             setBuild({ ...build, main: auto, basics: suggestBasics(cards, target) });
           }}
@@ -759,13 +836,43 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
         </button>
       </div>
       <SubmissionStatus view={view} />
-      <div data-builder-zone="main" className={`builder-zone${drag?.from === 'side' ? ' droppable' : ''}${drag?.from === 'side' && drag.over === 'main' ? ' over' : ''}`}>
-      <h4 className="builder-h">Deck <span className="subtle">— click or drag a card to move it to the sideboard</span></h4>
-      <CardColumns cards={main} view={view} zone="main" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty="Click or drag cards from below, or try “Suggest a deck”." />
+      {commander && (
+        <section className="command-zone">
+          <h4 className="builder-h">Command zone <span className="subtle">Included in your deck total</span></h4>
+          <div className="command-slots">
+            {['Commander', 'Partner or Background'].map((label, slot) => {
+              const pick = main.find(p => p.id === leaders[slot]);
+              const card = pick && view.catalog.get(pick.k);
+              return (
+                <div className="command-slot" key={label}>
+                  {card && <div className="pick-thumb" {...hoverProps(card, setHover)}>
+                    <CardView pool={asPool(card)} />
+                  </div>}
+                  <div>
+                    <label>{label}
+                      <select value={leaders[slot] ?? ''} disabled={slot === 1 && !leaders.length}
+                        onChange={e => chooseLeader(slot, e.target.value)}>
+                        <option value="">{slot ? 'Optional' : 'Choose from your picks'}</option>
+                        {leaderOptions.map(p => (
+                          <option key={p.id} value={p.id} disabled={leaders[1 - slot] === p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {pick && <button className="small" onClick={() => chooseLeader(slot, '')}>Move to deck</button>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+      <div data-builder-zone="main" className={zoneClass('main')}>
+      <h4 className="builder-h">Deck {deckOrder.control} <span className="subtle">— click or drag a card to move it to the sideboard</span></h4>
+      <CardColumns order={deckOrder.order} cards={regular} view={view} zone="main" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty="Click or drag cards from below, or try “Suggest a deck”." />
       </div>
-      <div data-builder-zone="side" className={`builder-zone${drag?.from === 'main' ? ' droppable' : ''}${drag?.from === 'main' && drag.over === 'side' ? ' over' : ''}`}>
+      <div data-builder-zone="side" className={zoneClass('side')}>
       <h4 className="builder-h">
-        Sideboard
+        Sideboard ({side.length}) {sideOrder.control}
         <span className="filters">
           {COLOR_FILTERS.map((f) => (
             <button
@@ -784,8 +891,30 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
             </button>
           ))}
         </span>
+        <button className={junkMode ? 'small primary' : 'small'} aria-pressed={junkMode}
+          title="Switch where sideboard clicks go. Shift-click always sends a sideboard card to Junk."
+          onClick={() => setJunkMode(!junkMode)}>
+          {junkMode ? 'Click sends to Junk' : 'Click sends to Deck'}
+        </button>
+        {offColor.length > 0 && (
+          <button className="small"
+            title={`Move visible sideboard cards outside your ${commander ? 'commander’s' : 'deck’s'} colors to Junk`}
+            onClick={() => setBuild({ ...build, junk: [...junkSet, ...offColor.map(p => p.id)] })}>
+            Junk off-color ({offColor.length})
+          </button>
+        )}
       </h4>
-      <CardColumns cards={side} view={view} zone="side" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty={filter.size ? 'Nothing in those colors.' : 'Every card is in your deck.'} />
+      <CardColumns order={sideOrder.order} cards={side} view={view} zone="side" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty={filter.size ? 'Nothing in those colors.' : 'Sideboard is empty.'} />
+      </div>
+      <div data-builder-zone="junk" className={zoneClass('junk')}>
+        <h4 className="builder-h">
+          <button className="small" aria-expanded={showJunk} onClick={() => setShowJunk(!showJunk)}>
+            {showJunk ? '▾' : '▸'} Junk ({junk.length})
+          </button>
+          <span className="subtle">{showJunk && junk.length ? 'Click a card to return it to the sideboard.' : 'Drag cards here or Shift-click them in the sideboard.'}</span>
+          {junk.length > 0 && <button className="small" onClick={() => setBuild({ ...build, junk: [] })}>Restore all to sideboard</button>}
+        </h4>
+        {showJunk && <CardColumns order={sideOrder.order} cards={junk} view={view} zone="junk" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty="No cards in Junk." />}
       </div>
       {drag && (() => {
         const card = view.catalog.get(pool.find((p) => p.id === drag.id)?.k ?? '');
