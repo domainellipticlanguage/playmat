@@ -344,6 +344,7 @@ export async function startDraft(opts: {
     rounds: opts.rounds,
     packSize: opts.packSize,
     commander: opts.commander,
+    setCodes: opts.source.kind === 'set' ? [...new Set(opts.source.sets.map(s => s.code))] : undefined,
     nChunks,
     basics: basicKeys,
     startedAt: Date.now(),

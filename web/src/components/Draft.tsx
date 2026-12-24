@@ -32,6 +32,7 @@ import { persisted } from '../session';
 import { manaSymbolUrl } from '../cards';
 import * as draft from '../draft';
 import { CardView } from './CardView';
+import { useDraftTags } from './DraftTags';
 import { LogPanel } from './Panels';
 
 // Stable PoolCard per catalog key, so memo'd CardViews skip re-rendering.
@@ -430,7 +431,7 @@ function Drafting({ view, setHover }: { view: DraftView; setHover: SetHover }) {
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && selected !== null) pick(selected);
+      if (e.key === 'Enter' && selected !== null && !(e.target instanceof HTMLElement && e.target.closest('button, select, input, [role=dialog]'))) pick(selected);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -495,7 +496,7 @@ function holderPending(view: DraftView): boolean {
   return view.packs.some((p) => p.round === view.round && packRemaining(p) > 0);
 }
 
-const groupings = ['Mana value', 'Color identity', 'Card type', 'Rarity', 'Pack'] as const;
+const groupings = ['Mana value', 'Color identity', 'Card type', 'Rarity', 'Pack', 'Role'] as const;
 type Grouping = typeof groupings[number] | 'Newest first' | 'Name';
 const pickOrders: readonly Grouping[] = ['Newest first', 'Name', ...groupings];
 
@@ -535,14 +536,17 @@ function groupLabel(c: DraftCard, p: PickedCard, order: Grouping): string {
 }
 
 const colorLabels: Record<string, string> = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
-function groupPicks(cards: PickedCard[], view: DraftView, order: Grouping) {
+function groupPicks(cards: PickedCard[], view: DraftView, order: Grouping, roles: (p: PickedCard) => string[]) {
   const groups = new Map<string, PickedCard[]>();
   for (const p of cards) {
     const card = view.catalog.get(p.k);
     if (!card) continue;
-    const label = groupLabel(card, p, order);
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label)!.push(p);
+    const labels = order === 'Role' ? roles(p) : [groupLabel(card, p, order)];
+    if (!labels.length) labels.push('Untagged');
+    for (const label of labels) {
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label)!.push(p);
+    }
   }
   for (const group of groups.values()) {
     if (order === 'Newest first') group.reverse();
@@ -557,19 +561,25 @@ function groupPicks(cards: PickedCard[], view: DraftView, order: Grouping) {
 function PicksStrip({ view, seat, setHover }: { view: DraftView; seat: number; setHover: SetHover }) {
   const picks = picksOf(view, seat);
   const { order, control } = useCardOrder('Sort picks', pickOrders);
+  const tags = useDraftTags(view, seat, order === 'Role');
   return (
     <div className="picks-strip">
-      <div className="subtle picks-label">Your picks ({picks.length}) {control}</div>
-      {groupPicks(picks, view, order).map(([label, group]) => (
+      {tags.editor}
+      <div className="subtle picks-label">
+        Your picks ({picks.length}) {control} · Click a pick to edit tags
+        {order === 'Role' && <span>{tags.status} · Cards can appear in multiple roles</span>}
+      </div>
+      {groupPicks(picks, view, order, tags.roles).map(([label, group]) => (
         <div key={label}>
           {label && <div className="subtle stack-label">{label} ({group.length})</div>}
           <div className="picks-row">
             {group.map(p => {
               const card = view.catalog.get(p.k)!;
               return (
-                <div key={p.id} className="pick-thumb" {...hoverProps(card, setHover)}>
+                <button key={p.id} className="pick-thumb" aria-label={`Edit tags for ${card.sf.name}`}
+                  onClick={() => { setHover(null); tags.edit(p); }} {...hoverProps(card, setHover)}>
                   <CardView pool={asPool(card)} />
-                </div>
+                </button>
               );
             })}
           </div>
@@ -676,6 +686,8 @@ function useBuilderDrag(move: (id: string, to: Zone) => void, junkMode: boolean,
 }
 
 function CardColumns({
+  tags,
+  tagging,
   order,
   cards,
   view,
@@ -685,6 +697,8 @@ function CardColumns({
   setHover,
   empty,
 }: {
+  tags: ReturnType<typeof useDraftTags>;
+  tagging: boolean;
   order: Grouping;
   cards: PickedCard[];
   view: DraftView;
@@ -697,7 +711,7 @@ function CardColumns({
   if (cards.length === 0) return <div className="subtle builder-empty">{empty}</div>;
   return (
     <div className="stack-cols">
-      {groupPicks(cards, view, order).map(([label, col]) => (
+      {groupPicks(cards, view, order, tags.roles).map(([label, col]) => (
           <div key={label} className="stack-col">
             <div className="subtle stack-label">
               {label} <span>({col.length})</span>
@@ -708,7 +722,8 @@ function CardColumns({
                 <div
                   key={p.id}
                   className={`stack-card${dragging === p.id ? ' lifted' : ''}`}
-                  onPointerDown={onPress(p.id, zone)}
+                  onPointerDown={tagging ? undefined : onPress(p.id, zone)}
+                  onClick={tagging ? () => { setHover(null); tags.edit(p); } : undefined}
                   {...hoverProps(card, setHover)}
                 >
                   <CardView pool={asPool(card)} />
@@ -730,6 +745,9 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
   const [filter, setFilter] = useState<Set<string>>(new Set());
   const deckOrder = useCardOrder('Group deck', groupings);
   const sideOrder = useCardOrder('Group sideboard', groupings);
+  const [tagging, setTagging] = useState(false);
+  const byRole = deckOrder.order === 'Role' || sideOrder.order === 'Role';
+  const tags = useDraftTags(view, seat, byRole || tagging);
   const [junkMode, setJunkMode] = useState(false);
   const [showJunk, setShowJunk] = useState(false);
   useEffect(() => {
@@ -799,8 +817,12 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
   };
 
   return (
-    <div className="builder">
+    <div className={tagging ? 'builder tagging' : 'builder'}>
+      {tags.editor}
       <div className="builder-bar">
+        <button aria-pressed={tagging} className={tagging ? 'primary' : ''} onClick={() => setTagging(!tagging)}>
+          {tagging ? 'Finish tagging' : 'Edit tags'}
+        </button>
         <b className={total < target ? 'warn' : ''}>{total} cards</b>
         <span className="subtle">
           {main.length} spells &amp; nonbasics · {lands} lands · {commander ? '60 minimum, including commanders' : '40 is standard'}
@@ -836,6 +858,9 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
         </button>
       </div>
       <SubmissionStatus view={view} />
+      {(tagging || byRole) && <div className="subtle">
+        {tagging && 'Click a card to edit its tags. '} {tags.status} · Cards in multiple roles count once toward your deck.
+      </div>}
       {commander && (
         <section className="command-zone">
           <h4 className="builder-h">Command zone <span className="subtle">Included in your deck total</span></h4>
@@ -867,8 +892,8 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
         </section>
       )}
       <div data-builder-zone="main" className={zoneClass('main')}>
-      <h4 className="builder-h">Deck {deckOrder.control} <span className="subtle">— click or drag a card to move it to the sideboard</span></h4>
-      <CardColumns order={deckOrder.order} cards={regular} view={view} zone="main" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty="Click or drag cards from below, or try “Suggest a deck”." />
+      <h4 className="builder-h">Deck {deckOrder.control} <span className="subtle">{tagging ? '— click a card to edit tags' : '— click or drag a card to move it to the sideboard'}</span></h4>
+      <CardColumns tags={tags} tagging={tagging} order={deckOrder.order} cards={regular} view={view} zone="main" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty="Click or drag cards from below, or try “Suggest a deck”." />
       </div>
       <div data-builder-zone="side" className={zoneClass('side')}>
       <h4 className="builder-h">
@@ -891,11 +916,11 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
             </button>
           ))}
         </span>
-        <button className={junkMode ? 'small primary' : 'small'} aria-pressed={junkMode}
+        {!tagging && <button className={junkMode ? 'small primary' : 'small'} aria-pressed={junkMode}
           title="Switch where sideboard clicks go. Shift-click always sends a sideboard card to Junk."
           onClick={() => setJunkMode(!junkMode)}>
           {junkMode ? 'Click sends to Junk' : 'Click sends to Deck'}
-        </button>
+        </button>}
         {offColor.length > 0 && (
           <button className="small"
             title={`Move visible sideboard cards outside your ${commander ? 'commander’s' : 'deck’s'} colors to Junk`}
@@ -904,17 +929,17 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
           </button>
         )}
       </h4>
-      <CardColumns order={sideOrder.order} cards={side} view={view} zone="side" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty={filter.size ? 'Nothing in those colors.' : 'Sideboard is empty.'} />
+      <CardColumns tags={tags} tagging={tagging} order={sideOrder.order} cards={side} view={view} zone="side" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty={filter.size ? 'Nothing in those colors.' : 'Sideboard is empty.'} />
       </div>
       <div data-builder-zone="junk" className={zoneClass('junk')}>
         <h4 className="builder-h">
           <button className="small" aria-expanded={showJunk} onClick={() => setShowJunk(!showJunk)}>
             {showJunk ? '▾' : '▸'} Junk ({junk.length})
           </button>
-          <span className="subtle">{showJunk && junk.length ? 'Click a card to return it to the sideboard.' : 'Drag cards here or Shift-click them in the sideboard.'}</span>
+          <span className="subtle">{tagging ? 'Click a card to edit tags.' : showJunk && junk.length ? 'Click a card to return it to the sideboard.' : 'Drag cards here or Shift-click them in the sideboard.'}</span>
           {junk.length > 0 && <button className="small" onClick={() => setBuild({ ...build, junk: [] })}>Restore all to sideboard</button>}
         </h4>
-        {showJunk && <CardColumns order={sideOrder.order} cards={junk} view={view} zone="junk" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty="No cards in Junk." />}
+        {showJunk && <CardColumns tags={tags} tagging={tagging} order={sideOrder.order} cards={junk} view={view} zone="junk" onPress={startDrag} dragging={drag?.id ?? null} setHover={setHover} empty="No cards in Junk." />}
       </div>
       {drag && (() => {
         const card = view.catalog.get(pool.find((p) => p.id === drag.id)?.k ?? '');

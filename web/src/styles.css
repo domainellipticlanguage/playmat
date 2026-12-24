@@ -1595,3 +1595,12 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
 
 /* Thrown clean off the table. Pick it up. */
 .tcard.on-floor:not(.dragging) .cardframe { transform: scale(.85) rotate(9deg); filter: brightness(.72); box-shadow: none; }
+
+.draft-tags { width: 420px; }
+.draft-tags .tag-options, .draft-tags form { display: flex; flex-wrap: wrap; gap: 6px; }
+.draft-tags .tag-options button { overflow-wrap: anywhere; max-width: 100%; }
+.draft-tags input { flex: 1; min-width: 100px; }
+.draft-root .stack-label { overflow-wrap: anywhere; }
+.draft-root .tagging .stack-card, .draft-root button.pick-thumb { cursor: pointer; }
+.draft-root button.pick-thumb { padding: 0; border: 0; background: none; }
+.draft-root button.pick-thumb:hover, .tagging .stack-card:hover { outline: 2px solid var(--accent); }

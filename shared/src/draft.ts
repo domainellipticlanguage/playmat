@@ -74,6 +74,7 @@ export interface DraftConfig {
   rounds: number;
   packSize: number;
   commander?: boolean;
+  setCodes?: string[];
   /** Catalog chunks to expect (cards#0 … cards#n-1). */
   nChunks: number;
   /** Basic land per color, as catalog keys. */
