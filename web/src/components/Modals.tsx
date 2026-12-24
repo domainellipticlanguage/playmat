@@ -1397,6 +1397,39 @@ function OpeningHandModal({ onClose }: { onClose: () => void }) {
 // Preferences
 // ---------------------------------------------------------------------------
 
+function BuildVersion() {
+  const current = import.meta.env.VITE_BUILD_VERSION;
+  const [status, setStatus] = useState('Checking for updates…');
+  useEffect(() => {
+    if (import.meta.env.DEV) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void fetch('/version.json', { cache: 'no-store', signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('Version unavailable');
+        const { version } = await response.json();
+        if (typeof version !== 'string' || !/^\d{8}\.\d{6}$/.test(version) || version < current) {
+          throw new Error('Invalid or stale version');
+        }
+        setStatus(version === current ? 'Up to date' : 'Update available');
+      })
+      .catch(() => {
+        if (!signal.aborted) setStatus('Couldn’t check for updates');
+      });
+    return () => controller.abort();
+  }, []);
+
+  if (import.meta.env.DEV) return <small>Playmat · Development build</small>;
+  return (
+    <small style={{ color: 'var(--ink-dim)' }} aria-live="polite">
+      Playmat v{current} · {status}
+      {status === 'Update available' && (
+        <> <button className="small" onClick={() => window.location.reload()}>Reload to update</button></>
+      )}
+    </small>
+  );
+}
+
 function PrefsModal({ onClose }: { onClose: () => void }) {
   const prefs = useGame((s) => s.prefs);
   const setPrefs = useGame((s) => s.setPrefs);
@@ -1607,7 +1640,8 @@ function PrefsModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       )}
-      <div style={{ textAlign: 'right' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <BuildVersion />
         <button className="primary" onClick={onClose}>Done</button>
       </div>
     </Backdrop>
