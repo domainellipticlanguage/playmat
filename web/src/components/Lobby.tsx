@@ -200,7 +200,7 @@ export function Lobby({ notice }: { notice?: string | null } = {}) {
             Host a draft
           </button>
           <span className="subtle">
-            Up to 8 drafters (bots fill empty seats), then build decks and play a Swiss tournament.
+            Draft with up to 8 for Swiss or 4 for Commander. Bots fill empty draft seats.
           </span>
         </div>
       </div>

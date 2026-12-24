@@ -185,12 +185,11 @@ export function Table() {
     if (!synced || spectator || iHaveDeck || autoOpenedPicker.current) return;
     if (useUI.getState().modal.kind !== 'none') return;
     autoOpenedPicker.current = true;
-    // A tournament match table: the deck I registered at the draft is the
-    // deck — choose it for me (draft games play at 20 life).
+    // Draft tables automatically load my registered deck.
     const link = session && persisted.matchLink(session.roomCode);
     if (link?.deck?.length) {
       const me = session!.playerId;
-      actions.importDeck(link.deck.map((c) => ({ ...c, guid: newGuid(), ownerId: me })), { startingLife: 20 });
+      actions.importDeck(link.deck.map((c) => ({ ...c, guid: newGuid(), ownerId: me })), { startingLife: link.startingLife ?? 20 });
       persisted.setMatchLink(session!.roomCode, { ...link, deck: undefined });
       return;
     }

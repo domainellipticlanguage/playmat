@@ -197,7 +197,7 @@ const pickFrom = <T,>(arr: T[], taken: Set<T>): T | undefined => {
  * A set booster: 1 rare (mythic 1 in 8), 3 uncommons, the rest commons — no
  * duplicates within a pack. Short buckets borrow from the rest of the set.
  */
-export function setBooster(cards: DraftCard[], packSize: number): string[] {
+export function setBooster(cards: DraftCard[], packSize: number, commander = false): string[] {
   const of = (...r: Rarity[]) => cards.filter((c) => r.includes(c.r)).map((c) => c.k);
   const commons = of('common');
   const uncommons = of('uncommon');
@@ -216,6 +216,15 @@ export function setBooster(cards: DraftCard[], packSize: number): string[] {
     return undefined;
   };
   const pack: (string | undefined)[] = [];
+  if (commander) {
+    const slot = (type: RegExp) => cards.filter(c => type.test(c.sf.faces[0]?.type ?? '')).map(c => c.k);
+    const legends = slot(/Legendary.*(Creature|Planeswalker)/);
+    const backgrounds = slot(/Background/);
+    for (const bucket of [legends, backgrounds.length ? backgrounds : legends]) {
+      const card = take(bucket);
+      if (card) pack.push(card);
+    }
+  }
   const rareFirst = mythics.length && Math.random() < 1 / 8 ? [mythics, rares] : [rares, mythics];
   pack.push(take(...rareFirst, uncommons, everything));
   for (let i = 0; i < 3 && pack.length < packSize; i++) pack.push(take(uncommons, commons, everything));
@@ -270,6 +279,7 @@ export async function startDraft(opts: {
   bots: number;
   rounds: number;
   packSize: number;
+  commander?: boolean;
   onStatus?: (text: string) => void;
 }): Promise<void> {
   const { s, myName } = ctx();
@@ -278,6 +288,9 @@ export async function startDraft(opts: {
   const bots: DraftSeat[] = Array.from({ length: opts.bots }, (_, i) => ({ id: `bot:${i + 1}`, name: `Bot ${i + 1}`, bot: true }));
   // Random seating, like a real draft table.
   const seats = shuffled([...humans, ...bots]);
+  if (opts.commander && (seats.length !== 4 || opts.rounds !== 3 || opts.packSize !== 20)) {
+    throw new Error('Commander Draft needs four draft seats and three 20-card packs per seat.');
+  }
   const nPacks = seats.length * opts.rounds;
 
   let packs: string[][];
@@ -296,7 +309,7 @@ export async function startDraft(opts: {
     // Pack r of every seat comes from round r's set.
     const sets = opts.source.sets;
     packs = Array.from({ length: nPacks }, (_, i) =>
-      setBooster(bySet.get(sets[Math.floor(i / seats.length)].code)!, opts.packSize)
+      setBooster(bySet.get(sets[Math.floor(i / seats.length)].code)!, opts.packSize, opts.commander)
     );
   } else {
     const need = nPacks * opts.packSize;
@@ -330,6 +343,7 @@ export async function startDraft(opts: {
     seats,
     rounds: opts.rounds,
     packSize: opts.packSize,
+    commander: opts.commander,
     nChunks,
     basics: basicKeys,
     startedAt: Date.now(),
@@ -429,11 +443,11 @@ export function stopBots(): void {
 // ---------------------------------------------------------------------------
 
 /** A submitted deck as pool-card data (no guids — those are per game). */
-export function deckCards(view: DraftView, deck: Pick<DeckSubmission, 'main' | 'basics'>): SavedDeck['cards'] {
+export function deckCards(view: DraftView, deck: Pick<DeckSubmission, 'main' | 'basics' | 'commanderIndices'>): SavedDeck['cards'] {
   const out: SavedDeck['cards'] = [];
-  for (const k of deck.main) {
+  for (const [i, k] of deck.main.entries()) {
     const c = view.catalog.get(k);
-    if (c) out.push({ sf: c.sf });
+    if (c) out.push({ sf: c.sf, commander: deck.commanderIndices?.includes(i) || undefined });
   }
   for (const color of COLORS) {
     const k = view.config.basics[color];
@@ -447,11 +461,11 @@ export function deckName(view: DraftView): string {
   return `Draft: ${view.config.title} (${new Date(view.config.startedAt).toLocaleDateString()})`;
 }
 
-export function submitDeck(main: string[], basics: Partial<Record<Color, number>>): void {
+export function submitDeck(main: string[], basics: Partial<Record<Color, number>>, commanderIndices?: number[]): void {
   const view = draftView();
   const { me, myName } = ctx();
   if (!view) return;
-  const deck: DeckSubmission = { kind: 'deck', draftId: view.config.draftId, playerId: me, main, basics, at: Date.now() };
+  const deck: DeckSubmission = { kind: 'deck', draftId: view.config.draftId, playerId: me, main, basics, commanderIndices, at: Date.now() };
   const resubmit = !!view.decks[me];
   const cards = deckCards(view, deck);
   sendState([
@@ -522,10 +536,15 @@ async function goToTable(key: string, label: string, match?: { round: number } &
   persisted.setMatchLink(code, {
     eventCode: s.session!.roomCode,
     label,
+    startingLife: view.config.commander ? 40 : 20,
     deck: deck ? deckCards(view, deck) : undefined,
     match,
   });
   await startSession(await enterRoom(code, myName));
+}
+
+export function joinCommanderTable(): Promise<void> {
+  return goToTable('commander', 'Back to the draft');
 }
 
 export function goToMatch(round: number, match: Match): Promise<void> {

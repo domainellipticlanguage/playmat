@@ -73,6 +73,7 @@ export interface DraftConfig {
   /** Packs per drafter. */
   rounds: number;
   packSize: number;
+  commander?: boolean;
   /** Catalog chunks to expect (cards#0 … cards#n-1). */
   nChunks: number;
   /** Basic land per color, as catalog keys. */
@@ -111,6 +112,8 @@ export interface DeckSubmission {
   playerId: string;
   /** Catalog keys of the main deck's drafted cards. */
   main: string[];
+  /** Physical copies in main that start in the command zone. */
+  commanderIndices?: number[];
   basics: Partial<Record<Color, number>>;
   at: number;
 }
@@ -199,13 +202,13 @@ export function passDirection(round: number): 1 | -1 {
 const mod = (a: number, n: number) => ((a % n) + n) % n;
 
 /** Draft seat that makes pick number `pickNo` (0-based) from this pack. */
-export function pickerOf(pack: Pick<PackState, 'round' | 'start'>, pickNo: number, nSeats: number): number {
-  return mod(pack.start + passDirection(pack.round) * pickNo, nSeats);
+export function pickerOf(pack: Pick<PackState, 'round' | 'start'>, pickNo: number, nSeats: number, commander = false): number {
+  return mod(pack.start + passDirection(pack.round) * (commander ? Math.floor(pickNo / 2) : pickNo), nSeats);
 }
 
 /** Draft seat currently holding the pack (the one who makes the next pick). */
-export function holderOf(pack: PackState, nSeats: number): number {
-  return pickerOf(pack, pack.picks.length, nSeats);
+export function holderOf(pack: PackState, nSeats: number, commander = false): number {
+  return pickerOf(pack, pack.picks.length, nSeats, commander);
 }
 
 export function packRemaining(pack: PackState): number {
@@ -291,7 +294,7 @@ export function deriveDraft(subjects: Record<string, DraftSubject>): DraftView |
 export function queueFor(view: DraftView, seat: number): (PackState & { key: string })[] {
   const n = view.config.seats.length;
   return view.packs
-    .filter((p) => p.round === view.round && packRemaining(p) > 0 && holderOf(p, n) === seat)
+    .filter((p) => p.round === view.round && packRemaining(p) > 0 && holderOf(p, n, view.config.commander) === seat)
     .sort((a, b) => a.picks.length - b.picks.length);
 }
 
@@ -309,7 +312,7 @@ export function picksOf(view: DraftView, seat: number): PickedCard[] {
   const out: PickedCard[] = [];
   for (const p of view.packs) {
     p.picks.forEach((idx, pickNo) => {
-      if (pickerOf(p, pickNo, n) === seat) out.push({ k: p.cards[idx], id: `${p.key}:${idx}`, round: p.round, pickNo });
+      if (pickerOf(p, pickNo, n, view.config.commander) === seat) out.push({ k: p.cards[idx], id: `${p.key}:${idx}`, round: p.round, pickNo });
     });
   }
   return out.sort((a, b) => a.round - b.round || a.pickNo - b.pickNo);
@@ -415,8 +418,10 @@ export function botPick(view: DraftView, pack: PackState, seat: number): number 
 export function suggestBasics(main: DraftCard[], total = 40): Partial<Record<Color, number>> {
   const spells = main.filter((c) => !isLand(c)).length;
   const nonbasics = main.length - spells;
-  const fullDeck = spells >= 20 ? total - spells : Math.round((spells * 17) / 23);
-  const lands = Math.max(0, Math.min(fullDeck, 18) - nonbasics);
+  // Commander registration requires at least 60, even with a small on-color pool.
+  const landTarget = total === 60 ? total - spells
+    : Math.min(18, spells >= 20 ? total - spells : Math.round((spells * 17) / 23));
+  const lands = Math.max(0, landTarget - nonbasics);
   const need: Record<Color, number> = { W: 0, U: 0, B: 0, R: 0, G: 0 };
   for (const c of main) {
     if (isLand(c)) continue;
@@ -443,18 +448,19 @@ export function suggestBasics(main: DraftCard[], total = 40): Partial<Record<Col
   return out;
 }
 
-/** A quick two-color 23-spell build from a pool (picked-card ids). */
-export function autoBuild(pool: PickedCard[], catalog: Map<string, DraftCard>): string[] {
+/** Build around the chosen commanders or the two strongest colors. */
+export function autoBuild(pool: PickedCard[], catalog: Map<string, DraftCard>, commanders: string[] = []): string[] {
   const cards = pool.map((p) => ({ p, c: catalog.get(p.k) })).filter((x): x is { p: PickedCard; c: DraftCard } => !!x.c);
-  const colors = topColors(cards.map((x) => x.c));
+  const leaders = cards.filter(({ p }) => commanders.includes(p.id));
+  const colors = leaders.length ? leaders.flatMap(({ c }) => c.ci) : topColors(cards.map((x) => x.c));
   const playable = cards.filter(
-    ({ c }) => !isLand(c) && c.ci.every((col) => colors.includes(col as Color))
+    ({ p, c }) => !commanders.includes(p.id) && !isLand(c) && c.ci.every((col) => colors.includes(col as Color))
   );
   const chosen = playable
     .map((x) => ({ ...x, s: RARITY_SCORE[x.c.r] - Math.max(0, x.c.cmc - 5) * 0.4 }))
     .sort((a, b) => b.s - a.s)
-    .slice(0, 23);
-  return chosen.map((x) => x.p.id);
+    .slice(0, leaders.length ? 35 - leaders.length : 23);
+  return [...commanders, ...chosen.map((x) => x.p.id)];
 }
 
 // ---------------------------------------------------------------------------

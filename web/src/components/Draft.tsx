@@ -188,7 +188,9 @@ function DraftSetup() {
   const [cubeName, setCubeName] = useState('Cube');
   const [cubeText, setCubeText] = useState(() => localStorage.getItem('playmat-cube') ?? '');
   const [seatsWanted, setSeatsWanted] = useState(8);
-  const [rounds, setRounds] = useState(3);
+  const [commander, setCommander] = useState(false);
+  const [packCount, setRounds] = useState(3);
+  const rounds = commander ? 3 : packCount;
   const [cubePackSize, setCubePackSize] = useState(15);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -205,10 +207,10 @@ function DraftSetup() {
   }, []);
 
   const humans = players.length;
-  const totalSeats = Math.max(humans, Math.min(MAX_DRAFT_SEATS, seatsWanted));
+  const totalSeats = Math.max(humans, commander ? 4 : Math.min(MAX_DRAFT_SEATS, seatsWanted));
   const bots = totalSeats - humans;
   const spectator = session?.seat === null;
-  const packSize = source === 'set' ? draft.SET_PACK_SIZE : cubePackSize;
+  const packSize = commander ? 20 : source === 'set' ? draft.SET_PACK_SIZE : cubePackSize;
   /** Changing pack 1 carries along every later pack that matched it. */
   const choosePackSet = (round: number, code: string) =>
     setPackSets((cur) => cur.map((c, i) => (i === round || (round === 0 && c === cur[0]) ? code : c)));
@@ -229,7 +231,7 @@ function DraftSetup() {
         if (notFound.length) setStatus(`Skipping ${notFound.length} unknown: ${notFound.slice(0, 5).join(', ')}${notFound.length > 5 ? '…' : ''}`);
         src = { kind: 'cube', name: cubeName.trim() || 'Cube', cards };
       }
-      await draft.startDraft({ source: src, bots, rounds, packSize, onStatus: setStatus });
+      await draft.startDraft({ source: src, bots, rounds, packSize, commander, onStatus: setStatus });
     } catch (err) {
       setError(String((err as Error).message ?? err));
     } finally {
@@ -253,13 +255,22 @@ function DraftSetup() {
           ))}
         </ol>
         <div className="subtle">
-          Share the room code to invite people — up to {MAX_DRAFT_SEATS} drafters. Bots fill the empty
-          seats at the table (they draft, but don't play in the tournament).
+          Share the room code to invite up to {commander ? 4 : MAX_DRAFT_SEATS} drafters including you.
+          Bots fill empty draft seats and don’t play games.
         </div>
       </section>
 
       <section className="draft-panel">
         <h3>Draft</h3>
+        <div className="seg">
+          <button className={!commander ? 'primary' : ''} onClick={() => setCommander(false)}>Swiss tournament</button>
+          <button className={commander ? 'primary' : ''} onClick={() => setCommander(true)}>Commander Draft</button>
+        </div>
+        {commander && <span className="subtle">
+          Four seats · Three 20-card packs · Pick two before passing.
+          Build a 60-card deck including your commander, then play together at 40 life.
+        </span>}
+        {commander && humans > 4 && <div className="error">Commander Draft supports up to four players.</div>}
         <div className="seg">
           <button className={source === 'set' ? 'primary' : ''} onClick={() => setSource('set')}>Set boosters</button>
           <button className={source === 'cube' ? 'primary' : ''} onClick={() => setSource('cube')}>Cube (your own card list)</button>
@@ -309,7 +320,7 @@ function DraftSetup() {
         <div className="field-row">
           <label className="field">
             <span>Seats</span>
-            <select value={totalSeats} onChange={(e) => setSeatsWanted(Number(e.target.value))}>
+            <select disabled={commander} value={totalSeats} onChange={(e) => setSeatsWanted(Number(e.target.value))}>
               {Array.from({ length: MAX_DRAFT_SEATS - Math.max(humans, 2) + 1 }, (_, i) => Math.max(humans, 2) + i).map((n) => (
                 <option key={n} value={n}>{n}{n > humans ? ` (${n - humans} bot${n - humans === 1 ? '' : 's'})` : ''}</option>
               ))}
@@ -317,11 +328,11 @@ function DraftSetup() {
           </label>
           <label className="field">
             <span>Packs</span>
-            <select value={rounds} onChange={(e) => setRounds(Number(e.target.value))}>
+            <select disabled={commander} value={rounds} onChange={(e) => setRounds(Number(e.target.value))}>
               {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </label>
-          {source === 'cube' && (
+          {!commander && source === 'cube' && (
             <label className="field">
               <span>Cards per pack</span>
               <select value={cubePackSize} onChange={(e) => setCubePackSize(Number(e.target.value))}>
@@ -330,7 +341,7 @@ function DraftSetup() {
             </label>
           )}
         </div>
-        {source === 'set' && (
+        {!commander && source === 'set' && (
           <span className="subtle">
             14-card packs like a Play Booster: 1 rare (mythic 1 in 8), 3 uncommons, 10 commons.
             Everyone opens the same pack at the same time.
@@ -338,7 +349,7 @@ function DraftSetup() {
         )}
         <button
           className="primary"
-          disabled={busy || spectator || (source === 'set' ? !packSets[0] : !cubeText.trim())}
+          disabled={busy || spectator || (commander && humans > 4) || (source === 'set' ? !packSets[0] : !cubeText.trim())}
           onClick={() => void start()}
         >
           {busy ? 'Opening packs…' : 'Start the draft'}
@@ -439,6 +450,7 @@ function Drafting({ view, setHover }: { view: DraftView; setHover: SetHover }) {
           <div className="pack-head">
             <b>
               Pack {front.round + 1} · Pick {front.picks.length + 1}
+              {view.config.commander && (front.picks.length % 2 ? ' · Second pick, then pass' : ' · First of two')}
             </b>
             <span className="subtle">
               {packRemaining(front)} cards{queued > 1 ? ` · ${queued - 1} more pack${queued > 2 ? 's' : ''} waiting` : ''}
@@ -507,6 +519,7 @@ function PicksStrip({ view, seat, setHover }: { view: DraftView; seat: number; s
 // ---------------------------------------------------------------------------
 
 interface Build {
+  commanders?: string[];
   main: string[];
   basics: Partial<Record<Color, number>>;
 }
@@ -529,7 +542,7 @@ function loadBuild(view: DraftView, me: string, pool: PickedCard[]): Build {
       const i = free.findIndex((p) => p.k === k);
       if (i >= 0) main.push(free.splice(i, 1)[0].id);
     }
-    return { main, basics: sub.basics };
+    return { main, basics: sub.basics, commanders: sub.commanderIndices?.map(i => main[i]) };
   }
   return { main: [], basics: {} };
 }
@@ -660,11 +673,25 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
   }, [build]);
 
   const toggle = (id: string) =>
-    setBuild((b) => ({ ...b, main: b.main.includes(id) ? b.main.filter((x) => x !== id) : [...b.main, id] }));
+    setBuild((b) => ({ ...b, commanders: b.commanders?.filter(x => x !== id), main: b.main.includes(id) ? b.main.filter((x) => x !== id) : [...b.main, id] }));
   const { drag, start: startDrag } = useBuilderDrag(toggle, setHover);
 
   if (seat < 0) return <SubmissionStatus view={view} />;
 
+  const commander = view.config.commander;
+  const target = commander ? 60 : 40;
+  const leaders = build.commanders ?? [];
+  // Surface likely choices first, while leaving house rules to the table.
+  const leaderOptions = commander ? pool.map(p => {
+    const card = view.catalog.get(p.k)!;
+    const type = card.sf.faces[0]?.type ?? '';
+    return { ...p, name: card.sf.name, legend: /Legendary.*(Creature|Planeswalker|Background)/.test(type) };
+  }).sort((a, b) => Number(b.legend) - Number(a.legend) || a.name.localeCompare(b.name)) : [];
+  const chooseLeader = (slot: number, id: string) => {
+    const next = [...leaders];
+    next[slot] = id;
+    setBuild({ ...build, commanders: next.filter(Boolean), main: id && !build.main.includes(id) ? [...build.main, id] : build.main });
+  };
   const mainSet = new Set(build.main);
   const main = pool.filter((p) => mainSet.has(p.id));
   const side = pool.filter((p) => !mainSet.has(p.id) && matchesFilter(view.catalog.get(p.k)!, filter));
@@ -675,24 +702,40 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
   const submitted = view.decks[me];
   const setBasic = (c: Color, n: number) => setBuild((b) => ({ ...b, basics: { ...b.basics, [c]: Math.max(0, n) } }));
   const submit = () => {
-    draft.submitDeck(main.map((p) => p.k), build.basics);
+    const indices = leaders.map(id => main.findIndex(p => p.id === id));
+    draft.submitDeck(main.map((p) => p.k), build.basics, commander ? indices : undefined);
     onDone?.();
   };
 
   return (
     <div className="builder">
       <div className="builder-bar">
-        <b className={total === 40 ? '' : total < 40 ? 'warn' : ''}>{total} cards</b>
+        {commander && ['Commander', 'Partner or Background'].map((label, slot) => (
+          <label key={label}>
+            {label}{' '}
+            <select style={{ maxWidth: 210 }} value={leaders[slot] ?? ''} disabled={slot === 1 && !leaders.length}
+              onChange={e => chooseLeader(slot, e.target.value)}>
+              <option value="">{slot ? 'Optional' : 'Choose from your picks'}</option>
+              {leaderOptions.map(p => (
+                <option key={p.id} value={p.id} disabled={leaders[1 - slot] === p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+        <b className={total < target ? 'warn' : ''}>{total} cards</b>
         <span className="subtle">
-          {main.length} spells &amp; nonbasics · {lands} lands · 40 is standard
+          {main.length} spells &amp; nonbasics · {lands} lands · {commander ? '60 minimum, including commanders' : '40 is standard'}
         </span>
         <button
           onClick={() => {
-            const auto = autoBuild(pool, view.catalog);
+            const auto = autoBuild(pool, view.catalog, leaders);
             const cards = pool.filter((p) => auto.includes(p.id)).map((p) => view.catalog.get(p.k)!);
-            setBuild({ main: auto, basics: suggestBasics(cards, 40) });
+            setBuild({ ...build, main: auto, basics: suggestBasics(cards, target) });
           }}
-          title="Two best colors, 23 spells, 17 lands — a starting point"
+          disabled={commander && !leaders.length}
+          title={commander ? 'Suggest cards in your commander’s colors' : 'Two best colors, 23 spells, 17 lands — a starting point'}
         >
           Suggest a deck
         </button>
@@ -705,13 +748,13 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
               <button className="small" onClick={() => setBasic(c, (build.basics[c] ?? 0) + 1)}>+</button>
             </span>
           ))}
-          <button className="small" onClick={() => setBuild((b) => ({ ...b, basics: suggestBasics(mainCards, 40) }))} title="Fill to 40 with basics, split by mana symbols">
+          <button className="small" onClick={() => setBuild((b) => ({ ...b, basics: suggestBasics(mainCards, target) }))} title={`Fill to ${target} with basics, split by mana symbols`}>
             Auto lands
           </button>
         </span>
         <span className="spacer" />
         {onDone && <button onClick={onDone}>Cancel</button>}
-        <button className="primary" disabled={main.length === 0} onClick={submit}>
+        <button className="primary" disabled={main.length === 0 || (commander && (!leaders.length || total < target))} onClick={submit}>
           {submitted ? 'Update deck' : 'Register deck'}
         </button>
       </div>
@@ -765,13 +808,16 @@ function SubmissionStatus({ view }: { view: DraftView }) {
   const me = useGame((s) => s.session?.playerId);
   const spectator = useGame((s) => s.session?.seat === null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   if (view.config.phase === 'tournament') return null;
   const mine = !!(me && view.decks[me]);
-  const playtest = async () => {
+  const openTable = async (join: boolean) => {
     setBusy(true);
     try {
-      await draft.playtestDeck();
-    } catch {
+      setError('');
+      await (join ? draft.joinCommanderTable() : draft.playtestDeck());
+    } catch (err) {
+      setError(String(err));
       setBusy(false);
     }
   };
@@ -784,11 +830,18 @@ function SubmissionStatus({ view }: { view: DraftView }) {
       ))}
       <span className="spacer" />
       {mine && (
-        <button disabled={busy} onClick={() => void playtest()} title="A private table to goldfish your registered deck">
+        <button disabled={busy} onClick={() => void openTable(false)} title="A private table to goldfish your registered deck">
           {busy ? 'Opening a table…' : 'Playtest my deck'}
         </button>
       )}
-      {humans.length < 2 ? (
+      {error && <span className="error">{error}</span>}
+      {view.config.commander ? (
+        humans.length === 1 ? <span className="subtle">Solo draft · Register your deck to playtest it.</span>
+        : ready.length < humans.length ? <span className="subtle">Waiting for decks ({ready.length} of {humans.length}).</span>
+        : mine && <button className="primary" disabled={busy || spectator} onClick={() => void openTable(true)}>
+          Join Commander table ({ready.length} players)
+        </button>
+      ) : humans.length < 2 ? (
         // Solo draft: bots only draft — there's nobody to play a tournament against.
         <span className="subtle">Bots only draft, so a tournament needs a second player. Register your deck to playtest it.</span>
       ) : ready.length >= 2 ? (

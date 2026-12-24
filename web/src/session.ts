@@ -30,6 +30,7 @@ export interface StoredSession {
 export interface MatchLink {
   /** The event room's code (its session lives in `sessions`). */
   eventCode: string;
+  startingLife?: number;
   /** "Draft: Duskmourn — round 2" */
   label: string;
   /** Drafted deck to choose automatically on arrival (cleared once used). */

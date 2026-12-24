@@ -6,6 +6,7 @@ import {
   type MatchResult,
   type PackState,
   type Pairings,
+  autoBuild,
   botPick,
   defaultSwissRounds,
   deriveDraft,
@@ -67,7 +68,7 @@ function runDraft(subjects: Record<string, DraftSubject>) {
       const front = queueFor(view, seat)[0];
       if (!front) return;
       // Exactly one seat holds any given pack.
-      expect(holderOf(front, view.config.seats.length)).toBe(seat);
+      expect(holderOf(front, view.config.seats.length, view.config.commander)).toBe(seat);
       subjects[front.key] = withPick(front, botPick(view, front, seat));
       moved = true;
     });
@@ -77,6 +78,35 @@ function runDraft(subjects: Record<string, DraftSubject>) {
 }
 
 describe('pack passing', () => {
+  it('keeps Commander packs for two picks and gives each drafter 60 cards', () => {
+    const subjects = setup(4, 3, 20);
+    const { config, packs } = deriveDraft(subjects)!;
+    config.commander = true;
+    for (const p of packs.filter(p => p.start === 0)) {
+      expect(holderOf({ ...p, picks: [0] }, 4, true)).toBe(0);
+      expect(holderOf({ ...p, picks: [0, 1] }, 4, true)).toBe(p.round === 1 ? 3 : 1);
+    }
+    const view = runDraft(subjects);
+    const all = view.config.seats.flatMap((_, seat) => {
+      const picks = picksOf(view, seat);
+      expect(picks).toHaveLength(60);
+      return picks.map(p => p.id);
+    });
+    expect(new Set(all).size).toBe(240);
+  });
+
+  it('keeps both commander copies and suggests only their combined colors', () => {
+    const cards = [card(0), card(1), card(2), card(5), card(6)];
+    const pool = cards.map(c => ({ id: c.k, k: c.k, round: 0, pickNo: 0 }));
+    const main = autoBuild(pool, new Map(cards.map(c => [c.k, c])), ['c0', 'c1']);
+    expect(main.sort()).toEqual(['c0', 'c1', 'c5', 'c6']);
+  });
+
+  it('fills a 35-spell Commander deck to 60', () => {
+    const basics = suggestBasics(Array.from({ length: 35 }, (_, i) => card(i)), 60);
+    expect(Object.values(basics).reduce((a, b) => a + b, 0)).toBe(25);
+  });
+
   it('gives every seat packSize × rounds distinct physical cards', () => {
     const view = runDraft(setup(8));
     const all = new Set<string>();
