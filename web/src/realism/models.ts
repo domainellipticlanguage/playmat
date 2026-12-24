@@ -899,7 +899,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
       const paper = mesh(new THREE.CylinderGeometry(1.165, 1.165, 2.5, 40, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.75, { map: art }));
       paper.renderOrder = 4;
       object.add(paper);
-      const foil = solid(kind === 'ipa' ? '#9952bc' : '#c89847', 0.34, { metalness: 0.52, side: THREE.DoubleSide });
+      const foil = solid(kind === 'wineBottle' ? '#821f34' : kind === 'ipa' ? '#9952bc' : '#c89847', 0.34, { metalness: 0.52, side: THREE.DoubleSide });
       object.add(mesh(lathe([[0.516, 6.05], [0.504, 6.21], [0.467, 6.94], [0.459, 7.08]], half, 32), foil));
     } else if (shape === 'gin') {
       const paper = mesh(new THREE.CylinderGeometry(1.475, 1.475, 2.6, 48, 1, true).rotateX(Math.PI / 2).translate(0, 0, 2.4 - half), solid('#ffffff', 0.7, { map: label(spec.brand!, '#f1efe4', '#1d4d4f') }));
@@ -952,7 +952,7 @@ function vessel(shape: keyof typeof PROFILES, kind: string): Model {
   const cup = CUPS[shape];
   // Full open vessels leave a sliver of glass above the liquid mesh.
   const closed = {
-    nip: [2.56, 50], bottle: [6.2, 330], gin: [5.0, 600], spritzer: [5.14, 650],
+    nip: [2.56, 50], bottle: [6.2, kind === 'wineBottle' ? 750 : 330], gin: [5.0, 600], spritzer: [5.14, 650],
     soda: [5.7, 400], can: [4.3, 330], bong: [2.3, 260],
   };
   const [zTop, capacity] = shape in closed
@@ -2015,12 +2015,33 @@ function ground(): Model {
 
 const FOOD: Partial<Record<Shape, () => Model>> = { tortilla, queso, dollop, marshmallow, pretzel, cheeto, chip, pizza, d6, d10, d20, coin, joint, bowl, lighter, pong, fish, grinder, ashtray, bud, ground };
 
+// A conjured spell bottle. Its folded paper tail doubles as the flame marker.
+function molotov(): Model {
+  const object = new THREE.Group();
+  const half = 2;
+  const profile: Profile = [[0, 0], [0.8, 0], [0.92, 0.16], [0.92, 2.3], [0.8, 2.7], [0.34, 3.15], [0.34, 3.8], [0.4, 3.83], [0.4, 4], [0, 4]];
+  object.add(mesh(lathe(profile, half), solid('#b62417', 0.19, { emissive: '#481107', metalness: 0.25 })));
+  object.add(mesh(lathe([[0.93, 0.47], [0.93, 2.14]], half),
+    solid('#ffffff', 0.55, { map: label(['Goblin', 'FIREWATER'], '#511120', '#ffda84') })));
+  for (const z of [-1.55, 0.16, 1.84]) {
+    object.add(mesh(new THREE.TorusGeometry(z > 1 ? 0.39 : 0.925, 0.045, 8, 32).translate(0, 0, z), solid('#ffc451', 0.3, { metalness: 0.65 })));
+  }
+  const tip = new THREE.Vector3(1.12, 0, 2.77);
+  const fold = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 1.9), new THREE.Vector3(0.17, 0, 2.55), new THREE.Vector3(0.68, 0.1, 2.62), tip]);
+  object.add(mesh(new THREE.TubeGeometry(fold, 9, 0.17, 5), solid('#fff2cc')));
+  return {
+    object, tip, half, radius: 2.2, density: 1, bounce: 0.08, friction: 0.6,
+    hulls: [ringHull(profile.slice(0, 6), half), ringHull(profile.slice(5), half)],
+  };
+}
+
 /** `id`: which cat. */
 export function buildModel(kind: string, id = '', wear = 0): Model {
   const { shape } = PROPS[kind];
   if (shape === 'sausage' || shape === 'medallion') return sausage(shape === 'medallion');
   if (shape === 'knife') return knife(wear >= 0.5);
   if (shape === 'ice') return iceCube();
+  if (kind === 'molotov') return molotov();
   if (shape === 'napkin') return napkin(id);
   if (shape === 'worm') return worm(id, wear);
   if (shape === 'jello') return jello(id, wear);

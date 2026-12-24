@@ -85,6 +85,7 @@ export const PROPS: Record<string, PropKind> = {
   gin: { label: '🍸 Bottle of gin', noun: 'a bottle of gin', shape: 'gin', liquid: 'gin', brand: ['Juniper Order', 'GIN'], glass: '#a9d3dc', group: 'drink', proof: 0.5, spirit: 0.75 },
   fireball: { label: '🔥 Fireball Nips', noun: 'a Fireball nip', shape: 'nip', liquid: 'cinnamon', group: 'drink', proof: 0.45 },
   everclear: { label: '🔥 Shot of Everclear', noun: 'a shot of Everclear', shape: 'shot', liquid: 'everclear', group: 'drink', proof: 0.9, burns: 22, spirit: 1 },
+  wineBottle: { label: '🍾 Bottle of red wine', noun: 'a bottle of red wine', shape: 'bottle', liquid: 'wine', brand: ['Sengir', 'RESERVE'], paint: ['#f3e6c8', '#711537'], glass: '#283321', group: 'drink', proof: 0.35 },
   wine: { label: '🍷 Glass of red wine', noun: 'a glass of red wine', shape: 'wine', liquid: 'wine', group: 'drink', proof: 0.35 },
   solo: { label: '🥤 Red Solo cup', noun: 'a red Solo cup', shape: 'solo', liquid: 'keg', group: 'drink', proof: 0.2 },
   cola: { label: '🥤 Can of cola', noun: 'a can of cola', shape: 'can', liquid: 'cola', brand: ['Coca-Bolas', 'COLA'], paint: ['#b3121d', '#ffffff'], group: 'drink', soft: true },
@@ -126,6 +127,7 @@ export const PROPS: Record<string, PropKind> = {
   cat: { label: '🐈 Cat', noun: 'a cat', shape: 'cat', group: 'pet', puff: 'Pet it' },
   knife: { label: '🔪 Swiss Army knife', noun: 'a Swiss Army knife', shape: 'knife', group: 'gear' },
   pong: { label: '🏓 Ping pong ball', noun: 'a ping pong ball', shape: 'pong', group: 'gear', burns: 4 },
+  molotov: { label: '🔥 Molotov cocktail', noun: 'a Molotov cocktail', shape: 'bottle', group: 'scrap', glass: '#bc281a', burns: 1 },
   napkin: { label: '🧻 Napkin', noun: 'a napkin', shape: 'napkin', group: 'tool', burns: 6 },
 };
 

@@ -48,7 +48,8 @@ export const feats = {
   stout: goal('Dark Ritual', 'Three black mana in a single pint.', 'Drench a Swamp in stout.', ['stout']),
   cinnamon: goal('Fire // Ice', 'A split card in a single glass.', 'Pour Fireball over ice.', ['fireball', 'water']),
   cuba: goal('Cuba Libre', 'Free the dragon from its can.', 'Serve rum and cola on the rocks.', ['rum', 'cola', 'water']),
-  bloodMoon: goal('Blood Moon', 'That dual land looks a little red.', 'Spill wine on a nonbasic land.', ['wine']),
+  refillWine: goal('Sanguine Bond', 'Give the empty stemware another round.', 'Pour red wine from the bottle into an empty wine glass.', ['wineBottle', 'wine']),
+  bloodMoon: goal('Blood Moon', 'That dual land looks a little red.', 'Spill wine on a nonbasic land.', ['wine'], 'wineBottle'),
   ginger: goal('Syr Ginger, the Meal Ender', 'Run, run, as fast as you can.', 'Give Gingerbrute a shower of ginger ale.', ['rootbeer']),
   blackTan: goal('Black and Tan', 'One pint, two shades of beer.', 'Mix stout and lager in a pint glass.', ['stout', 'lager']),
   // Companions and games

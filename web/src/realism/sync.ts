@@ -46,7 +46,7 @@ export interface PropRec {
   by: string;
   state: number;
   fill: number;
-  /** Smokeables: how used up. Open cups: mixer fraction. Spritzers: jet elevation. Knives: 0 open, 1 folded. */
+  /** Smokeables: how used up. Open cups: mixer fraction. Spritzers: jet elevation. Knives: 0 open, 1 folded. Molotov: 1 in flight. */
   wear: number;
   /** Lighter case. Absent when intact, 1 scored, 2 pierced, 3 jet alight, 4 and
    * up burning or burnt (see `shrivelled`). A bong: how much of its bowl has been
@@ -143,7 +143,7 @@ type Msg =
   | { k: 'ash'; x: number; y: number; amount: number; n: number }
   | { k: 'dry'; n: number }
   | { k: 'flip' }
-  | { k: 'blast'; at: number[][] }
+  | { k: 'blast'; at: number[][]; cocktail?: boolean }
   | { k: 'fling'; fling: Fling }
   | { k: 'full'; spell?: TableSpell; mode: Mode; ts: number; p: unknown[][]; gone: string[]; cuts: Cut[]; scorches: Scorch[]; dried: number; facts: [string, number, number, number][]; rings: Ring[];
       /** Who asked, if they also wanted to know what's been spilled. */
@@ -234,7 +234,7 @@ export const engineHooks: {
   spills?: () => Promise<Spills | null>;
   spilled?: (s: Spills) => void;
   flip?: (mine: boolean) => void;
-  blast?: (at: number[][], mine: boolean) => void;
+  blast?: (at: number[][], mine: boolean, cocktail?: boolean) => void;
   /** There's a new picture of it all, for as long as this takes. */
   drawn?: () => void;
   fling?: (f: Fling, mine: boolean) => void;
@@ -465,11 +465,11 @@ export function sendPuff(id: string): void {
 
 /** Lighters went up, here and here. They're gone; everyone sees to their own
  * things being blown about. */
-export function sendBlast(ids: string[], at: number[][]): void {
+export function sendBlast(ids: string[], at: number[][], cocktail?: boolean): void {
   removeProps(ids);
   const round = at.map((p) => p.map(r2));
-  engineHooks.blast?.(round, true);
-  send({ k: 'blast', at: round });
+  engineHooks.blast?.(round, true, cocktail);
+  send({ k: 'blast', at: round, cocktail });
 }
 
 // --- table and cards --------------------------------------------------------
@@ -996,7 +996,7 @@ fxHooks.receive = (ev) => {
       engineHooks.flip?.(false);
       break;
     case 'blast':
-      if (Array.isArray(m.at) && m.at.length && m.at.length <= MAX_PROPS && m.at.every((p) => Array.isArray(p) && p.length === 3 && p.every((n) => Number.isFinite(n) && Math.abs(n) < 1000))) engineHooks.blast?.(m.at, false);
+      if (Array.isArray(m.at) && m.at.length && m.at.length <= MAX_PROPS && m.at.every((p) => Array.isArray(p) && p.length === 3 && p.every((n) => Number.isFinite(n) && Math.abs(n) < 1000))) engineHooks.blast?.(m.at, false, m.cocktail === true);
       break;
     case 'fling':
       if (Array.isArray(m.fling?.guids)) engineHooks.fling?.(m.fling, false);

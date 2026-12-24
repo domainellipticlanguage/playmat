@@ -644,7 +644,24 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); }
   top: 50%;
   transform: translateY(-50%);
 }
-.hud.pos-left .hud-body, .hud.pos-right .hud-body { flex-direction: column; align-items: stretch; }
+.hud:is(.pos-left, .pos-right):not(.collapsed) {
+  top: calc(50% + (var(--corner-clearance, 0px) - var(--hand-clearance, 0px)) / 2);
+  max-height: calc(100% - 20px - var(--corner-clearance, 0px) - var(--hand-clearance, 0px));
+}
+/* Keep the name and fold button reachable even with many commanders. */
+.hud:is(.pos-left, .pos-right) .name { flex-shrink: 0; }
+.hud:is(.pos-left, .pos-right) .hud-body {
+  flex-flow: column nowrap;
+  align-items: stretch;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.hud:is(.pos-left, .pos-right) .hud-body > * { flex-shrink: 0; }
+/* The fifth player's folded tray sits in one of the top corners. */
+.table-main:has(.hud.pos-top-left) .hud.pos-left:not(.collapsed),
+.table-main:has(.hud.pos-top-right) .hud.pos-right:not(.collapsed) {
+  --corner-clearance: 40px;
+}
 .hud.pos-left { left: 10px; }
 .hud.pos-right { right: 10px; }
 /* A fifth player's tray: there are only four edges. */
@@ -1263,6 +1280,8 @@ button.turn-pending { background: #3a2f10; border-color: var(--accent); color: v
 @media (max-width: 700px) {
   .hand-strip { left: 8px; right: 8px; }
   .hud.pos-bottom { bottom: 104px; }
+  /* Clear the folded top tray and the hand strip. */
+  .hud:is(.pos-left, .pos-right) { --corner-clearance: 40px; --hand-clearance: 94px; }
   /* An expanded tray is wider than a phone — unconstrained it overflows the
      screen and strands the collapse chevron (top-right) unreachable. Cap it
      to the viewport and let the piles row wrap under the header instead. */
