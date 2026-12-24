@@ -21,7 +21,7 @@ import {
 import { canDiscover, feats, ids, tableGoals, type Feat } from './achievements';
 import { sendState as sendToNet } from './connection';
 import { nextSeq, useGame, cardName } from './store';
-import { BALLOT_H, BALLOT_W, CARD_H, CARD_W, DIE, TABLE, matRect, matSeatAt, matSlots, seatAngle } from './view';
+import { BALLOT_H, BALLOT_W, CARD_H, CARD_W, CLOCKWISE_SEATS, DIE, TABLE, matRect, matSeatAt, matSlots, seatAngle } from './view';
 import { useUI } from './uiStore';
 import { seatDefaultColor } from './colors';
 import { commanderArt, faceAt, peekStateAt, playsEitherFace, tapRotation } from './cards';
@@ -1398,8 +1398,9 @@ export const takeTurn = undoable('take turn', (): void => {
  */
 export const passTurn = undoable('pass turn', (): void => {
   const { s, me, myName } = ctx();
-  const seated = [...s.players].sort((a, b) => a.seat - b.seat);
+  const seated = [...s.players].sort((a, b) => CLOCKWISE_SEATS.indexOf(a.seat) - CLOCKWISE_SEATS.indexOf(b.seat));
   const i = seated.findIndex((p) => p.playerId === me);
+  if (i < 0) return;
   // Alone at the table (goldfishing), the turn passes back to me: it still
   // ends this turn, so the count advances and Take turn untaps/draws.
   const next = seated[(i + 1) % seated.length];

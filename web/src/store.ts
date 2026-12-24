@@ -98,6 +98,8 @@ interface GameStore {
   /** Latest event per subject; `g` is the game it belonged to. */
   seqs: Record<string, { seq: number; by: string; g?: string }>;
   log: LogEntry[];
+  /** Accepted live dice/coin events only. Snapshot history never triggers a popup. */
+  liveRoll: (LogEntry & { key: string }) | null;
   cursors: Record<string, RemoteCursor>;
   drags: Record<string, RemoteDrag>;
   presence: Record<string, number>;
@@ -170,6 +172,7 @@ export const useGame = create<GameStore>((set, get) => ({
   cards: {},
   seqs: {},
   log: [],
+  liveRoll: null,
   cursors: {},
   drags: {},
   presence: {},
@@ -306,6 +309,10 @@ export const useGame = create<GameStore>((set, get) => ({
         patch.players = ev.seats;
         break;
       case 'log':
+        // Peers' clocks may disagree. The subject guard above deduplicates echoes.
+        if (deriveLog && (ev.entry.kind === 'roll' || ev.entry.kind === 'coin')) {
+          patch.liveRoll = { ...ev.entry, key: sk };
+        }
         if (deriveLog && ev.entry.achievement) {
           const mine = state.session?.playerId === ev.by;
           const name = state.players.find(p => p.playerId === ev.by)?.name ?? 'Someone';

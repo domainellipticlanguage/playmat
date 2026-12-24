@@ -184,6 +184,7 @@ export async function startSession(session: StoredSession): Promise<void> {
     seqs: {},
     poolImports: {},
     log: [],
+    liveRoll: null,
     cursors: {},
     drags: {},
     presence: {},

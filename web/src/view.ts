@@ -25,6 +25,8 @@ export const BALLOT_H = 136;
 /** Rotation (deg) of a seat's cards in world space: their "up" faces them.
  * The fifth seat squeezes in beside seat 0. */
 export const SEAT_CARD_ANGLE = [0, 180, 270, 90, 0];
+/** Clockwise around the mats. Seat 4 sits immediately to seat 0's left. */
+export const CLOCKWISE_SEATS = [0, 4, 3, 1, 2];
 /** Which viewport edge a seat's HUD lands on, relative to the viewer. */
 export type EdgeName = 'bottom' | 'top' | 'left' | 'right' | 'top-left' | 'top-right';
 

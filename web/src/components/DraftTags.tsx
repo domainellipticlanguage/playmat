@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { DraftView, PickedCard } from '@playmat/shared';
-import { cardRoles, draftRoles, roleNames, type Corrections, type RoleIndex } from '../draftRoles';
+import { cardRoles, draftRoles, primaryRole, roleNames, type Corrections, type RoleIndex } from '../draftRoles';
 
 type Edits = Record<string, Corrections>;
 function saved(key: string): Edits {
@@ -27,6 +27,7 @@ export function useDraftTags(view: DraftView, seat: number, visible: boolean) {
 
   const status = index ? 'Scryfall + card text' : !codes || failed ? 'Card text' : 'Loading Scryfall roles…';
   const roles = (p: PickedCard) => cardRoles(view.catalog.get(p.k)!, index, edits[p.id]);
+  const role = (p: PickedCard) => primaryRole(roles(p), edits[p.id]);
   const update = (id: string, change?: Corrections) => {
     const next = { ...edits };
     if (change) next[id] = change;
@@ -37,19 +38,14 @@ export function useDraftTags(view: DraftView, seat: number, visible: boolean) {
 
   const editor = editing && (() => {
     const id = editing.id;
-    const selected = roles(editing);
-    const options = [...new Set([...roleNames, ...Object.values(edits).flatMap(e => [...e.add, ...e.remove])])];
-    const toggle = (name: string) => {
-      const add = new Set(edits[id]?.add);
-      const remove = new Set(edits[id]?.remove);
-      if (selected.includes(name)) {
-        remove.add(name);
-        add.delete(name);
-      } else {
-        add.add(name);
-        remove.delete(name);
-      }
-      update(id, { add: [...add], remove: [...remove] });
+    const selected = role(editing);
+    const suggested = cardRoles(view.catalog.get(editing.k)!, index);
+    const options = [...new Set([...suggested, ...roleNames, ...Object.values(edits).flatMap(e => [...e.add, ...e.remove]), 'Untagged'])];
+    const choose = (name: string) => {
+      const old = edits[id] ?? { add: [], remove: [] };
+      const add = new Set(old.add);
+      if (!roleNames.includes(name) && name !== 'Untagged') add.add(name);
+      update(id, { primary: name, add: [...add], remove: old.remove.filter(t => t !== name) });
     };
     return (
       <div className="modal-backdrop" onClick={() => edit(null)} onKeyDown={e => {
@@ -59,10 +55,11 @@ export function useDraftTags(view: DraftView, seat: number, visible: boolean) {
         <div className="modal draft-tags" role="dialog" aria-modal="true" aria-label="Edit tags" onClick={e => e.stopPropagation()}>
           <h3>{view.catalog.get(editing.k)!.sf.name}</h3>
           <span className="subtle">{status} · Saved for this copy in this browser</span>
+          <span>Choose one role. Suggested roles are marked ★.</span>
           <div className="tag-options">
             {options.map(name => (
-              <button key={name} aria-pressed={selected.includes(name)} className={selected.includes(name) ? 'primary' : ''}
-                onClick={() => toggle(name)}>{name}</button>
+              <button key={name} aria-pressed={selected === name} className={selected === name ? 'primary' : ''}
+                onClick={() => choose(name)}>{suggested.includes(name) && <span aria-hidden="true">★ </span>}{name}</button>
             ))}
           </div>
           <form onSubmit={e => {
@@ -71,7 +68,7 @@ export function useDraftTags(view: DraftView, seat: number, visible: boolean) {
             const value = input.value.trim();
             const name = options.find(t => t.toLowerCase() === value.toLowerCase()) ?? value;
             if (!name || name.toLowerCase() === 'untagged') return;
-            if (!selected.includes(name)) toggle(name);
+            choose(name);
             input.value = '';
           }}>
             <input autoFocus name="tag" maxLength={32} placeholder="New tag" aria-label="New tag" />
@@ -85,5 +82,5 @@ export function useDraftTags(view: DraftView, seat: number, visible: boolean) {
       </div>
     );
   })();
-  return { editor, edit, roles, status };
+  return { editor, edit, role, status };
 }

@@ -6,7 +6,16 @@ const queries = {
 };
 export const roleNames = [...Object.keys(queries), 'Mana fixing', 'Lands'];
 export type RoleIndex = Record<string, string[]>;
-export type Corrections = { add: string[]; remove: string[] };
+export type Corrections = { add: string[]; remove: string[]; primary?: string };
+
+// A saved choice wins, including manual tags from before single-role grouping.
+export function primaryRole(roles: string[], edits?: Corrections): string {
+  if (edits?.primary) return edits.primary;
+  const manual = edits?.add.at(-1);
+  if (manual && roles.includes(manual)) return manual;
+  const priority = ['Lands', 'Board wipes', 'Targeted removal', 'Ramp', 'Draw', 'Protection', 'Recursion', 'Tutors', 'Mana fixing'];
+  return priority.find(role => roles.includes(role)) ?? roles[0] ?? 'Untagged';
+}
 
 // Cubes, older drafts and offline players can still organize their picks.
 export function cardRoles(card: DraftCard, index?: RoleIndex, edits?: Corrections): string[] {

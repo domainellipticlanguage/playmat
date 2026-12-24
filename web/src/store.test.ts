@@ -45,6 +45,7 @@ function seedSession() {
     seqs: {},
     poolImports: {},
     log: [],
+    liveRoll: null,
     selection: [],
     setupGameId: null,
   });
@@ -62,6 +63,21 @@ function mkPool(n: number, opts: Partial<PoolCard> = {}): PoolCard[] {
 beforeEach(() => {
   published.length = 0;
   seedSession();
+});
+
+it('shows each live roll once despite clock skew, later log lines and replay', () => {
+  const apply = useGame.getState().applyStateEvent;
+  const roll: StateEvent = { t: 'log', g: 'g1', by: FOE, seq: 1,
+    entry: { kind: 'roll', text: 'Foe rolled a d20: 12', die: 20, result: 12, ts: Date.now() - 15000 } };
+  apply(roll);
+  apply({ ...roll, seq: 2, entry: { kind: 'note', text: 'Another action', ts: Date.now() } });
+  expect(useGame.getState().liveRoll?.result).toBe(12);
+  useGame.setState({ liveRoll: null });
+  apply(roll);
+  apply({ ...roll, seq: 3 }, { deriveLog: false });
+  expect(useGame.getState().liveRoll).toBeNull();
+  apply({ ...roll, seq: 4, entry: { kind: 'coin', text: 'Heads', result: 'heads', ts: roll.entry.ts } });
+  expect(useGame.getState().liveRoll?.result).toBe('heads');
 });
 
 describe('seq guards', () => {
@@ -410,6 +426,20 @@ describe('game state', () => {
     s = useGame.getState();
     expect(s.room?.turnPlayerId).toBe(ME);
     expect(s.room?.turn).toBe(3);
+  });
+
+  it('passes clockwise around the mats regardless of join order and skips empty seats', () => {
+    const session = useGame.getState().session!;
+    for (const order of [[0, 1, 2], [0, 3, 1, 2], [0, 4, 3, 1, 2], [0, 3, 2]]) {
+      const players = [...order].sort((a, b) => a - b).map(seat => ({
+        seat, name: 'Player ' + seat, playerId: 'p' + seat, joinedAt: seat,
+      }));
+      order.forEach((seat, i) => {
+        useGame.setState({ players, session: { ...session, seat, playerId: 'p' + seat } });
+        actions.passTurn();
+        expect(useGame.getState().room?.turnPlayerId).toBe('p' + order[(i + 1) % order.length]);
+      });
+    }
   });
 
   it('solo (goldfishing): passing hands the turn back to me as a new turn', () => {

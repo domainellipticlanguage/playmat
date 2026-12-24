@@ -352,7 +352,7 @@ export function Table() {
               <button
                 className="small"
                 onClick={() => actions.passTurn()}
-                title="Hand the turn to the next player (they still untap and draw themselves)"
+                title="Pass clockwise to the next player (they still untap and draw themselves)"
               >
                 Pass turn ▸
               </button>

@@ -108,27 +108,16 @@ export function TurnToast() {
 
 /** Animated die/coin result — driven by log events so every client sees it. */
 export function DiceOverlay() {
-  const log = useGame((s) => s.log);
-  const lastRoll = useUI((s) => s.lastRoll);
-  const seenTs = useRef(0);
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    const tail = log[log.length - 1];
-    if (!tail || (tail.kind !== 'roll' && tail.kind !== 'coin')) return;
-    if (tail.ts <= seenTs.current || Date.now() - tail.ts > 5000) return;
-    seenTs.current = tail.ts;
-    useUI.getState().showRoll({ die: tail.die, result: tail.result ?? '?', text: tail.text });
-  }, [log]);
-
+  const lastRoll = useGame(s => s.liveRoll);
   useEffect(() => {
     if (!lastRoll) return;
-    setVisible(true);
-    const t = setTimeout(() => setVisible(false), 2600);
+    const t = setTimeout(() => {
+      if (useGame.getState().liveRoll === lastRoll) useGame.setState({ liveRoll: null });
+    }, 2600);
     return () => clearTimeout(t);
-  }, [lastRoll?.key]);
+  }, [lastRoll]);
 
-  if (!visible || !lastRoll) return null;
+  if (!lastRoll) return null;
   const isCoin = lastRoll.die === undefined;
   return (
     <div className="dice-overlay" key={lastRoll.key}>

@@ -536,17 +536,14 @@ function groupLabel(c: DraftCard, p: PickedCard, order: Grouping): string {
 }
 
 const colorLabels: Record<string, string> = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
-function groupPicks(cards: PickedCard[], view: DraftView, order: Grouping, roles: (p: PickedCard) => string[]) {
+function groupPicks(cards: PickedCard[], view: DraftView, order: Grouping, role: (p: PickedCard) => string) {
   const groups = new Map<string, PickedCard[]>();
   for (const p of cards) {
     const card = view.catalog.get(p.k);
     if (!card) continue;
-    const labels = order === 'Role' ? roles(p) : [groupLabel(card, p, order)];
-    if (!labels.length) labels.push('Untagged');
-    for (const label of labels) {
-      if (!groups.has(label)) groups.set(label, []);
-      groups.get(label)!.push(p);
-    }
+    const label = order === 'Role' ? role(p) : groupLabel(card, p, order);
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label)!.push(p);
   }
   for (const group of groups.values()) {
     if (order === 'Newest first') group.reverse();
@@ -567,9 +564,9 @@ function PicksStrip({ view, seat, setHover }: { view: DraftView; seat: number; s
       {tags.editor}
       <div className="subtle picks-label">
         Your picks ({picks.length}) {control} · Click a pick to edit tags
-        {order === 'Role' && <span>{tags.status} · Cards can appear in multiple roles</span>}
+        {order === 'Role' && <span>{tags.status} · One role per card</span>}
       </div>
-      {groupPicks(picks, view, order, tags.roles).map(([label, group]) => (
+      {groupPicks(picks, view, order, tags.role).map(([label, group]) => (
         <div key={label}>
           {label && <div className="subtle stack-label">{label} ({group.length})</div>}
           <div className="picks-row">
@@ -711,7 +708,7 @@ function CardColumns({
   if (cards.length === 0) return <div className="subtle builder-empty">{empty}</div>;
   return (
     <div className="stack-cols">
-      {groupPicks(cards, view, order, tags.roles).map(([label, col]) => (
+      {groupPicks(cards, view, order, tags.role).map(([label, col]) => (
           <div key={label} className="stack-col">
             <div className="subtle stack-label">
               {label} <span>({col.length})</span>
@@ -859,7 +856,7 @@ function DeckBuilder({ view, setHover, onDone }: { view: DraftView; setHover: Se
       </div>
       <SubmissionStatus view={view} />
       {(tagging || byRole) && <div className="subtle">
-        {tagging && 'Click a card to edit its tags. '} {tags.status} · Cards in multiple roles count once toward your deck.
+        {tagging && 'Click a card to edit its tags. '} {tags.status} · One role per card.
       </div>}
       {commander && (
         <section className="command-zone">

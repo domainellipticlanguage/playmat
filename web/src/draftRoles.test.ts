@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DraftCard } from '@playmat/shared';
-import { cardRoles, draftRoles } from './draftRoles';
+import { cardRoles, draftRoles, primaryRole } from './draftRoles';
 
 function card(type: string, oracle: string): DraftCard {
   return {
@@ -19,6 +19,15 @@ it('handles overlapping roles and per-copy overrides without editing the cached 
   const index = { Example: ['Ramp', 'Draw'] };
   expect(cardRoles(c, index, { add: ['Draw', 'Combo'], remove: ['Ramp'] })).toEqual(['Draw', 'Combo']);
   expect(cardRoles(c, index)).toEqual(['Ramp', 'Draw']);
+});
+
+it('uses one stable role per copy and respects explicit choices and legacy tags', () => {
+  expect(primaryRole(['Ramp', 'Lands', 'Mana fixing'])).toBe('Lands');
+  expect(primaryRole(['Draw', 'Targeted removal'])).toBe('Targeted removal');
+  expect(primaryRole(['Ramp', 'Draw', 'Combo'], { add: ['Combo'], remove: [] })).toBe('Combo');
+  expect(primaryRole(['Ramp', 'Draw'], { add: [], remove: [], primary: 'Draw' })).toBe('Draw');
+  expect(primaryRole(['Draw'], { add: [], remove: [], primary: 'Untagged' })).toBe('Untagged');
+  expect(primaryRole([])).toBe('Untagged');
 });
 
 it('recognizes mana fixing and uses text when no set index is available', () => {

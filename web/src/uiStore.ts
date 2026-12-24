@@ -67,7 +67,6 @@ interface UIStore {
   ctxMenu: CtxMenuState | null;
   /** guid being dragged locally (battlefield or from hand). */
   dragging: string | null;
-  lastRoll: { die?: number; result: number | string; text: string; key: number } | null;
   /**
    * Client-only flip/rotate steps per card guid, for cards looked at off the
    * battlefield (see cards.ts peekStates). Never synced — it's me turning a
@@ -81,7 +80,6 @@ interface UIStore {
   closeModal(): void;
   openCtxMenu(m: CtxMenuState | null): void;
   setDragging(guid: string | null): void;
-  showRoll(r: { die?: number; result: number | string; text: string }): void;
 }
 
 export const useUI = create<UIStore>((set) => ({
@@ -89,7 +87,6 @@ export const useUI = create<UIStore>((set) => ({
   modal: { kind: 'none' },
   ctxMenu: null,
   dragging: null,
-  lastRoll: null,
   peek: {},
   setPeek: (guid, steps) => set((s) => ({ peek: { ...s.peek, [guid]: steps } })),
   clearPeek: (guid) =>
@@ -103,5 +100,4 @@ export const useUI = create<UIStore>((set) => ({
   closeModal: () => set({ modal: { kind: 'none' } }),
   openCtxMenu: (ctxMenu) => set({ ctxMenu }),
   setDragging: (dragging) => set({ dragging }),
-  showRoll: (r) => set({ lastRoll: { ...r, key: Date.now() } }),
 }));
